@@ -36,8 +36,8 @@ beforeEach(async () => {
   view = {
     revision: 7,
     channels: [
-      { name: "gw", display_name: "Team gateway", base_url: "https://gw.example", endpoints: ["anthropic_messages"], bindings: [{ runtime: "claude", alias: "gw-claude" }], has_key: true, has_headers: true, share: "all" },
-      { name: "bare", base_url: "https://bare.example", endpoints: ["openai_responses"], bindings: [{ runtime: "codex", alias: "bare-codex" }], share: "none" },
+      { name: "gw", display_name: "Team gateway", base_url: "https://gw.example", endpoints: [{ protocol: "anthropic_messages" }], has_key: true, has_headers: true, share: "all" },
+      { name: "bare", base_url: "https://bare.example", endpoints: [{ protocol: "openai_responses" }], models: [{ canonical: "gpt-x" }], share: "none" },
     ],
     rollbacks: points,
   };
@@ -84,6 +84,17 @@ async function card() {
   await flush();
 }
 
+it("refreshes a saved channel and reloads authoritative models, with recoverable errors", async () => {
+  await card();
+  await click(testId("channel-refresh-gw"));
+  expect(writes()).toEqual([expect.objectContaining({ method: "POST", body: { revision: 7 }, url: expect.stringMatching(/execution\/channels\/gw\/refresh-models$/) })]);
+  expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+  writeStatus = 500;
+  await click(testId("channel-refresh-gw"));
+  expect(toast).toHaveBeenLastCalledWith(expect.any(String), "error");
+  expect(testId<HTMLButtonElement>("channel-refresh-gw")!.disabled).toBe(false);
+});
+
 describe("Channels", () => {
   it("lists the channels with only whether a key and headers are kept, and ten points to go back to", async () => {
     await card();
@@ -91,7 +102,7 @@ describe("Channels", () => {
     expect(gw.textContent).toContain("Team gateway");
     expect(gw.textContent).toContain(t("execution.key_saved"));
     expect(gw.textContent).toContain(t("execution.headers_saved"));
-    expect(gw.textContent).toContain("Claude Code · gw-claude");
+    expect(gw.textContent).not.toContain("gw-claude");
     expect(document.querySelector('[data-channel="bare"]')!.textContent).toContain(t("execution.key_none"));
     expect(document.querySelectorAll("[data-rollback]")).toHaveLength(10);
     expect(document.body.textContent).toContain(t("execution.channels_footer"));
@@ -125,10 +136,30 @@ describe("Channels", () => {
     expect(writes()).toEqual([]);
     await type("channel-name", "new-gw");
     await type("channel-base-url", "https://new.example");
-    await type("binding-alias-0", "new-claude");
+    await type("endpoint-base-url-anthropic_messages", "https://new.example/anthropic");
     await type("channel-key", "sk-example");
     await click(testId("channel-save"));
-    expect(writes()[0].body).toMatchObject({ name: "new-gw", api_key: "sk-example", endpoints: ["anthropic_messages"], bindings: [{ runtime: "claude", alias: "new-claude" }], revision: 7 });
+    const body = writes()[0].body!;
+    expect(body).toMatchObject({ name: "new-gw", api_key: "sk-example", endpoints: [{ protocol: "anthropic_messages", base_url: "https://new.example/anthropic" }],
+      model_policy: { mode: "passthrough" }, revision: 7 });
+    expect(body).not.toHaveProperty("bindings");
+    expect(body).not.toHaveProperty("aliases");
+  });
+
+  it("refuses an only-listed-models policy with no models listed", async () => {
+    await card();
+    await click(testId("channel-add"));
+    await type("channel-name", "fixed-gw");
+    await type("channel-base-url", "https://fixed.example");
+    await act(async () => {
+      const el = testId<HTMLSelectElement>("channel-model-policy")!;
+      el.value = "fixed";
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    await click(testId("channel-save"));
+    expect(document.querySelector('[data-channel-editor] [role="alert"]')?.textContent).toBe(t("execution.err_fixed_needs_models"));
+    expect(writes()).toEqual([]);
   });
 
   it("says another change came first (409) and reads the catalog again", async () => {
@@ -199,7 +230,6 @@ describe("Engines", () => {
     const catalog: ExecutionCatalog = {
       runtimes: [{ runtime: "codex", protocols: ["openai_responses"], efforts: ["low", "high"] }, { runtime: "pi", protocols: [] }],
       channels: [],
-      aliases: [],
       machines: [
         { machine: "m1", name: "Mac", online: true, known: true, runtimes: ["codex"] },
         { machine: "m2", name: "Linux box", online: false, known: true, runtimes: ["codex"] },

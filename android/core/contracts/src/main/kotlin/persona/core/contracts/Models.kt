@@ -5,6 +5,7 @@ package persona.core.contracts
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 import persona.core.contracts.api.ExtensionView
+import persona.core.contracts.generated.AgentView
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.KeepGeneratedSerializer
@@ -580,6 +581,14 @@ data class ModeChange(
     @WireTime val at: String = "",
 )
 
+/** Advertised running-session speed tier or native catalog speed tier (`proto.ServiceTier`, #14495). */
+@Serializable
+data class ServiceTier(
+    val id: String,
+    val name: String = "",
+    val description: String? = null,
+)
+
 /** Hub hello feature advertising cross-machine subagent folding, orphan filtering, and parent_machine_id queries. */
 const val SESSIONS_CROSS_MACHINE_HIERARCHY = "sessions_cross_machine_hierarchy"
 
@@ -670,7 +679,14 @@ data class Session(
      * Until then the session still runs in [permissionMode]. False from older hubs.
      */
     @SerialName("bypass_pending") val bypassPending: Boolean = false,
+    /**
+     * The node or runtime degraded an explicit `auto` permission request into `bypassPermissions` because Auto mode
+     * is unavailable on this agent/machine (#17279). False on older hubs and for native/explicit `bypassPermissions`.
+     */
+    @SerialName("auto_degraded") val autoDegraded: Boolean = false,
     @SerialName("assistant") val assistant: Boolean = false,
+    /** The hub says the session matches an Agent directory hide rule. Older hubs leave this out. */
+    @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
     /** An assistant conversation put away (POST /api/v1/assistant/conversations/{id}/archive): kept, not listed. */
     @SerialName("archived") val archived: Boolean = false,
     /** User-defined labels; null on an older hub and where the hub omits an empty set. */
@@ -715,6 +731,8 @@ data class Session(
     @SerialName("branch") val branch: String? = null,
     @WireEnum("needs_you", "unread", "working", "idle", "offline", "unknown")
     @SerialName("state") val state: String? = AgentState.of(null, status).wire,
+    /** Five-phase view computed by the hub (#15397); null on older hubs. */
+    @SerialName("view") val view: AgentView? = null,
     @WireTime @SerialName("seen_at") val seenAt: String? = null,
     @SerialName("queued") val queued: List<String>? = null,
     /**
@@ -877,6 +895,10 @@ data class Session(
     val undelivered: List<HeldAgentMessage>? = null,
     /** Terminal host reported by the hub (`herdr`, `herdr-core`, `orca`, `tern`, `rex`, `botmux`); optional on older hubs. */
     @SerialName("host") val host: String? = null,
+    /** The acknowledged native speed tier (`default`, `priority`, `fast`, `ultrafast`, …); null while unknown or on an older hub. */
+    @SerialName("service_tier") val serviceTier: String? = null,
+    /** Advertised live speed choices for this running session; empty on an older hub or when speed switching is unsupported. */
+    @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
     /** The listed ancestor's key (`folded_under_machine_id` when cross-machine, else `machine_id`); null when not folded. */
@@ -893,7 +915,11 @@ data class Session(
     val isHealth: Boolean get() = space == persona.core.contracts.api.AssistantSpace.HEALTH
     /** A chat of any space ([space]: health or a domain space, #13500), which the assistant's own lists leave out. */
     val isSpace: Boolean get() = !space.isNullOrEmpty()
-    val agentState: AgentState get() = AgentState.of(state, status)
+    /**
+     * The host vocabulary read receipts, notifications, terminal controls and the composer use: an older manager's
+     * `state` / `status`, else what the manager's [view] says (agentView, #15397). Lists, counts and badges read the view.
+     */
+    val agentState: AgentState get() = activityFromView()
     /**
      * The list state of this session and its folded children; its own wire state stays intact. A side session's result
      * not looked at yet makes it unread (`sides_unread`, #7944: sides only; Codex children and workers do not), unless it
@@ -948,8 +974,9 @@ data class Session(
     /** Codex in a terminal, or a thread from a Codex app-server / Codex history. */
     val isCodex: Boolean get() = agent == "codex" || sourceKind == "codex_app_server" || sourceKind == "codex_history"
 
-    /** The launcher's catalog identity when a row omits an explicit launcher. */
+    /** The launcher's catalog identity when a row omits an explicit launcher (#14889: agy terminal sessions resolve to "agy"). */
     val effectiveLauncher: String get() = launcher?.takeIf(String::isNotEmpty) ?: when {
+        agent.equals("agy", ignoreCase = true) -> "agy"
         spaceKind == "codex_app" -> "codex-app"
         isCodex -> "codex"
         else -> "claude"
@@ -1186,7 +1213,20 @@ data class ModelPick(
     val launcher: String = "",
     val model: String? = null,
     val effort: String? = null,
-)
+    val runtime: String? = null,
+    val channel: String? = null,
+) {
+    override fun toString(): String = buildString {
+        append("ModelPick(launcher=").append(launcher)
+        append(", model=").append(model)
+        append(", effort=").append(effort)
+        if (runtime != null || channel != null) {
+            append(", runtime=").append(runtime)
+            append(", channel=").append(channel)
+        }
+        append(')')
+    }
+}
 
 object ModelPickSerializer : WireSerializer<ModelPick>(ModelPick.generatedSerializer())
 
@@ -1465,6 +1505,8 @@ data class Interaction(
         }
     /** Only questions are delegated; a direct answer while this is true still wins. */
     val isDelegating: Boolean get() = kind == "question" && delegating
+    /** A non-question card held by a task's supervisor (`delegating: true`): not the owner's until escalated (#17453). */
+    val isSupervisorHeld: Boolean get() = delegating && kind != "question"
     /** A supported following mode; absent, plan and unknown values keep the legacy approval choices (#3784). */
     val recordedPlanThen: String?
         get() = when (planThen) {
@@ -1551,7 +1593,11 @@ data class Interaction(
             // Another agent's card that can't name it says only that it asks (DESIGN_SYSTEM.md 5.6), never "Claude".
             "question" -> questions?.firstOrNull()?.question?.let(CoreText::plain)
                 ?: agentDisplayName?.let { CoreText.of(Key.HeadlineQuestion, it) }
-                ?: if (fromOtherAgent) CoreText.of(Key.AskQuestion) else CoreText.of(Key.HeadlineQuestion, "Claude")
+                ?: when {
+                    fromOtherAgent -> CoreText.of(Key.AskQuestion)
+                    agent == "claude" -> CoreText.of(Key.HeadlineQuestion, "Claude")
+                    else -> CoreText.of(Key.HeadlineQuestion, "Persona")
+                }
             "elicitation" -> CoreText.of(Key.HeadlineElicitation)
             "plan" -> CoreText.of(Key.FleetPlanWaiting)
             // A hand-off's unknown input is never a headline; a password card names its computer.

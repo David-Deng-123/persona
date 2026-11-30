@@ -2,7 +2,7 @@
 // (docs/protocol/protocol.md `/mutes`, `/modes`, `/rename`; iOS Pins.togglingMute, SessionModes).
 import { t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
-import { herdrTabName, sessionCan, sessionCanRenameTitle, sessionHasRenameTab } from "./format";
+import { herdrTabName, sessionCan, sessionHasRenameTab, sessionHasRenameTitle } from "./format";
 import type { Session } from "./types";
 
 export interface ModeOption {
@@ -140,12 +140,12 @@ export function renameBody(s: Session, tab: string, title: string, unified = fal
   const t = tab.trim(), n = title.trim();
   if (unified) {
     if (!t || !sessionHasRenameTab(s)) return null;
-    const syncTitle = s.source_kind !== "runtime" && sessionCanRenameTitle(s);
+    const syncTitle = s.source_kind !== "runtime" && sessionHasRenameTitle(s);
     if (t === herdrTabName(s) && (!syncTitle || t === s.title)) return null;
     return syncTitle ? { tab_name: t, title: t } : { tab_name: t };
   }
   const body: { tab_name?: string; title?: string } = {};
   if (sessionHasRenameTab(s) && t && t !== (s.slot_name ?? "")) body.tab_name = t;
-  if (sessionCanRenameTitle(s) && n && n !== s.title) body.title = n;
+  if (sessionHasRenameTitle(s) && n && n !== s.title) body.title = n;
   return Object.keys(body).length ? body : null;
 }

@@ -18,12 +18,12 @@ export function sessionCan(s: Session | undefined, operation: keyof SessionCapab
   return s.capabilities?.[operation] === true;
 }
 
-export function sessionHasRenameTab(s: Session): boolean {
+export function sessionHasRenameTab(s: Pick<Session, "assistant" | "slot_id" | "tab_id">): boolean {
   return !s.assistant && Boolean(s.slot_id || s.tab_id);
 }
 
 /** Whether the session's own title can be changed. Terminal agents need a supported CLI rename command. */
-export function sessionCanRenameTitle(s: Session | undefined): boolean {
+export function sessionHasRenameTitle(s: Session | undefined): boolean {
   if (!s) return false;
   if (s.assistant) return true;
   if (s.source_kind === "runtime") return s.capabilities?.rename === true;
@@ -33,10 +33,10 @@ export function sessionCanRenameTitle(s: Session | undefined): boolean {
 
 /** Respect the node's rename capability when present and offer the action only if there's a name to edit. */
 export function sessionCanRename(s: Session | undefined): boolean {
-  if (!s || !(sessionHasRenameTab(s) || sessionCanRenameTitle(s))) return false;
+  if (!s || !(sessionHasRenameTab(s) || sessionHasRenameTitle(s))) return false;
   const said = s.capabilities?.rename;
   if (typeof said === "boolean") return said;
-  return sessionCan(s, "send") && (Boolean(s.assistant) || !s.source_kind);
+  return (s.assistant || !s.source_kind) && sessionCan(s, "send");
 }
 
 /** A stopped Agent (#4754, docs/integrations/engines.md "Agents run in a terminal"): an Agent of a terminal engine that is
@@ -249,7 +249,7 @@ type SessionNameFields = Pick<Session, "title" | "cwd" | "assistant" | "slot_nam
 
 export function herdrTabName(s: SessionNameFields): string {
   const kind = s.space_kind || s.host;
-  if (s.assistant || !(s.slot_id || s.tab_id) || (kind && kind !== "herdr" && kind !== "herdr-core")) return "";
+  if (!sessionHasRenameTab(s) || (kind && kind !== "herdr" && kind !== "herdr-core")) return "";
   return s.slot_name?.trim() || "";
 }
 

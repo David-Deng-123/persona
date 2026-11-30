@@ -240,6 +240,9 @@ func (h *Hub) features() []string {
 	out = append(out, h.assistantSearchFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
 	for _, f := range h.defaultManagerModuleFeatures() {
+		if f == assistantwire.CapabilityExecutionPools || f == assistantwire.CapabilityEntityLinks {
+			continue // these start methods require an explicit capability
+		}
 		if !slices.Contains(out, f) {
 			out = append(out, f)
 		}
@@ -259,6 +262,12 @@ func (h *Hub) features() []string {
 	}
 	if h.defaultManagerNames(assistantwire.CapabilityAssistantSegments) {
 		out = append(out, assistantwire.CapabilityAssistantSegments)
+	}
+	if h.defaultManagerNames(assistantwire.CapabilityExecutionPools) {
+		out = append(out, assistantwire.CapabilityExecutionPools)
+	}
+	if h.defaultManagerNames(assistantwire.CapabilityEntityLinks) {
+		out = append(out, assistantwire.CapabilityEntityLinks)
 	}
 	out = append(out, h.directionSessionsFeatures()...)
 	if h.defaultManagerNames(assistantwire.CapabilityTaskInput) {
@@ -281,7 +290,8 @@ func (h *Hub) features() []string {
 			continue // only the default manager's hello and its approved providers (reportedModules) publish module presence
 		}
 		switch f {
-		case assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
+		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
+			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
 			featureMeetingPhotos, featureMeetingLiveView, featureMeetingHighlights, featureMeetingNotes, featureMeetingEcho, featureMeetingTranscription, featureMeetingSpeakers, featureRecordingDay,
 			assistantwire.CapabilityTaskInput, featureAssistantSearch, featureAssistantPages, featureDirectionSessions, featureAssistantStartServiceTier, featureSessionsSideFold, featureRemoteImages, featureTodoView, featureTodoRevision, featureTodoPlaces, featureTodoAsks, featureTodoTimeline, featurePreviewOrigin:
 			continue // only manager hello can promise fleet archives, requested names, meetings, all-day recordings, chat search, dashboards, direction sessions, start speed, the side-session fold, remote images, the To-dos view, its answers and its history
@@ -404,13 +414,23 @@ func callExtensionManager(ctx context.Context, c buswire.Caller, method string, 
 }
 
 // emitToExtensions tells manager owner's extensions something the hub saw about one of its sessions (agent.finished,
-// agent.needs_you): only the session's manager's, never another's (ownership.go).
+// agent.needs_you, agent.changed): only the session's manager's, never another's (ownership.go).
 func (h *Hub) emitToExtensions(owner, event string, params any) {
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return
 	}
 	_ = h.notifyBus(owner, extwire.EventEmit, extwire.Emit{Event: event, Params: raw})
+}
+
+// emitToExtensionsContext is emitToExtensions that gives up once ctx ends, while the event still waits for the
+// connection's writer: nothing of it is written then (notifyBusContext). An event whose write has begun is written.
+func (h *Hub) emitToExtensionsContext(ctx context.Context, owner, event string, params any) {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return
+	}
+	_ = h.notifyBusContext(ctx, owner, extwire.EventEmit, extwire.Emit{Event: event, Params: raw})
 }
 
 // ---- the routes ----
@@ -437,8 +457,13 @@ func (h *Hub) extensionRoutesRelayed(api *http.ServeMux) {
 
 // adminExtensionRoutes relays the admin UI's extension pages (a signed-in admin session).
 func (h *Hub) adminExtensionRoutes(mux *http.ServeMux) {
+	relay := func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := h.owner(w, r, h.byAdminExtension); ok {
+			h.relayTo(w, r, true, id)
+		}
+	}
 	for _, pattern := range []string{"/api/v1/admin/extensions", "/api/v1/admin/extensions/", "/api/v1/admin/plugins", "/api/v1/admin/plugins/"} {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { h.relayToManager(w, r, true) })
+		mux.HandleFunc(pattern, relay)
 	}
 }
 
@@ -573,6 +598,13 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	}
 	if h.fromThisMachine(r) {
 		set(extwire.HeaderOwner, "1")
+	}
+	if isExtensionLoopbackAuthStartRequest(r) {
+		if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourceLoopback && r.TLS == nil {
+			if origin, ok := extwire.LoopbackOriginFromHost(r.Host); ok {
+				set(extwire.HeaderLoopbackOrigin, origin)
+			}
+		}
 	}
 	if admin {
 		set(extwire.HeaderAdmin, "1")
@@ -928,4 +960,13 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 	}
 	raw, err := json.Marshal(out)
 	return raw, true, err
+}
+
+func isExtensionLoopbackAuthStartRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodPost {
+		return false
+	}
+	p := r.URL.Path
+	return (strings.HasPrefix(p, "/api/v1/extensions/") || strings.HasPrefix(p, "/api/v1/plugins/")) &&
+		strings.HasSuffix(p, "/-/auth/loopback")
 }

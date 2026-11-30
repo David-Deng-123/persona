@@ -240,6 +240,18 @@ type BriefLeader struct {
 	Name                     string
 	Open, Waiting, Stuck     int
 	Reached, Doing, NeedsYou string
+	// UpdatedAt is the owner-zone "01-02 15:04" time of the direction's latest leader_progress
+	// summary, "" when the leader never wrote one.
+	UpdatedAt string
+	// Stale says a summary exists but is at least 24 hours old: the line names its last update
+	// instead of presenting it as the current summary.
+	Stale bool
+	// StuckWait is the localized longest time without activity among the tasks counted in Stuck.
+	StuckWait string
+	// ParkedLong counts open tasks parked for at least 24 hours; ParkedWait is the localized
+	// longest park wait, "" when ParkedLong is zero.
+	ParkedLong int
+	ParkedWait string
 }
 
 // BriefDirection is one direction's open-work count and deterministic wait rows.
@@ -531,11 +543,12 @@ type BriefSnapshot struct {
 
 // BriefRun is one retained routine snapshot, kept until its turn is mirrored and pushed.
 type BriefRun struct {
-	Facts        *BriefSnapshot
-	Label        string
-	FallbackOnly bool
-	MirrorTurn   string
-	Pushed       bool
+	Facts         *BriefSnapshot
+	Label         string
+	FallbackLabel string // safe label for a model-failure fallback; Label stays the normal display label
+	FallbackOnly  bool
+	MirrorTurn    string
+	Pushed        bool
 }
 
 // BriefTaskInfo is the narrow slice of a scheduled Task the briefing needs.
@@ -543,6 +556,7 @@ type BriefTaskInfo struct {
 	Contributions []RoutineContribution
 	ID            string
 	Label         string
+	FallbackLabel string // safe label for a model-failure fallback
 	Facts         bool
 	Report        bool
 	SessionID     string
@@ -572,7 +586,7 @@ type BriefFallbackSend struct {
 	Run    BriefScheduleRun
 	Task   BriefTaskInfo
 	Device BriefDevice
-	Label  string
+	Label  string // safe label for this fallback's feed, card, Lark and notification
 	Header string
 	ID     string
 	Facts  *BriefSnapshot

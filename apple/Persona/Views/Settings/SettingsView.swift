@@ -242,9 +242,13 @@ struct SettingsView: View {
             }
         }
         else if d.bool(forKey: "openAdvancedSettings") { p.append(SettingsPage.advanced) } // Settings › Advanced (#13395)
+        else if d.bool(forKey: "openLabsSettings") { p.append(SettingsPage.advanced); p.append(SettingsPage.labs) } // Settings › Advanced › Labs (#18885)
         else if d.bool(forKey: "openStorage") { p.append(SettingsPage.storage) }
         else if d.bool(forKey: "openNotificationSettings") { p.append(SettingsPage.notifications) }
-        else if d.string(forKey: "openAssistantPage") != nil { p.append(SettingsPage.assistant) }
+        else if let page = d.string(forKey: "openAssistantPage") {
+            p.append(SettingsPage.assistant)
+            if let sub = AssistantProfileRoute(debugPage: page) { p.append(sub) }
+        }
         else if d.bool(forKey: "openDevices") { p.append(SettingsPage.devices) }
         else if d.bool(forKey: "openHubs") || d.bool(forKey: "openSSHTunnel") || d.bool(forKey: "openLocalProxy") || d.bool(forKey: "openCloudflareAccess")
                     || d.bool(forKey: "openHubAddresses") {
@@ -296,6 +300,7 @@ struct SettingsView: View {
         else if d.bool(forKey: "openCodexSettings") { p.append(SettingsPage.codex) }
         else if d.bool(forKey: "openClaudeSettings") { p.append(SettingsPage.claude) } // with its Blocked Config Folders
         else if d.bool(forKey: "openConnectorMail") || d.bool(forKey: "addMail") { p.append(SettingsPage.mail) }
+        else if d.bool(forKey: "openMessagesSettings") { p.append(SettingsPage.messages) }
         else if d.bool(forKey: "openConnectorFeishu") { p.append(SettingsPage.feishu()) }
         else if d.bool(forKey: "openConnectorGitHub") { p.append(SettingsPage.connector("github")) }
         else if d.bool(forKey: "openConnectorTelegram") { p.append(SettingsPage.connector("telegram")) }
@@ -370,13 +375,13 @@ enum SettingsPage: Hashable {
     /// Settings › Alarms and Timers (#12805): the alarms and timers Persona set through AlarmKit.
     case alarms
     #endif
-    case persona, themeColor, style, colorScheme, language, assistant, claude, codex, agy, devices, phoneData, mail, feishuBot, notifications, storage, translation, modelConfiguration
+    case persona, themeColor, style, colorScheme, language, assistant, claude, codex, agy, devices, phoneData, mail, feishuBot, messages, notifications, storage, translation, modelConfiguration
     /// Settings › Connectors › This iPhone › iPhone Control: the guided setup (#8199).
     case iphoneSetup
     /// Settings › Connectors › the chat connector; `manager`: whose (Messages' Settings names the default's, whose
     /// account its chats follow; nil: the current assistant's).
     case feishu(manager: String? = nil)
-    case models, agents, appearance, about, pairing, computers
+    case models, agents, labs, appearance, about, pairing, computers
     /// Settings › Advanced (#13395): the rows Settings home leaves out (`SettingsCatalog.advanced`).
     case advanced
     /// Settings › Templates (#17129): shared JSON/link preview and the opt-in native Agent console.
@@ -460,6 +465,7 @@ private struct SettingsDestinations: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationDestination(for: SettingsPage.self) { destination($0).splitDetailPage() }
+            .navigationDestination(for: AssistantProfileRoute.self) { $0.destination.splitDetailPage() }
             .navigationDestination(for: MachineListRoute.self) { _ in MachinesView(settingsScope: true).splitDetailPage() }
             .navigationDestination(for: ModelLaunchersRoute.self) { r in ModelLaunchersView(route: r).splitDetailPage() }
             .navigationDestination(for: ModelPurposeRoute.self) { r in ModelPurposeEditorView(purposeID: r.id).splitDetailPage() }
@@ -491,6 +497,7 @@ private struct SettingsDestinations: ViewModifier {
         case .advanced: SettingsAdvancedPage()
         case .templates: NativeTemplatesView()
         case .agents: SettingsAgentView()
+        case .labs: LabsSettingsView()
         case .appearance: AppearanceSettingsPage()
         case .about: SettingsAboutPage()
         case .devExport: DevExportPage()
@@ -539,6 +546,7 @@ private struct SettingsDestinations: ViewModifier {
         case .alarms: AlarmsPage()
         #endif
         case .module(let id): Modules.registry.settingsEntry(id: id)?.page()
+        case .messages: MessagesSettingsView()
         case .notifications: NotificationSettingsView()
         case .storage: StorageView()
         case .translation: TranslationSettingsView()
@@ -656,9 +664,9 @@ struct PhoneDataView: View {
                 }
             } footer: {
                 #if os(iOS)
-                Text("Claude can read the data you turn on through phone_* tools; writes such as new events or reminders ask you on the phone first. iOS asks for permission the first time Claude uses one, or when you turn it on here; Apple Health asks only here. If you denied it before, you'll go to Settings. The hub can reach the phone only while Persona is in the foreground (or just moved to the background). iOS doesn't expose Messages, Notes, or third-party app data.")
+                Text("Persona can read the data you turn on through phone_* tools; writes such as new events or reminders ask you on the phone first. iOS asks for permission the first time Persona uses one, or when you turn it on here; Apple Health asks only here. If you denied it before, you'll go to Settings. The hub can reach the phone only while Persona is in the foreground (or just moved to the background). iOS doesn't expose Messages, Notes, or third-party app data.")
                 #else
-                Text("Claude can read the data you turn on through phone_* tools; writes such as new events or reminders ask you on the phone first. Turning one on requests system permission; if you denied it before, you'll go to Settings. The hub can reach the phone only while Persona is in the foreground (or just moved to the background). iOS doesn't expose Messages, Notes, or third-party app data.")
+                Text("Persona can read the data you turn on through phone_* tools; writes such as new events or reminders ask you on the phone first. Turning one on requests system permission; if you denied it before, you'll go to Settings. The hub can reach the phone only while Persona is in the foreground (or just moved to the background). iOS doesn't expose Messages, Notes, or third-party app data.")
                 #endif
             }
             #if os(iOS)
@@ -683,6 +691,8 @@ struct PhoneDataView: View {
         .task { refresh() }
         // Back from the system's Settings, where a permission may have been given or taken away.
         .onChange(of: phase) { _, p in if p == .active { refresh() } }
+        // Re-read if background HealthKit lost-flag recovery restores access while this page is open.
+        .onReceive(NotificationCenter.default.publisher(for: .phoneAccessAnswered)) { _ in refresh() }
     }
 
     private func isOn(_ s: PhoneDataSource) -> Bool {
@@ -720,6 +730,9 @@ struct PhoneDataView: View {
             s.isEnabled = true
             enabled[s] = true
             Haptics.tap()
+        } else if st == .unavailable {
+            s.isEnabled = false
+            enabled[s] = false
         } else {
             // Refused: iOS asks only once, so the rest is in its Settings; the switch stays off until it is allowed there.
             model.toast = Toast(String(localized: "Allow Persona to access \(s.title) in Settings"), style: .info)

@@ -6,7 +6,7 @@ import { isUntouchedStart } from "../../lib/agent-archives";
 import { agentId, sessionAgent } from "../../lib/agent-kind";
 import { api, enc, errorText, sessionPath } from "../../lib/api";
 import { sessionEngineName } from "../../lib/engine-names";
-import { herdrTabName, sessionCan, sessionCanRenameTitle, sessionHasRenameTab, sessionTitle } from "../../lib/format";
+import { herdrTabName, sessionCan, sessionCanRename, sessionHasRenameTab, sessionHasRenameTitle, sessionTitle } from "../../lib/format";
 import { useHerdrTabName } from "../../lib/agents-display";
 import { renameBody } from "../../lib/session-actions";
 import { href, navigate } from "../../lib/router";
@@ -30,7 +30,7 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const hasTab = sessionHasRenameTab(session);
-  const hasTitle = sessionCanRenameTitle(session);
+  const hasTitle = sessionHasRenameTitle(session);
   const unified = preferTab && Boolean(herdrTabName(session));
   // the tab is in the session's own engine: Orca's, Tern's, herdr's (#17053)
   const engine = sessionEngineName(session);
@@ -69,7 +69,7 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
   };
   return (
     <Dialog
-      open={open && (hasTab || hasTitle)}
+      open={open && sessionCanRename(session)}
       onClose={onClose}
       title={t("chat-sessiondialogs.rename")}
       footer={

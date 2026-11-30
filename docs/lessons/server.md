@@ -1,5 +1,23 @@
 # Lessons: hub / node and networking
 
+## Detached runner lifetime and replay
+
+Detached process hosting needs a separate lifetime boundary, not only a process group: Linux service cleanup
+reaches the entire cgroup, while Windows supervisor jobs need both explicit child breakaway and permission on
+the enclosing job. A bounded replay journal must reject an expired cursor explicitly and subscribe to live output
+under the same lock used to read the replay tail (`docs/operations/node-update.md`, "Internal runner foundation").
+
+## Reds only Postgres or a later hour shows: NUL map keys, fixture times near today (2026-11-29, #18274, #18276)
+
+- A map key joined with NUL came back in the failure-notice book (#18174): every save of `assistant.failure_notices`
+  failed with `22P05` and only the Postgres test showed it, as in #9755 below. Keys of anything saved as JSON use a
+  printable separator (`todo:<id>`) or the JSON tuple encoding; a Postgres-free test can marshal the saved value and
+  look for `\u0000`.
+- A fixture time near today, fed to code that reads the real clock, is a time bomb: an echo test pinned its send to
+  01:00 UTC on the day it merged, and `echoWithin` (2 h of `time.Since`) dropped the echo from 03:00 UTC on every
+  commit. Build such times from `time.Now()`, or hand the code a fixed now when it takes one (`docs/lessons/android.md`
+  has the same pitfall).
+
 ## A stale write gives way only to a newer one already written (2026-11-28, #17826)
 
 #17817 ordered the node's host refreshes so an older snapshot cannot replace a newer one (#2133): each refresh numbers
@@ -528,13 +546,17 @@ Legacy images cannot consume a retained run lock: require their explicit handove
 Measure actual RPC waiting separately from signal-to-readiness: preflight and idle-process drain can take time while requests
 still succeed. Online flags and successful retries alone do not prove uninterrupted blue-green transport.
 
-## A preference clients report is not "the last one wins" (#5238)
+## A client preference is not the account language (#5238, #18161)
 
 The user language was whatever full-role client sent `client_hello.locale` last. An English test simulator paired with
-a real hub, or simply an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox
-summaries, folder names, the assistant's answers and pushes. Connecting is not choosing: remember what each device
-last reported and take only a device's own change (`server/internal/hub/locale.go`, `docs/protocol/i18n.md` "Protocol:
-telling hub the language"). Apply the same rule to any hub-wide value inferred from what several devices report.
+a real hub, or an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox summaries,
+folder names, the assistant's answers and pushes. #5238 stopped unrelated devices from taking turns replacing it, but a
+known device's own locale change could still move the account-wide value. #18161 made the boundary explicit:
+`client_hello.locale` may seed `user_locale` only when it has never been stored; after that it scopes copy to that
+request or connection. Only the explicit `/api/v1/settings/account-language` setting changes the account language,
+generated instructions, and server-initiated notifications (`server/internal/hub/locale.go`, `locale_http.go`,
+`docs/protocol/i18n.md` "Protocol: telling hub the language"). Apply the same rule to any hub-wide value inferred from
+what several devices report: do not let a passive client report own an account-wide setting.
 
 ## Extension feature strings are not transport authority (#5258)
 
@@ -1690,6 +1712,9 @@ back) and only keeps the entry. Tell them apart by git's `CONFLICT` lines plus `
 - **`sync.Once` lazy state**: tests changing fields before first read have them overwritten by subsequent `Once` initialization. Initialize once before modifying.
 - **Private addresses in tests**: `privacy_check.py` rejects private IPv4 literals (except documentation ranges like 192.0.2.0/24). Construct numbers for private-address tests
   (`netip.AddrFrom4`, `ip4` in `ingress_test.go` / `admin_test.go`); don't write literals in comments either.
+- **Explicit Admin extension targets** (#17994). `Header.Get` returns an empty value for both empty and absent
+  selectors, and `URL.Query` drops malformed pairs. Use header values and check query parsing errors before consulting
+  the default assistant. Put the same extension ID on two test assistants so a routing mistake is visible.
 - **`curl … | sh` can ask questions**: stdin contains the script; read `/dev/tty` (`(: </dev/tty) 2>/dev/null` checks terminal availability, absent in CI / cron).
   Test interactive branches locally with `script -q /dev/null <command>` for a pty, feeding answers through stdin.
 
@@ -2737,6 +2762,8 @@ staged fixture from the package directory, check refreshed contents, and reject 
 
 A node method that answers a refusal with a plain `errors.New` / `fmt.Errorf` has no code, so `apierr.Call` treats it as `internal` and the hub answers 502 with the generic `rpc-errors.failed` summary; the real reason survives only in `detail`, which no client shows. Web words every 502 as "the hub can't respond right now", iOS and Android show "The request could not be completed": a dirty worktree or a missing upstream looked like a broken hub. A refusal the user can act on goes out as `refusal(code, english message, data)`, its code goes into `rpcFailureKeys` with a summary in every `rpc-errors` locale (name `{reason}` there to keep git's or the program's own words), and the hub then answers a 409 in the client's language. Success texts follow the same rule: answer a code (`outcome`) the clients put into their own strings, and keep an English `message` for older clients.
 
+An `os` error is no different (2026-11-29, #18227): the file reads (`file.read`, `file.chunk`, thumbnails, `fs.list`, `fs.find`, `machine.files.*`) handed back `lstat …: no such file or directory` as it was, so a file a conversation linked and someone since deleted opened as "The service couldn't complete this request. Try again later. (HTTP 502)". A read of a path that is not there, or under a folder that is not, goes out as `not_found` (`readMissing`, node/files.go), which the hub answers 404 and the apps word as a file that is gone. Tag it where the asked path is looked up, not around a whole method that also runs other programs (thumbnails, conversions): their own missing temp folder or tool is not the user's file.
+
 ## Hot paths: a list encoded whole for each of its readers, a handler built for each request (2026-11-10, #2997)
 
 - Every inbox change makes each app GET the whole inbox, and the manager copied every item (`listed`) and encoded all of them again each time: 4.1 ms and 1.8 MB at 400 items, 19 ms and 10 MB at 1,600, usually for no change at all. `listed` reads the item alone, so the manager keeps each item's bytes for that item pointer and encodes only the items without them (`inbox_list_memo.go`): 0.33 ms and 0.6 MB at 400, most of it the answer itself. A memo like this is only as good as its invalidation, and a struct field write can't be hooked: forget the bytes where every change already passes, here `touched` (the rollback bookkeeping's stamp) and `saveInboxPrepared` (every change is saved there), and compare against the pointer so an item replaced under its id is not listed from the old one's bytes. `saveInboxPrepared` forgets them before anything else: as it starts (it can wait for another save, and it returned early before the inbox was read), as it takes the rows and after its finish, which may undo a change.
@@ -3327,3 +3354,23 @@ built-in connection, give its sessions an authority (here Orca's own update read
 the connection by something only the node knows (the bridge's hello instance), never by its runtime id or a zero peer
 PID. A test fixture with its own runtime registry does not show this: in production `n.runtimes` is the runtime
 host's registry (`node/runtimehost.go`).
+
+## Canonical to-do state during rolling upgrades (#18463)
+
+A legacy manager can still change a to-do after a canonical state is written. Keep the source facts for each state
+axis with the new value and compare them on read. Use the same to-do-first row lock order as repository binding writes
+before checking the repository revision, and lock the supervision row before writing its new round.
+
+Verification outside the transaction must carry the revision it checked into the final write. A fresh read of the
+revision at commit time alone can accept an earlier set of links. The regression edits a link during a forge lookup
+and checks that the original acceptance leaves the to-do open. On writes returning completion timestamps directly,
+round them to database precision so a reload still recognizes the same receipt or failure round.
+
+Persist an execution guard with work that can be applied after a restart, including saved judgments and a direct
+launch's creation receipt. A task may enter another run under the same ID. Reading its current epoch at replay
+time gives the old result the new run's identity.
+
+An observation can wait behind a topology transaction and arrive after an upstream reopen. Bind blocker writes
+to the edge epoch and the observed completion under ordered to-do row locks. Lock ordering prevents deadlocks
+among overlapping edits. A dependency cycle can also arise from disjoint concurrent edits, so graph changes
+serialize before checking reachability. The wake receipt and its settlement commit together.

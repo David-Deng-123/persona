@@ -20,6 +20,7 @@ import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANA
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
+import { askConfirm } from "../ui/confirm";
 
 export type TaskWorkspace = "new" | "none" | { existing: string } | { new: { branch?: string } };
 export interface TaskWorkspaceResolved { machine: string; path: string; branch?: string; workspace_id?: string; created?: boolean }
@@ -42,6 +43,7 @@ export interface PlanTaskDispatch {
   launcher?: string;
   model?: string;
   reason: PlanTaskDispatchReason;
+  quota_note?: string;
   args?: Record<string, string | number | boolean>;
 }
 
@@ -70,6 +72,7 @@ export interface PlanTask {
   continues?: string;
   reuse_todo?: string;
   error?: string;
+  queue?: { key?: string; reason: string };
   /** The failed start's coded refusal and its details (as a session's start_error_code / start_error_args). */
   error_code?: string;
   error_args?: Record<string, string>;
@@ -103,7 +106,7 @@ export interface TaskPlan {
   start?: PlanStartView;
 }
 
-export type FeedKind = "plan" | "task" | "answered" | "receipt" | "routed" | "today" | "message" | "view" | "review" | "report" | "notice" | "brief" | "inbox_suggestion" | "urgent_call";
+export type FeedKind = "plan" | "task" | "answered" | "receipt" | "routed" | "today" | "message" | "view" | "review" | "report" | "notice" | "brief" | "inbox_suggestion" | "urgent_call" | "machine_handoff";
 
 export interface FeedItem {
   id: string;
@@ -467,12 +470,28 @@ export function draftPlaceholder(text: string): string | undefined {
   return /【[^】\n]*】|\{\{[^}\n]*\}\}/.exec(text)?.[0];
 }
 
+/** The plan a feed item carries, when it names the same plan and conversation. */
+export function itemPlan(item: FeedItem): TaskPlan | undefined {
+  const p = item.body?.plan as TaskPlan | undefined;
+  return p && p.id === item.ref && p.conversation === item.conversation && Array.isArray(p.tasks) ? p : undefined;
+}
+
 function received(items: FeedItem[], plans?: Record<string, TaskPlan>) {
   items = items.filter((it) => !deletedConversationID(it.conversation));
   const feeds = { ...st.feeds };
+  let currentPlans = st.plans;
   // one merge per conversation: merging item by item re-sorted the whole feed once per item of a 500-item page
   const byConversation = new Map<string, Map<string, FeedItem>>();
   for (const it of items) {
+    if (it.kind === "plan") {
+      const plan = itemPlan(it);
+      const live = plan && currentPlans[plan.id];
+      // A feed update can recover a decision without the separate task_plan event.
+      if (plan && (plan.state === "started" || plan.state === "dismissed") && (!live || live.state === "open")) {
+        if (currentPlans === st.plans) currentPlans = { ...st.plans };
+        currentPlans[plan.id] = { ...plan, manager: live?.manager ?? draftOwners.get(it) ?? defaultManager() };
+      }
+    }
     if (it.kind === "message") {
       const before = feeds[it.conversation]?.find((old) => old.id === it.id);
       const owner = draftOwners.get(it);
@@ -484,7 +503,14 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>) {
     byConversation.set(it.conversation, group);
   }
   for (const [c, group] of byConversation) feeds[c] = mergeInto(feeds[c] ?? [], [...group.values()]);
-  set({ feeds, plans: plans ? { ...st.plans, ...plans } : st.plans });
+  if (plans) {
+    if (currentPlans === st.plans) currentPlans = { ...st.plans };
+    for (const [id, plan] of Object.entries(plans)) {
+      const live = currentPlans[id];
+      if (plan.state !== "open" || !live || live.state === "open") currentPlans[id] = plan;
+    }
+  }
+  set({ feeds, plans: currentPlans });
   if (items.some((i) => i.kind === "task" || i.kind === "receipt")) todosPushed();
 }
 
@@ -535,7 +561,7 @@ async function readFeedPages(conversation: string) {
   const headers = itemHeaders(owner);
   for (let n = 0; n < FEED_PAGES; n++) {
     const readingAt = feedRevision;
-    const query = cursor ? `?cursor=${enc(cursor)}` : `?paginate=1${last ? `&since=${enc(last)}` : ""}`;
+    const query = cursor ? `?cursor=${enc(cursor)}&snapshot=0` : `?paginate=1${last ? `&since=${enc(last)}` : ""}`;
     const res = await api<{ items: FeedItem[]; next_cursor?: string; plans?: Record<string, TaskPlan>; pending_plan_ids?: string[]; task_cards?: TaskCardMetadata[] | null; views?: Record<string, AssistantView>; view_actions?: Record<string, ViewAction>; view_blocks?: string[] }>(endpoint + query, { headers });
     if (scope !== conversationDeletionScope() || deletedConversationID(conversation)) return;
     if (!st.feeds[conversation]) set({ feeds: { ...st.feeds, [conversation]: [] } });
@@ -559,8 +585,8 @@ async function readFeedPages(conversation: string) {
     }
     received(items.filter((it) => (itemRevisions.get(feedKey(it)) ?? 0) <= readingAt), res.plans ? Object.fromEntries(Object.entries(res.plans).filter(([id]) => (planRevisions.get(id) ?? 0) <= readingAt)) : undefined);
     if (res.task_cards?.length) set({ taskCards: { ...st.taskCards, [conversation]: upsertTaskCards(st.taskCards[conversation] ?? [], res.task_cards) } });
-    // the cards' snapshot comes whole with every page: what an event missed comes back here
-    applySnapshot(conversation, res);
+    // Page 1 carries the full cards snapshot; continuation pages opt out via snapshot=0 while legacy hubs still merge cleanly.
+    if (res.views || res.view_actions || res.view_blocks) applySnapshot(conversation, res);
     if (typeof res.next_cursor === "string") {
       if (!res.next_cursor || res.next_cursor === cursor || !items.length) break;
       cursor = res.next_cursor;
@@ -601,6 +627,8 @@ onHubEvent("hello", (m) => {
 onHubEvent("task_plan", (m) => {
   const p = m.plan as TaskPlan | undefined;
   if (p && !deletedConversationID(p.conversation)) {
+    const live = st.plans[p.id];
+    if (p.state === "open" && live && live.state !== "open") return;
     noteConversation(p.conversation, typeof m.manager === "string" ? m.manager : BUILTIN_MANAGER);
     planRevisions.set(p.id, ++feedRevision);
     set({ plans: { ...st.plans, [p.id]: { ...p, manager: typeof m.manager === "string" ? m.manager : BUILTIN_MANAGER } } });
@@ -690,7 +718,14 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
   set({ busy: { ...st.busy, [plan.id]: true } });
   try {
     const json = { tasks: edits, remember, ...(scheduleGrant ? { schedule_grant: true } : {}) };
-    const res = await api<{ plan: TaskPlan }>(`/task-plans/${enc(plan.id)}/start`, { method: "POST", json, headers: conversationHeaders(plan.conversation) });
+    const path = `/task-plans/${enc(plan.id)}`;
+    const headers = conversationHeaders(plan.conversation);
+    const res = await api<{ plan: TaskPlan }>(`${path}/start`, { method: "POST", json, headers }).catch(async (err) => {
+      // An older hub can refuse a delayed tap, or the response can be lost after admission.
+      const current = await api<{ plan: TaskPlan }>(path, { headers }).catch(() => undefined);
+      if (current?.plan?.state !== "started") throw err;
+      return current;
+    });
     planRevisions.set(res.plan.id, ++feedRevision);
     set({ plans: { ...st.plans, [res.plan.id]: { ...res.plan, manager: plan.manager } } });
     void refreshTodos();
@@ -817,11 +852,12 @@ export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): bool
 
 /**
  * Removes a task that does not run: its todo goes (its agents and their chats stay on the Agents page), and with it
- * its card, pill and panel. One whose agents ran asks first; one whose agent never started goes at once. Answers
- * whether it went.
+ * its card, pill and panel. It always asks first in the app's own dialog (#18014; the hub cannot undo the delete), with
+ * what stays when its agents ran. Answers whether it went.
  */
-export async function removeTask(todo: Todo, ask: (message: string) => boolean = (m) => confirm(m)): Promise<boolean> {
-  if ((todo.agents ?? []).length > 0 && !ask(t("lib-feed.remove_confirm", { title: todo.title }))) return false;
+export async function removeTask(todo: Todo, ask: (message: string) => boolean | Promise<boolean> = askRemoveTask): Promise<boolean> {
+  const ran = (todo.agents ?? []).length > 0;
+  if (!(await ask(t(ran ? "lib-feed.remove_confirm" : "lib-feed.remove_confirm_unstarted", { title: todo.title })))) return false;
   await deleteTodo(todo.id);
   const routes = { ...st.routes };
   for (const [c, route] of Object.entries(routes)) if (routeTodoId(route) === todo.id) delete routes[c];
@@ -836,6 +872,11 @@ export function routeTodoId(route: FeedState["routes"][string] | undefined): str
   return typeof route === "string" ? route : route?.todoId;
 }
 
+/** removeTask's question: the shared destructive dialog, its button repeating the verb. */
+function askRemoveTask(message: string): Promise<boolean> {
+  return askConfirm({ title: t("lib-feed.remove_title"), message, confirmLabel: t("lib-feed.remove_action"), destructive: true });
+}
+
 export function setRoute(conversation: string, todoId: string | null, askedAt?: string) {
   const routes = { ...st.routes };
   if (todoId) routes[conversation] = askedAt ? { todoId, askedAt } : todoId;
@@ -843,20 +884,24 @@ export function setRoute(conversation: string, todoId: string | null, askedAt?: 
   set({ routes });
 }
 
-/** Sends text straight to the task the conversation is routed to; false when none (send it to Persona as usual). */
-export async function sendRouted(conversation: string, text: string): Promise<boolean> {
-  const route = st.routes[conversation];
+/** Sends text straight to a task. A decision card supplies its own route and leaves the conversation's draft alone. */
+export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string }): Promise<boolean> {
+  const route = decision ?? st.routes[conversation];
   const todoId = routeTodoId(route);
   if (!todoId) return false;
   // A failed send keeps the route for the retry, so a task gone elsewhere (its chip no longer drawn) must not hold it.
   const { todos, todosLoaded } = getState();
-  if (todosLoaded && !todos.some((t) => t.id === todoId)) {
+  if (!decision && todosLoaded && !todos.some((t) => t.id === todoId)) {
     setRoute(conversation, null);
     return false;
   }
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
-  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, { method: "POST", json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) } });
-  if (st.routes[conversation] === route) setRoute(conversation, null);
+  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, {
+    method: "POST",
+    json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) },
+    headers: decision?.manager ? { [MANAGER_HEADER]: decision.manager } : undefined,
+  });
+  if (!decision && st.routes[conversation] === route) setRoute(conversation, null);
   if (res.item) received([res.item]);
   if (askedAt) void refreshTodos();
   return true;

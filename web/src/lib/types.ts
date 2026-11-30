@@ -1,4 +1,6 @@
+import type { TodoReadMetadata } from "./todo-board-wire";
 import type { AgentPhase, AgentView } from "./agent-view-wire";
+import type { PromptCache } from "./prompt-cache-wire";
 import type { UsageCard } from "./tokens";
 import type { RuleSuggestion } from "./rule-suggestion";
 // The hub's wire types (docs/protocol/protocol.md). Only the fields the web client reads.
@@ -35,7 +37,8 @@ export interface Machine {
   deploying?: boolean;
   can_deploy?: boolean;
   deploy_reason?: string;
-  deploy_phase?: "waiting_idle" | "transferring" | "draining" | "restarting" | "confirming";
+  legacy_runners?: number;
+  deploy_phase?: "switching" | "waiting_idle" | "transferring" | "draining" | "restarting" | "confirming";
   deploy_error?: string;
   /** Where the owning assistant obtained the program for this deployment, when known. */
   deploy_source?: "hub_package" | "local_build";
@@ -333,7 +336,11 @@ export interface Session {
    *  with now). `launcher` above stays the one it runs on until then (docs/protocol/protocol.md "Switching a running Agent
    *  to another provider"). */
   pending_switch?: PendingSwitch;
+  /** The model its transcript says answered, which a gateway may name otherwise than the one asked for. */
   model?: string;
+  /** A Persona-managed session: the last model ID its process was started with, "" its launcher's default; absent from
+   *  an observed session or an older node (docs/protocol/protocol.md, "Summary rows"). */
+  requested_model?: string;
   permission_mode?: string;
   effort?: string;
   /** This Claude Code may switch to Allow All while it runs: it was started with a flag that allows it (#1379). */
@@ -354,6 +361,9 @@ export interface Session {
   context_window?: number;
   /** Structured context window occupancy split with exact/estimated honesty marker (proto.ContextBreakdown, #12542). */
   context_breakdown?: ContextBreakdown;
+  /** When a Claude Code Agent's prompt cache most likely expires and how many tokens the next message then writes to it
+   *  again; sent only for a large context (#18249, lib/prompt-cache.ts). */
+  prompt_cache?: PromptCache;
   /** The levels `effort` may be set to when they are not Claude Code's: a Codex thread driven through its app-server (only its effort changes; docs/protocol/protocol.md). */
   efforts?: string[];
   /** Native Codex speed. Absent while the current setting is unknown. */
@@ -857,15 +867,15 @@ export interface ModelRestore {
 
 /** Message provenance supplied by the assistant, not a group-chat member or a model role. */
 export interface MessageSource {
-  kind: "conversation" | "patrol" | "followup" | "supervision" | (string & {});
+  kind: "conversation" | "patrol" | "followup" | "supervision" | "extension" | (string & {});
   conversation_id?: string;
   title?: string;
 }
 
 /** What a message Persona wrote for the model is (docs/protocol/protocol.md "Messages injected by Persona"). */
 export interface Injected {
-  kind: "task_notice" | "followup" | "system" | (string & {});
-  /** task_notice: done | needs | interrupted | failed; followup: once | daily | interval | wake; system: lost_tasks | supervise */
+  kind: "task_notice" | "followup" | "system" | "extension_event" | (string & {});
+  /** task_notice: done | needs | interrupted | failed; followup: once | daily | interval | wake; system: lost_tasks | supervise; extension_event: info | warning | critical */
   state?: string;
   /** Supervision without a level is legacy triage; other injections remain informational. */
   level?: "info" | "triage" | "user";
@@ -886,6 +896,8 @@ export interface ItemsPage {
   history?: string;
   to_seq?: number;
   from_seq?: number;
+  /** Degraded durable-history fallback when the live source read failed or the machine is offline. */
+  partial?: boolean;
 }
 
 export interface Question {
@@ -967,8 +979,23 @@ export function isSessionReview(ix: Pick<Interaction, "kind" | "tool_name">): bo
   return ix.kind === "question" && ix.tool_name === SESSION_REVIEW_TOOL;
 }
 
+/** One manager-prepared sender choice on an outbound approval card (proto.SenderOption). */
+export interface SenderOption {
+  key: string;
+  label: string;
+  detail?: string;
+  connector: string;
+  identity: "bot" | "user";
+  chat_scope?: "group" | "owner_dm" | "bot_dm" | "unknown";
+  disabled?: boolean;
+  unavailable_reason?: string;
+  hint?: string;
+}
+
 export interface Interaction {
   id: string;
+  can_queue_answer?: boolean;
+  answer_delivery?: "queued" | "unconfirmed" | "input_draft" | "dialog_open";
   /** Authoritative interaction for a display-only copy; aggregates count only cards without this field. */
   mirror_of?: string;
   /** The manager it belongs to (docs/protocol/protocol.md "Per-manager routing"); none: the default one. */
@@ -994,8 +1021,11 @@ export interface Interaction {
   tool_input?: Record<string, unknown>;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
   outward_write?: boolean;
-  /** The outgoing text the server lets the user edit before Allow, only for a Claude Code Lark send/reply card. */
+  /** The outgoing text the server lets the user edit before Allow, only for an eligible outbound send/reply card. */
   editable_text?: string;
+  /** Manager-prepared sender choices for an outbound approval card, and the initial default matching the owner's configured channel identity (never auto-promoted from bot to user or to another connector's personal option). */
+  sender_options?: SenderOption[];
+  default_sender?: string;
   /** Script asks opt into Markdown for their summary or question; absent and unknown values stay plain (#10857). */
   format?: "markdown" | (string & {});
   summary?: string;
@@ -1138,7 +1168,9 @@ export interface TodosV2AttentionPrefs {
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
 }
 
-export interface AssistantInfo {
+export interface AssistantInfo extends TodoReadMetadata {
+  /** The assistant can save and track an owner-confirmed move in its main chat. */
+  machine_handoffs?: boolean;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   machine_id: string;
@@ -1186,6 +1218,10 @@ export interface AssistantInfo {
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
   /** Unified experimental Integrations & Extensions Labs toggle (#14802, #14805); off by default and absent from older hubs. */
   integrations_v2?: boolean;
+  /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
+  timeline_highlights?: boolean;
+  /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
+  agents_highlights?: boolean;
   work_guide?: boolean;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];

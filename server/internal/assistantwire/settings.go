@@ -45,6 +45,20 @@ type LabsSeenEvent struct {
 	LabsSeen []string      `json:"labs_seen"`
 }
 
+// ManagerID identifies an assistant manager on the hub.
+type ManagerID string
+
+// SettingsEventType identifies a settings change broadcast.
+type SettingsEventType string
+
+const SettingsChangedEventType SettingsEventType = "assistant_settings"
+
+// SettingsChangedEvent signals that clients can re-read the manager's saved settings.
+type SettingsChangedEvent struct {
+	Type    SettingsEventType `json:"type"`
+	Manager ManagerID         `json:"manager,omitempty"`
+}
+
 // MainRouteMachine keeps legacy profiles usable while preferring the confirmed main binding.
 func (p Profile) MainRouteMachine() string {
 	if p.MainMachineID != "" {
@@ -150,6 +164,8 @@ type StartParams struct {
 	Text                string        `json:"text"`
 	Images              []proto.Image `json:"images,omitempty"`
 	Launcher            string        `json:"launcher,omitempty"`
+	Runtime             string        `json:"runtime,omitempty"` // explicit execution identity; Launcher is a legacy boundary hint
+	Channel             string        `json:"channel,omitempty"`
 	Model               string        `json:"model,omitempty"`      // the first message's model, picked as a message's is (#5033)
 	ConfigDir           string        `json:"config_dir,omitempty"` // Claude profile on the target machine; "" private, "legacy" old resolution, "default" unset
 	PermissionMode      string        `json:"permission_mode,omitempty"`

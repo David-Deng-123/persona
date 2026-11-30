@@ -1,5 +1,5 @@
 // The web approval card describes the requested action. Only recognized local operations skip its extra step.
-import { isCommandPrompt } from "./command-ask";
+import { isCommandPrompt } from "./command-prompt";
 import type { Interaction } from "./types";
 
 export type ApprovalImpact = "push" | "publish" | "deploy" | "remote_read" | "send" | "external" | "unknown";
@@ -101,7 +101,7 @@ export function approvalImpact(ix: Interaction): Impact {
     return typeof displayed === "string" ? shellImpact(displayed) ?? "unknown" : "unknown";
   }
   if (ix.kind !== "permission") return null;
-  if (ix.editable_text !== undefined) return "send";
+  if (ix.editable_text !== undefined || ix.sender_options?.length) return "send";
   if (ix.outward_write) return "external";
   const tool = ix.tool_name ?? "";
   const input = ix.tool_input;

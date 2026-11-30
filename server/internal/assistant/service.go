@@ -20,7 +20,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
+	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -95,8 +97,8 @@ type Options struct {
 
 // Service is the assistant. It implements Handler.
 type Service struct {
+	toolVisibility   toolVisibilityBook
 	blockerReconcile todoBlockerReconciler
-	mergeTrain       mergeTrainCoordinator
 	// modules are the feature modules loaded (modules.go); nil, none.
 	modules *kernel.Kernel
 	// moduleSwitch is the same list as the provider seams read it (moduleswitch): recording's and Lark's layers.
@@ -108,11 +110,12 @@ type Service struct {
 	// nodeRecovery tracks node online/boot timestamps to run recovery sweeps after outages or reboots (#14781).
 	nodeRecovery nodeRecoveryBook
 	// sendFanout: whom each conversation woke with conversation_send lately (conversation_fanout.go).
-	sendFanout       sendFanout
-	logical          logicalDeviceState
-	a2aWake          chan struct{}
-	a2aLogicalWrites chan struct{}
-	history          conversationHistoryBook
+	sendFanout         sendFanout
+	logical            logicalDeviceState
+	machineHandoffWake chan struct{}
+	a2aWake            chan struct{}
+	a2aLogicalWrites   chan struct{}
+	history            conversationHistoryBook
 	// agentDirs keeps each computer's hidden Agent folders (hidden_agent_dirs.go); nil: none.
 	agentDirs AgentDirs
 	// projectReview relays owner input and task events to the configured review session (project_review.go); nil: off.
@@ -135,6 +138,7 @@ type Service struct {
 	// id is Options.ID: the manager this assistant is.
 	id               string
 	repositoriesMu   sync.Mutex
+	commitments      outboundBook
 	repositoryConfig string
 	repositoryCheck  func(context.Context, repository.Identity) error // tests only; production uses the guarded checker
 	// gitlabReview reads a GitLab merge request (tests only; production uses the guarded checker, code_host_gitlab.go).
@@ -180,6 +184,8 @@ type Service struct {
 	// (SetExtensions); nil: none (tests).
 	trans              transcribers
 	transcriptionReady transcriptionReadiness
+	dictationReady     dictationReadiness
+	dictationSessions  atomic.Int32
 	// heard is told when the owner speaks in a conversation (extensions.go ownerHeard): the extensions' when they
 	// listen; nil: none.
 	heard ownerHeard
@@ -233,6 +239,9 @@ type Service struct {
 	logicalInputClock func() time.Time
 	// retryNow is the clock a due retry checks the task's time against (retryStillDue; nil: time.Now, tests set it).
 	retryNow func() time.Time
+	// failureNoticeNow is the clock failure-notice settlement and backoff read (schedule_failure_notices.go; nil:
+	// time.Now, tests set it).
+	failureNoticeNow func() time.Time
 	// machineNow is the clock collectMachineSnapshots checks sample freshness and silent-node age against (nil: time.Now, tests set it).
 	machineNow func() time.Time
 
@@ -260,10 +269,9 @@ type Service struct {
 	prepared     map[string]preparedState
 
 	epoch string
-	// todosV2BootEpoch is the stable per-process boot epoch for todos_v2 restart recovery (#16099).
+	// recoveryBootEpoch is the stable per-manager boot epoch for restart recovery (#16099).
 	// Lazily initialized when a zero-value Service{} is constructed in tests.
-	todosV2BootEpoch     atomic.Pointer[string]
-	todosV2RecoverySwept atomic.Bool
+	recoveryBootEpoch atomic.Pointer[string]
 	// born is when this manager started: a background supervisor started before it may be in a profile with no login
 	// (backgroundSignedOut).
 	born  time.Time
@@ -307,7 +315,7 @@ type Service struct {
 	progress         progressBook           // supervise_progress.go
 	preempt          preemptBook            // owner_preempt.go
 	tbriefs          taskBriefBook          // task_brief.go
-	handoffs         todoContextHandoffBook // todo_context_handoff.go
+	handoffs         todoHandoffRecordStore // test store, used only when the manager has no database
 	search           searchIndex            // search_index.go
 
 	deletedConversations conversationDeleteBook // conversation_delete.go
@@ -323,11 +331,13 @@ type Service struct {
 	outcomeLines         outcomeLines   // todo_outcome.go
 	workerOutcomes       workerOutcomes // worker_memory.go
 	conversationWrites   sync.RWMutex
+	conversationsOut     conversationInflight // conversation_inflight.go
 
 	modelPicks modelPickBook // model_pick.go
-	// execChannels caches the managed channels for reads (execution_channels.go); lastGood is the conversations'
-	// last known good execution (execution_lastgood.go).
+	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches saved
+	// execution pools (execution_pools.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
+	execPools    execPoolBook
 	// lastGood: see execChannels.
 	lastGood lastGoodBook
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
@@ -359,7 +369,8 @@ type Service struct {
 	pushQuiet      quietSwitch            // push_quiet.go: the hub's low-distraction switch as last read
 	attention      attentionClock         // attention.go: the attention mode as last read, and its end
 	deploy         deployProbe            // deploy_check.go: is the work in the running hub
-	prEventRoute   prEventRouteBook       // pr_status_route.go: opt-in direct PR-event routing dedupe
+	prEventLocks   cardLocks              // serializes a PR envelope's node send and receipt reconciliation
+	prStatusClaims cardLocks              // serializes the application of a to-do's committed PR observations
 	prFeedback     prFeedbackBook         // pr_feedback.go: per-PR feedback cursors and routing serialization
 	parkReplies    parkReplyBook          // park_reply.go: bounded source reads for explicitly bound person replies
 
@@ -447,6 +458,9 @@ type Service struct {
 	// editWriteHook, when set, runs as any edit (editTodo) is about to take todos.writing, after pieceWriteHook: tests
 	// use it to change the to-do in between (a DELETE racing the edit).
 	editWriteHook func(id string)
+	// todoItemCopyHook, when set, runs in GET /api/v1/todos/{id} and GET /api/v1/todos/{id}/timeline right before copying
+	// the to-do, after todoScoped has passed (tests: a health link added in between).
+	todoItemCopyHook func(id string)
 	// acceptSweepHook, when set, runs in the acceptance sweeps' unlocked window, after a todo is read (tests).
 	acceptSweepHook func(id string)
 	// deadlineDefaultHook, when set, runs in the deadline sweep after it found no owner choice on its way for decision
@@ -491,7 +505,7 @@ var _ Handler = (*Service)(nil)
 func New(o Options) *Service {
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, mux: http.NewServeMux(), epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig, urgentWake: make(chan struct{}, 1),
-		a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4)}
+		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4)}
 	if o.SpeakerTurnsImport {
 		s.speakerTurnsImport.Store(true)
 	} else if b, ok := o.Hub.(*BusHub); ok && b.speakerTurnsImport {
@@ -502,7 +516,7 @@ func New(o Options) *Service {
 		}
 	}
 	bootEpoch := "boot_" + randomHex(8)
-	s.todosV2BootEpoch.Store(&bootEpoch)
+	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: s.remoteImageDoH})
@@ -520,9 +534,11 @@ func New(o Options) *Service {
 	s.conversationDeleteRoutes()
 	s.logicalSwitchRoutes()
 	s.conversationSwitchRoutes()
+	s.machineHandoffRoutes()
 	s.modelPickRoutes()
-	s.lastGoodRoutes()  // execution_lastgood.go
-	s.executionRoutes() // execution_routes.go
+	s.lastGoodRoutes()      // execution_lastgood.go
+	s.executionRoutes()     // execution_routes.go
+	s.executionPoolRoutes() // execution_pools_routes.go
 	s.agentArchiveRoutes()
 	s.idleArchiveRoutes()
 	s.agentNamingRoutes()  // agent_naming_request.go
@@ -544,6 +560,7 @@ func New(o Options) *Service {
 	s.directionOutsideRoutes()
 	s.dispatchPolicyRoutes() // dispatch_policy_routes.go
 	s.dispatchGuardRoutes()  // dispatch_guard.go
+	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go
 	s.machineResourcesRoutes() // machine_resources_routes.go
@@ -686,6 +703,9 @@ func (s *Service) setStore(fn func() Store) {
 	if fn == nil {
 		fn = func() Store { return nil }
 	}
+	if database, ok := fn().(interface{ UseTodoState(db.TodoStateMachine) }); ok {
+		database.UseTodoState(statestore.Machine{})
+	}
 	s.storeFn.Store(&fn)
 }
 
@@ -723,11 +743,15 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 // call is a DeviceCall whose answer is read into out (nil: not read).
 func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
+	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
+	// conversation_inflight.go).
 	if conversationWrite(method) {
-		s.conversationWrites.RLock()
-		defer s.conversationWrites.RUnlock()
-	}
-	if method != DeviceSessionGet && method != "session.unwatch" {
+		leave, err := s.admitConversationWrite(params, func() error { return s.conversationParamsAvailable(ctx, device, params) })
+		if err != nil {
+			return beforeNodeWrite(method, err)
+		}
+		defer leave()
+	} else if method != DeviceSessionGet && method != "session.unwatch" {
 		if err := s.conversationParamsAvailable(ctx, device, params); err != nil {
 			return beforeNodeWrite(method, err)
 		}
@@ -928,6 +952,22 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		return beforeNodeWrite(method, err)
 	}
 	p := DeviceCall{Device: device, Method: nodeMethod(method, params), Params: raw}
+	if a, ok := ctx.Value(channelStartKey{}).(channelStartAttempt); ok && method == DeviceAssistantSend {
+		if device != a.machine {
+			return beforeNodeWrite(method, errors.New("the channel start's computer changed"))
+		}
+		if a.epoch != "" {
+			var payload assistantwire.ChannelStartPayload
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return beforeNodeWrite(method, err)
+			}
+			p.Method = assistantwire.DeviceChannelStart
+			p.Params, err = json.Marshal(assistantwire.ChannelStartRequest{Epoch: a.epoch, ID: a.id, Params: &payload})
+			if err != nil {
+				return beforeNodeWrite(method, err)
+			}
+		}
+	}
 	cctx, cancel, bounded := toolNodeContext(ctx, method) // a model's tool waits for a silent node only so long (tool_node_wait.go)
 	res, err := s.callDevice(cctx, p)
 	if bounded && err != nil && ctx.Err() == nil && errors.Is(context.Cause(cctx), errNodeSilent) {
@@ -1101,9 +1141,18 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 func (s *Service) event(ctx context.Context, ev map[string]any) {
 	if kind, _ := ev["type"].(string); conversationContentEvent(kind) {
 		id, _ := ev["conversation"].(string)
-		if err := s.conversationIDAvailable(ctx, id); err != nil {
-			return
+		if s.conversationIDAvailable(ctx, id) != nil {
+			return // a deleted conversation's content goes to nobody
 		}
+	}
+	s.broadcastEvent(ctx, ev)
+}
+
+// conversationEvent sends the apps ev, an event with conversation's content, unless that conversation was deleted
+// (the typed form of event's check, #15397 P7).
+func (s *Service) conversationEvent(ctx context.Context, conversation string, ev any) {
+	if s.conversationIDAvailable(ctx, conversation) != nil {
+		return // a deleted conversation's content goes to nobody
 	}
 	s.broadcastEvent(ctx, ev)
 }
@@ -1270,6 +1319,7 @@ func (s *Service) userSpokeText(ctx context.Context, r SessionRef, text string) 
 func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clientMsgID string) {
 	s.rememberTaskCloseExcerpt(r, text)
 	s.rememberSessionActivity(ctx, r.MachineID, r.SessionID)
+	s.recordSessionUserMessage(ctx, r.MachineID, r.SessionID)
 	s.clearSpawnedDone(r.MachineID, r.SessionID)
 	s.availOwnerSpoke(r, time.Now()) // before anything else: what the conversation is doing as the message comes (availability.go)
 	if exitText(text) {

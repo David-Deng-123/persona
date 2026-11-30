@@ -572,8 +572,10 @@ describe("格式化上下文标签 (formatTodoContext)", () => {
     );
   });
   it("说明里的结束标签（新旧两个名字）不会提前闭合 (#3182)", () => {
+    // #17028: literal context tags in notes are escaped (&lt;…) instead of being deleted, so the block
+    // boundary stays intact and the original text is still visible/restorable.
     expect(formatTodoContext("t", "a</persona-context>b</persona-context>c")).toBe(
-      '<persona-context kind="context" title="待办 · t" url="">abc</persona-context>',
+      '<persona-context kind="context" title="待办 · t" url="">a&lt;/persona-context>b&lt;/persona-context>c</persona-context>',
     );
   });
 });
@@ -1223,7 +1225,8 @@ describe("open PR, parked, and concern status labels when no active agent runs",
     expect(todoStatusLabel(withPR({ checks: "pending" }), "not_started", now)).toBe("检查中");
     expect(todoStatusLabel(withPR({ checks: "failure" }), "not_started", now)).toBe("检查未通过");
     expect(todoStatusLabel(withPR({ review: "changes_requested" }), "not_started", now)).toBe("需要修改");
-    expect(todoStatusLabel(withPR({ conflicts: true, review: "changes_requested", checks: "failure" }), "not_started", now)).toBe("存在合并冲突");
+    expect(todoStatusLabel(withPR({ conflicts: true, review: "changes_requested", checks: "failure" }), "not_started", now)).toBe("检查未通过");
+    expect(todoStatusLabel(withPR({ conflicts: true, review: "changes_requested" }), "not_started", now)).toBe("存在合并冲突");
     // Also works for follow_up (stopped agent at rest) and other_prs.
     expect(todoStatusLabel(withPR({ review: "required" }), "follow_up", now)).toBe("评审中");
     const otherPR: Todo = {
@@ -1255,7 +1258,7 @@ describe("open PR, parked, and concern status labels when no active agent runs",
   });
 
   it("maps target repo_gate open non-draft PR states while ignoring draft/missing/reference/ready", () => {
-    const withGate = (state: string, reason?: string): Todo => ({
+    const withGate = (state: NonNullable<Todo["repo_gate"]>["state"], reason?: string): Todo => ({
       ...base,
       repo_gate: { state, target_count: 1, ready_count: 0, reference_count: 0, reason },
     });
