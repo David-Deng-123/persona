@@ -334,42 +334,46 @@ function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
  */
 function TonePreview({ scheme, tone, accent, selected }: { scheme: Scheme; tone: Tone; accent: string; selected: boolean }) {
   const c = (role: string) => toneToken(scheme, tone, role);
-  const bar = (background: string, width: string, opacity = 1) => <span className="block h-[3px] rounded-full" style={{ background, width, opacity }} />;
+  const bar = (background: string, width: string, opacity = 1) => <span className="block rounded-full" style={{ height: 3, background, width, opacity }} />;
   return (
     <span
       aria-hidden
       className={cx(
-        "relative flex aspect-[4/3] w-full gap-[5%] overflow-hidden rounded-[10px] p-[5%] transition-[box-shadow,transform] duration-150",
+        "relative flex w-full overflow-hidden transition-transform duration-150",
         !selected && "group-hover:-translate-y-px",
       )}
       style={{
+        aspectRatio: "4 / 3",
+        gap: "5%",
+        padding: "5%",
+        borderRadius: 10,
         background: c("canvas"),
         boxShadow: selected ? `0 0 0 2px var(--page), 0 0 0 3.5px ${accent}` : `0 0 0 1px ${c("line-strong")}`,
       }}
     >
       {/* sidebar: the open row, then quieter ones */}
-      <span className="flex w-[27%] flex-col gap-[9%] pt-[6%]">
-        <span className="flex items-center gap-[10%] rounded-[3px] px-[8%] py-[9%]" style={{ background: c("hover-2") }}>
-          <span className="size-[4px] shrink-0 rounded-full" style={{ background: accent }} />
+      <span className="flex flex-col" style={{ width: "27%", gap: "9%", paddingTop: "6%" }}>
+        <span className="flex items-center" style={{ gap: "10%", borderRadius: 3, padding: "9% 8%", background: c("hover-2") }}>
+          <span className="shrink-0 rounded-full" style={{ width: 4, height: 4, background: accent }} />
           {bar(c("ink"), "70%")}
         </span>
-        {["80%", "60%", "72%"].map((w) => <span key={w} className="px-[8%]">{bar(c("ink-3"), w, 0.7)}</span>)}
+        {["80%", "60%", "72%"].map((w) => <span key={w} style={{ paddingInline: "8%" }}>{bar(c("ink-3"), w, 0.7)}</span>)}
       </span>
       {/* main card */}
-      <span className="flex min-w-0 flex-1 flex-col gap-[6%] rounded-[6px] p-[7%]" style={{ background: c("page"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+      <span className="flex min-w-0 flex-1 flex-col" style={{ gap: "6%", borderRadius: 6, padding: "7%", background: c("page"), boxShadow: `0 0 0 1px ${c("line")}` }}>
         {bar(c("ink"), "86%")}
         {bar(c("ink-2"), "64%")}
-        <span className="flex flex-col gap-[3px] rounded-[3px] px-[6%] py-[5%]" style={{ background: c("inset"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+        <span className="flex flex-col" style={{ gap: 3, borderRadius: 3, padding: "5% 6%", background: c("inset"), boxShadow: `0 0 0 1px ${c("line")}` }}>
           {bar(accent, "38%", 0.9)}
           {bar(c("ink-3"), "58%")}
         </span>
-        <span className="ml-auto h-[11%] w-[52%] shrink-0 rounded-[4px]" style={{ background: `color-mix(in srgb, ${accent} ${scheme === "light" ? 16 : 28}%, ${c("surface")})` }} />
-        <span className="mt-auto flex h-[15%] shrink-0 items-center justify-end rounded-[5px] px-[4%]" style={{ background: c("surface"), boxShadow: `0 0 0 1px ${c("line-strong")}` }}>
-          <span className="aspect-square h-[55%] rounded-full" style={{ background: accent }} />
+        <span className="ml-auto shrink-0" style={{ height: "11%", width: "52%", borderRadius: 4, background: `color-mix(in srgb, ${accent} ${scheme === "light" ? 16 : 28}%, ${c("surface")})` }} />
+        <span className="mt-auto flex shrink-0 items-center justify-end" style={{ height: "15%", borderRadius: 5, paddingInline: "4%", background: c("surface"), boxShadow: `0 0 0 1px ${c("line-strong")}` }}>
+          <span className="aspect-square rounded-full" style={{ height: "55%", background: accent }} />
         </span>
       </span>
       {selected && (
-        <span className="absolute bottom-[6%] left-[6%] flex size-[18px] items-center justify-center rounded-full text-white shadow-hairline" style={{ background: accent }}>
+        <span className="absolute flex items-center justify-center rounded-full text-white shadow-hairline" style={{ bottom: "6%", left: "6%", width: 18, height: 18, background: accent }}>
           <Icon name="check" size={11} stroke={3} />
         </span>
       )}
