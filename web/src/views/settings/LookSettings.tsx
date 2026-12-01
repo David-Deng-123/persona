@@ -5,7 +5,7 @@ import { useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { Button, cx } from "../../ui/atoms";
 import { pageToken } from "../../ui/extension-theme";
-import { DARK_TONES, darkToneCanvas, setDarkTone, useDarkTone } from "../../ui/dark-tone";
+import { setTone, TONES, toneToken, useTone, type Scheme } from "../../ui/tone";
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { Icon } from "../../ui/icons";
 import {
@@ -43,11 +43,11 @@ const darkNow = () => document.documentElement.classList.contains("dark");
 
 /**
  * "Theme color": "Default" (the page's own blue), "Match avatar" when the persona brings colors (or it is the choice already, so it stays in
- * sight), then the five fixed colors, each a disc of its accent with where it comes from under its name.
+ * sight), then the fixed colors, each a disc of its accent with where it comes from under its name.
  */
 export function ThemeColorPicker() {
   const choice = useAccentChoice();
-  const darkTone = useDarkTone();
+  const tones = { light: useTone("light"), dark: useTone("dark") };
   const personaAccent = usePersonaAccent();
   const persona = usePersona();
   const extension = useActiveExtensionTheme();
@@ -55,16 +55,16 @@ export function ThemeColorPicker() {
   const options: AccentChoice[] = ["default", ...(personaAccent || choice === "persona" ? (["persona"] as const) : []), ...ACCENT_PRESETS];
   // The disc is the color the page gets: the same contrast floor as accentTokens; "Default"'s is styles.css's own.
   const disc = (c: AccentChoice): string => {
-    if (c === "default") return pageToken("accent", scheme, darkTone);
+    if (c === "default") return pageToken("accent", scheme, tones[scheme]);
     const pair = c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
-    return pair ? accentTokens(pair, undefined, darkTone)[scheme]["--accent"] : pageToken("accent", scheme, darkTone);
+    return pair ? accentTokens(pair, undefined, tones)[scheme]["--accent"] : pageToken("accent", scheme, tones[scheme]);
   };
   const sub = (c: AccentChoice) => (c === "persona" ? (personaAccent ? persona.name : t("ui-look.persona_none")) : t(`ui-look.${c}_sub`));
   return (
     <div className="px-4 py-3" data-settings-row="theme-color">
       <div className="text-[13px] text-ink">{t("ui-look.accent")}</div>
       <div className="mt-0.5 text-[11.5px] text-ink-3">{t("ui-look.accent_hint")}</div>
-      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-7">
+      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-5">
         {options.map((c) => {
           const selected = c === choice;
           const color = disc(c);
@@ -275,16 +275,61 @@ export function PhoneNavRow() {
   );
 }
 
-export function DarkToneRow() {
-  const tone = useDarkTone();
-  const label = t("ui-look.dark_tone");
+/**
+ * "Tone" (#19395): the light and the dark palette, each picked on its own, both always shown in the same place so the
+ * row never moves when the scheme changes; the one the page uses now says so (with System, the system decides which).
+ * Each choice is a small window in that tone: its shell, its main card and a line of its text.
+ */
+export function ToneRow() {
+  const now: Scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
   return (
-    <div className="hidden dark:block">
-      <Row label={label} stackOnNarrow anchor="dark-tone">
-        <Segmented label={label} value={tone} options={DARK_TONES.map((v) => ({
-          v, label: t(`ui-look.dark_tone_${v}`), swatch: darkToneCanvas(v),
-        }))} onChange={setDarkTone} compact wrap />
-      </Row>
+    <div className="px-4 py-3" data-settings-row="tone">
+      <div className="text-meta text-ink">{t("ui-look.tone")}</div>
+      <div className="mt-0.5 text-submeta text-ink-3">{t("ui-look.tone_hint")}</div>
+      {(["light", "dark"] as const).map((scheme) => <TonePicker key={scheme} scheme={scheme} inUse={scheme === now} />)}
+    </div>
+  );
+}
+
+function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
+  const value = useTone(scheme);
+  const label = t(`ui-look.tone_${scheme}_label`);
+  return (
+    <div className="mt-3" data-tone-scheme={scheme}>
+      <div className="flex items-center gap-1.5 text-label text-ink-2">
+        <Icon name={scheme === "light" ? "sun" : "moon"} size={13} />
+        <span>{t(`ui-look.tone_${scheme}`)}</span>
+        {inUse && <span className="rounded-full bg-hover px-1.5 text-submeta leading-[18px] text-ink-2">{t("ui-look.tone_in_use")}</span>}
+      </div>
+      <div role="radiogroup" aria-label={label} className="mt-1.5 grid grid-cols-5 gap-1.5 sm:gap-2">
+        {TONES.map((v) => {
+          const selected = v === value;
+          const color = (role: string) => toneToken(scheme, v, role);
+          return (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={t("ui-look.tone_option", { scheme: label, name: t(`ui-look.tone_${v}`) })}
+              onClick={() => !selected && setTone(scheme, v)}
+              className="group flex min-w-0 flex-col items-center gap-1 rounded-control p-0.5 transition-colors hover:bg-hover"
+            >
+              {/* the window is data (the colors to choose), like the theme color's discs */}
+              <span
+                className={cx("flex h-11 w-full items-stretch rounded-[9px] p-1 pl-[22%] transition-shadow duration-150", selected ? "shadow-[0_0_0_2px_var(--accent)]" : "shadow-hairline")}
+                style={{ background: color("canvas") }}
+              >
+                <span className="flex flex-1 flex-col justify-center gap-[3px] rounded-[5px] px-1.5" style={{ background: color("page"), boxShadow: `0 0 0 1px ${color("line")}` }}>
+                  <span className="h-[3px] w-4/5 rounded-full" style={{ background: color("ink") }} />
+                  <span className="h-[3px] w-1/2 rounded-full" style={{ background: color("ink-3") }} />
+                </span>
+              </span>
+              <span className={cx("max-w-full truncate text-submeta", selected ? "font-medium text-ink" : "text-ink-2")}>{t(`ui-look.tone_${v}`)}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
