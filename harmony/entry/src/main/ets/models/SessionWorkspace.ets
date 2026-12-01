@@ -1574,7 +1574,6 @@ export class SessionWorkspace {
   private receiveTerminal(event: Record<string, Object>): void {
     const error = Wire.text(event, 'error');
     if (error) {
-      this.terminalSubscribed = false;
       if (Wire.bool(event, 'unsupported')) this.beginTerminalPoll();
       else this.terminalError = error;
       return;
@@ -1705,6 +1704,7 @@ export class SessionWorkspace {
   private renderTerminal(): string { return this.terminalGrid.map((row: string[]) => row.join('').replace(/ +$/, '')).join('\n'); }
 
   private message(error: Error): string {
+    if (error instanceof HttpFailure && error.userMessage) return error.userMessage;
     const text = error.message || 'failed';
     return text === 'scope_changed' ? 'request_updated' : text;
   }

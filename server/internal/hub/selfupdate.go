@@ -677,6 +677,9 @@ func (u *updater) whyNotKey() (string, i18n.Args) {
 		if err := u.h.updateSource().urlErr; err != nil {
 			return "bad_source", i18n.Args{"error": err.Error()}
 		}
+		if u.h.cfg != nil && u.h.cfg.Security.PrivateNetworkOnly {
+			return "private_no_source", nil
+		}
 		return "no_source", nil
 	}
 	return "dev", i18n.Args{"version": u.h.version}
@@ -704,7 +707,7 @@ func (u *updater) set(state, progress, errText string) {
 }
 
 func (u *updater) broadcastStatus() {
-	u.h.broadcast(map[string]any{"type": "hub_update", "update": u.view()})
+	u.h.broadcast(newHubUpdateEvent(u.view()))
 }
 
 func (u *updater) setLocked(state, progress, errText string) {
@@ -742,9 +745,8 @@ type updateView struct {
 
 	DevelopmentProgress *update.DevelopmentProgress `json:"development_progress,omitempty"`
 
-	// UpdateURL is where the hub looks for releases now (selfupdate_source.go), UpdateFrom whether hub.json's
-	// update.url or the build said so; UpdateProxy the proxy its checks and downloads go through (update.proxy), with
-	// no user or password. All three are left out when there is none.
+	// UpdateURL is where the hub looks for releases. UpdateFrom is "hub.json" for a configured source or "build"
+	// for an embedded or built-in source. UpdateProxy shows the proxy for checks and downloads without credentials.
 	UpdateURL   string `json:"update_url,omitempty"`
 	UpdateFrom  string `json:"update_url_from,omitempty"`
 	UpdateProxy string `json:"update_proxy,omitempty"`
@@ -752,6 +754,9 @@ type updateView struct {
 	// code contains (Build.Behind, #8108): the source looks stopped, and nothing newer will come from it until update.url
 	// names another. Left out otherwise.
 	SourceBehind bool `json:"source_behind,omitempty"`
+	// Process is this hub process: when it started and its errors of the last hours (process_status.go). Absent
+	// from an older hub.
+	Process processView `json:"process"`
 }
 
 type latestView struct {
@@ -781,7 +786,8 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 		CanCancel: u.attempt != nil, Cancelling: u.attempt != nil && u.attempt.cancelling,
 		State: u.state, Progress: u.progress, Busy: u.busy, Error: u.errText, Auto: u.settings.auto() && selfUpdates,
 		AutoNotice: selfUpdates && !u.settings.AutoNoticeSeen, Confirmed: u.confirmed,
-		AutoUpdateNodes: u.nodesEnabledLocked(), UpdateURL: source.url, UpdateFrom: source.from, UpdateProxy: proxyShown(source.proxy)}
+		AutoUpdateNodes: u.nodesEnabledLocked(), UpdateURL: source.url, UpdateFrom: source.from, UpdateProxy: proxyShown(source.proxy),
+		Process: u.h.process(time.Now())}
 	if p := u.developmentProgress; p != nil && p.Phase == u.state {
 		progress := *p
 		progress.ElapsedSeconds = max(progress.ElapsedSeconds, int64(time.Since(u.developmentStarted)/time.Second))

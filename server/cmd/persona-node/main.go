@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodecmd"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -45,6 +46,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	switch os.Args[1] {
 	case "version", "--version", "-v":
 		fmt.Println(version)
@@ -54,7 +56,7 @@ func main() {
 		}
 		return
 	}
-	handled, err := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonaNode})
+	handled, err := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonaNode, Edition: update.ThisEdition})
 	if !handled {
 		fmt.Fprintln(os.Stderr, nodecmd.Named(usage))
 		// Say where the commands it leaves out are rather than only listing its own.

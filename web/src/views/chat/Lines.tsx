@@ -165,7 +165,6 @@ function LineNotice({ item, assistant }: { item: Item; assistant?: boolean }) {
         <span className="min-w-0 truncate">{w.text}</span>
         <span aria-hidden className="h-px min-w-4 flex-1 bg-line" />
       </div>
-      </div>
     );
   }
   const text = isInterruptNotice(item) ? t("chat-chatview.interrupted") : item.text ?? "";
@@ -406,6 +405,11 @@ function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAn
           {fix?.back && (
             <Button size="sm" className="touch-hit" onClick={fix.back.run}>
               {fix.back.label}
+            </Button>
+          )}
+          {fix?.restore && (
+            <Button size="sm" icon="undo" className="touch-hit" testId="restore-last-good" onClick={fix.restore.run}>
+              {fix.restore.label}
             </Button>
           )}
           {onRetry && (

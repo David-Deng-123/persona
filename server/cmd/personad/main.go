@@ -21,8 +21,11 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodecmd"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/outboxcli"
+	"github.com/nwverse/persona/server/internal/recordingcli"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
@@ -83,6 +86,7 @@ var usage = `usage:
 ` + nodecmd.SysmonUsage + `
 ` + outboxcli.Usage + `
 ` + chatexport.Usage + `
+` + recordingcli.Usage + `
 ` + agentsend.Usage + `
   personad backup create|inspect|verify|restore …
                            verified whole-install backup and staged recovery (personad backup <command> -h)
@@ -122,12 +126,15 @@ func main() {
 		stop()
 		os.Exit(sandbox.Run(os.Args[2:], os.Stderr))
 	}
+	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	var err error
-	if handled, nerr := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonad}); handled {
+	if handled, nerr := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonad, Edition: update.ThisEdition}); handled {
 		finish(nerr)
 		return
 	}
 	switch os.Args[1] {
+	case "runner":
+		err = noderunner.Command(ctx, os.Args[2:], version)
 	case "version", "--version", "-v":
 		fmt.Println(version)
 		if len(os.Args) > 2 && os.Args[2] == "-v" {
@@ -140,6 +147,8 @@ func main() {
 		err = agentsend.Run(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "chat":
 		err = chatexport.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+	case "recordings":
+		err = recordingcli.Run(ctx, os.Args[2:], os.Stdout)
 	case "backup":
 		err = backup.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case "release":

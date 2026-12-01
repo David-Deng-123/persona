@@ -1,6 +1,9 @@
 package assistantwire
 
 import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -37,6 +40,9 @@ const (
 	// EventMutes is the muted spaces / agents (FleetMutes), the hub's: once after each handshake (on the manager's
 	// first word: they are in the hello's answer too, Hello.Mutes) and whenever the user changes them.
 	EventMutes = "fleet.mutes"
+	// EventPins is the pinned spaces / agents (FleetPins), the hub's: once after each handshake (on the manager's
+	// first word: they are in the hello's answer too, Hello.Pins) and whenever the user changes them (#18806).
+	EventPins = "fleet.pins"
 	// EventSeen: an app looked at a session (its WebSocket's seen) (FleetSeen).
 	EventSeen = "fleet.seen"
 	// EventInteractionSeen: an app displayed a pending interaction card to the user (FleetInteractionSeen).
@@ -61,6 +67,14 @@ const InteractionsOwnerAction = "interactions.owner_action"
 // {interaction} → proto.Resolution, when it is answered, expires or the call ends.
 const MethodFleetAsk = "fleet.ask"
 
+// FleetAskMethod waits for the owner to answer the hub's interaction.
+var FleetAskMethod = buswire.Method[FleetAskParams, proto.Resolution]{Name: MethodFleetAsk}
+
+// FleetAskParams carries the interaction to show to the owner.
+type FleetAskParams struct {
+	Interaction proto.Interaction `json:"interaction"`
+}
+
 // MethodFleetAskPrepared is the hub's retained settings operation:
 // {interaction, replacement} → approval.Outcome. The executable handle stays in
 // the hub; only its random interaction ID crosses the bus.
@@ -72,6 +86,11 @@ const MethodFleetApprovalApply = "fleet.approval_apply"
 
 // MethodFleetApprovalDiscard releases a handle without applying it.
 const MethodFleetApprovalDiscard = "fleet.approval_discard"
+
+var (
+	FleetApprovalApplyMethod   = buswire.Method[FleetApprovalApply, FleetApprovalApplyResult]{Name: MethodFleetApprovalApply}
+	FleetApprovalDiscardMethod = buswire.Method[FleetApprovalDiscard, FleetApprovalDiscardResult]{Name: MethodFleetApprovalDiscard}
+)
 
 type FleetApprovalApply struct {
 	InteractionID string           `json:"interaction_id"`
@@ -87,16 +106,32 @@ type FleetApprovalDiscard struct {
 	InteractionID string `json:"interaction_id"`
 	Status        string `json:"status"`
 }
+type FleetApprovalDiscardResult struct {
+	OK bool `json:"ok"`
+}
 
 // ElicitationHeader marks an app's request the hub relays to the manager as coming from an app that takes MCP
 // elicitations ("1"): the interaction history keeps them out otherwise.
 const ElicitationHeader = "X-Persona-Elicitation"
 
-// FleetSessions is EventFleetSessions' params. Muted are the sessions whose pushes are off.
+// FleetSessions is EventFleetSessions' params. Muted are the sessions whose pushes are off. Spaces are the spaces of
+// the Agents list on the machine in the manager's order (CapabilitySessionsSpaceOrder), none when no Agent there runs;
+// an older manager sends none.
 type FleetSessions struct {
 	MachineID string          `json:"machine_id"`
 	Sessions  []proto.Session `json:"sessions"`
 	Muted     []string        `json:"muted,omitempty"`
+	Spaces    []FleetSpace    `json:"spaces,omitempty"`
+}
+
+// FleetSpace is one space of a machine's Agents list where the manager ordered it (docs/protocol/agent-states.md
+// "Space order"): Group is its rows' group attribute (space_id, else workspace_id; "" for the machine's Agents in no
+// space), which the list's space= filter takes with the machine's id. Key is where it goes among every computer's
+// spaces, lower first, compared byte by byte: the hub orders the spaces of several computers and managers by it and
+// reads nothing else in it.
+type FleetSpace struct {
+	Group string `json:"group"`
+	Key   string `json:"key"`
 }
 
 // FleetArchived is EventFleetArchived's params: all of the machine's archived rows, replacing the ones told before.
@@ -110,13 +145,21 @@ type FleetInteraction struct {
 	Interaction proto.Interaction `json:"interaction"`
 }
 
+// InteractionCreatedAtHeader carries the exact displayed occurrence on an
+// interaction action. Current clients supply it on the initial request; the hub
+// preserves that fence and the manager rechecks it under the answer claim lock.
+// It is occurrence metadata, never authorization; older peers omit or ignore it.
+const InteractionCreatedAtHeader = "X-Persona-Interaction-Created-At"
+
 // FleetResolved is EventFleetResolved's params; AnsweredBy says the assistant answered it, Reason why and Answers
 // with what (docs/assistant/assistant.md "Assistant answers questions first").
 type FleetResolved struct {
-	ID         string            `json:"id"`
-	AnsweredBy string            `json:"answered_by,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	Answers    map[string]string `json:"answers,omitempty"`
+	ID             string            `json:"id"`
+	CreatedAt      time.Time         `json:"created_at,omitempty"`
+	AnsweredBy     string            `json:"answered_by,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	Answers        map[string]string `json:"answers,omitempty"`
+	AnswerDelivery string            `json:"answer_delivery,omitempty"`
 }
 
 // FleetInteractions is EventFleetInteractions' params, oldest first.
@@ -132,6 +175,9 @@ type FleetLive struct {
 
 // Clients is EventClients' params.
 type Clients struct {
+	// Viewing is the deduplicated set of chat and terminal views from apps with full credentials.
+	// An open page remains a view during a quiet turn.
+	Viewing []SessionRef `json:"viewing,omitempty"`
 	// Elicitation: an app that takes MCP elicitations is connected (without one, or ElicitationPush, an elicitation is
 	// handed back to the terminal at once).
 	Elicitation bool `json:"elicitation"`
@@ -232,9 +278,10 @@ type FleetItem struct {
 	Background bool `json:"background,omitempty"`
 	// Progress: the counts of the workflow Detail names, for the expanded island's bar (#3437). Nil when the item is not
 	// a background workflow or its workflow has started no agent yet. It moves only when Detail does, so it costs no push.
-	Progress    *FleetProgress `json:"progress,omitempty"`
-	Interaction string         `json:"interaction,omitempty"` // what "Allow" / "Deny" / "Approve" resolve
-	Since       float64        `json:"since,omitempty"`
+	Progress             *FleetProgress `json:"progress,omitempty"`
+	Interaction          string         `json:"interaction,omitempty"`          // what "Allow" / "Deny" / "Approve" resolve
+	InteractionCreatedAt string         `json:"interactionCreatedAt,omitempty"` // exact occurrence those buttons displayed
+	Since                float64        `json:"since,omitempty"`
 }
 
 // FleetProgress is a background workflow's agents done of those it started so far, as Detail prints them ("169/185"):
@@ -282,4 +329,17 @@ type Mutes struct {
 	Spaces   []string `json:"spaces"`
 	Sessions []string `json:"sessions"`
 	Allowed  []string `json:"allowed,omitempty"`
+}
+
+// FleetPins is fleet.pins' params. The hub keeps the pins (its settings; GET / PUT /api/v1/pins); the manager reads
+// them for Agents Highlights ranking (#18806) and leaves pinned sessions out of the space order (FleetSpace, #19150).
+type FleetPins struct {
+	// Pins are the pins now; nil from a hub before they came with the event (the manager keeps the ones it had).
+	Pins *Pins `json:"pins,omitempty"`
+}
+
+// Pins: pinned spaces ("machine/space name") and agents ("machine/session id"), preserving user order.
+type Pins struct {
+	Spaces   []string `json:"spaces"`
+	Sessions []string `json:"sessions"`
 }

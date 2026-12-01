@@ -18,7 +18,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.*
-import java.net.URI
 import java.util.concurrent.Executors
 import org.json.JSONTokener
 import kotlinx.coroutines.CompletableDeferred
@@ -131,7 +130,7 @@ internal class ChatWebViewPool(
     @androidx.annotation.OptIn(markerClass = [Profile.ExperimentalUrlPrefetch::class])
     fun preload(url: String) {
         // Loopback addresses (the phone's own), direct media, and direct file downloads are never preloaded in a paused background WebView.
-        if (closed || isLoopbackWebUrl(url) || isDirectMedia(url) || isDirectDownload(url) || pages.containsKey(url)) return
+        if (closed || classifyWebDownloadHost(url) != WebDownloadHostSafety.Allowed || isDirectMedia(url) || isDirectDownload(url) || pages.containsKey(url)) return
         val view = create()
         pages[url] = view
         view.needsMediaRecovery = true
@@ -159,7 +158,7 @@ internal class ChatWebViewPool(
         val entry = pages.entries.firstOrNull { it.value === view } ?: return
         val url = entry.key
         view.exitCustomView()
-        view.onPick = null; view.onExternal = null; view.onDownload = null
+        view.onPick = null; view.onExternal = null; view.onDownload = null; view.downloadGuard.clear()
         (view.parent as? ViewGroup)?.removeView(view)
         pauseView(view)
         if (active === view) active = null
@@ -207,6 +206,7 @@ internal class ChatWebViewPool(
         view.onPick = null
         view.onExternal = null
         view.onDownload = null
+        view.downloadGuard.clear()
         view.onWindowAttached = null
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
@@ -362,16 +362,9 @@ internal class ChatWebViewPool(
         return speculative.none { pages[it] === view }
     }
 
-    private fun isDirectMedia(url: String): Boolean = urlExtension(url) in directMediaExtensions
+    private fun isDirectMedia(url: String): Boolean = extractUrlExtension(url) in directMediaExtensions
 
-    private fun isDirectDownload(url: String): Boolean = urlExtension(url) in directDownloadExtensions
-
-    private fun urlExtension(url: String): String {
-        val path = runCatching { URI(url.trim()).path }.getOrNull()?.lowercase() ?: return ""
-        val segment = path.substringAfterLast('/', "")
-        val ext = segment.substringAfterLast('.', "")
-        return if (ext.isNotEmpty() && ext != segment) ext else ""
-    }
+    private fun isDirectDownload(url: String): Boolean = isDirectDownloadUrl(url)
 
     private fun mute(view: WebView, muted: Boolean) {
         if (features.supported(WebViewFeature.MUTE_AUDIO) && WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
@@ -416,10 +409,12 @@ private fun applyPlatformAlgorithmicDarkening(settings: WebSettings, allowed: Bo
 }
 
 /** Direct audio/video file extensions skipped by background preloading so they load only in an active, visible WebView. */
-private val directMediaExtensions = setOf("mp4", "m4v", "mov", "webm", "mkv", "ogv", "m3u8", "mpd", "mp3", "m4a", "ogg", "wav", "flac")
+private val directMediaExtensions = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp", "3gpp", "ogv", "m3u8", "mpd", "mp3", "m4a", "ogg", "wav", "flac")
 
 /** Direct file download extensions skipped by background preloading so downloads only begin on an explicit foreground open. */
 private val directDownloadExtensions = setOf("apk", "aab", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "pdf", "dmg", "exe", "msi", "deb", "rpm", "pkg", "ipa", "iso", "bin")
+
+internal fun isDirectDownloadUrl(url: String): Boolean = extractUrlExtension(url) in directDownloadExtensions
 
 /**
  * Re-triggers `load()` on `<video>` elements that stalled at `readyState < 2` while a preloaded WebView was paused and
@@ -441,6 +436,8 @@ internal open class ChatSelectionWebView(context: Context) : WebView(context) {
     var onExternal: ((String) -> Unit)? = null
     /** A file download triggered by a foreground, mounted page; the host routes it through [ChatWebDownloader]. */
     var onDownload: ((ChatWebDownloadRequest) -> Unit)? = null
+    /** Per-view in-flight and short-cooldown deduplication guard; cleared on release and destroy. */
+    internal val downloadGuard: ChatWebDownloadGuard = ChatWebDownloadGuard()
     /** True when a background preloaded view suppressed a download so the next foreground acquire reloads cleanly. */
     internal var suppressedBackgroundDownload: Boolean = false
     /** Active fullscreen custom view requested via [WebChromeClient.onShowCustomView], if any. */

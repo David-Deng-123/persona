@@ -1,22 +1,25 @@
-// The sidebar's bottom (#2432, docs/server/usage-windows.md): the two accounts with lowest remaining headroom as thin bars;
-// a click opens a popover with every window of every account, its reset countdown, protection reserve, unified reset timeline,
-// and adaptive multi-column layout. Hidden entirely while the hub has no data.
-import { useSidebarUsageShown } from "../lib/sidebar-usage";
-import { type ComponentType, useEffect, useRef, useState } from "react";
+// The sidebar's bottom (#2432, docs/server/usage-windows.md): while remaining headroom is below the alert level (20 by
+// default, lib/sidebar-usage.ts), the accounts or pinned windows that need attention as thin bars. A click opens a popover
+// with every window of every account, its reset countdown, protection reserve, unified reset timeline, and adaptive
+// multi-column layout. Above that level it stays hidden unless the user chose to always show it; Settings keeps every
+// account reachable.
+import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
+import { useRef, useState } from "react";
 import { t as tr } from "../i18n";
-import { isBalanceAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
+import { useEscapeClose } from "../ui/overlay";
 import { lazyDialog } from "./LazyOverlay";
+import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
 const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
-let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
 const shown = (p: number) => `${Math.round(p)}%`;
 export const TONE_BG: Record<RemainingTone, string> = { green: "bg-green", orange: "bg-orange", red: "bg-red" };
 export const TONE_TEXT: Record<RemainingTone, string> = { green: "text-green", orange: "text-orange", red: "text-red" };
 // The strip's row text: one place for the named secondary-meta size.
-const ROW_NAME = "min-w-0 flex-1 truncate text-submeta text-ink-3";
+const ROW_NAME = "min-w-0 flex-1 truncate text-submeta text-ink-2";
 const ROW_VALUE = "shrink-0 text-submeta tabular-nums";
 
 /** Compact remaining-quota progress bar for the collapsed sidebar strip. Popover-only overlays (protection zone/line/flag
@@ -33,35 +36,20 @@ function StripMeter({ remaining, barClass, label }: { remaining: number; barClas
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now() }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  useEscapeClose(open, () => setOpen(false)); // a press outside: the popover's own
   const pinnedIds = usePinnedUsageAccounts();
   const live = liveAccounts(accounts, now);
-  const { items } = selectSidebarUsageItems(live, pinnedIds);
-  const notices = !items.length ? live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2) : [];
+  const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
+  const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
-  useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => {
-      const target = e.target;
-      if ((target instanceof Node && ref.current?.contains(target)) || (target instanceof Element && target.closest("[data-usage-popover]"))) return;
-      setOpen(false);
-    };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    addEventListener("pointerdown", down, true);
-    addEventListener("keydown", key);
-    return () => {
-      removeEventListener("pointerdown", down, true);
-      removeEventListener("keydown", key);
-    };
-  }, [open]);
-
-  if (!items.length && !notices.length && !unconnected.length) return null;
+  const showHistorical = !items.length && live.some(isHistoricalCodexReading);
+  if (!items.length && !notices.length && !unconnected.length && !showHistorical) return null;
   const barCount = items.reduce((n, item) => n + (item.kind === "balance" ? 0 : 1), 0);
   return (
-    <div ref={ref} className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
+    <div className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
       <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} onClose={() => setOpen(false)} />
       <button
         ref={triggerRef}
@@ -95,6 +83,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
             </span>
           );
         })}
+        {showHistorical && <span className="text-left text-xs text-ink-2">{tr("usage.codex_local_reading")}</span>}
         {notices.map((a) => (
           <span key={a.id} data-usage-notice-strip={a.id} className={cx("flex items-baseline gap-2", a.stale && "opacity-60")}>
             <span className={ROW_NAME}>{a.name}</span>
@@ -102,9 +91,9 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
           </span>
         ))}
         {unconnected.slice(0, Math.max(0, 4 - barCount)).map((p) => (
-          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs text-ink-3">
-            <span className="min-w-0 flex-1 truncate">{p.title}</span>
-            <span className="shrink-0">{tr("usage.not_connected")}</span>
+          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs">
+            <span className="min-w-0 flex-1 truncate text-ink-2">{p.title}</span>
+            <span className="shrink-0 text-ink-3">{tr("usage.not_connected")}</span>
           </span>
         ))}
       </button>
@@ -129,29 +118,22 @@ function BalanceRow({ a }: { a: UsageAccount }) {
 /** The sidebar mounts. */
 export function SidebarUsage() {
   // Off in Settings (lib/sidebar-usage.ts): nothing mounts, so the usage windows are not even read.
-  return useSidebarUsageShown() ? <SidebarUsageShown /> : null;
+  const mode = useSidebarUsageMode();
+  return mode === "off" ? null : <SidebarUsageShown always={mode === "always"} />;
 }
 
-function SidebarUsageShown() {
-  return <SidebarUsageInner accounts={useUsageWindows()} />;
-}
-
-function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
-  const [, setLoaded] = useState(() => Boolean(LoadedUnconnected));
+/** `always`: the card shows the tightest accounts whenever there is a reading, not only once one needs attention. */
+function SidebarUsageShown({ always }: { always: boolean }) {
+  useUsageAlertAt(); // draws again when the alert level changes: it decides the tones and whether the card shows
+  const accounts = useUsageWindows();
+  const pinned = usePinnedUsageAccounts();
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
-  useEffect(() => {
-    if (LoadedUnconnected) return;
-    let active = true;
-    void import("./UsageUnconnected").then((m) => {
-      LoadedUnconnected = m.UsageUnconnected;
-      if (active) setLoaded(true);
-    });
-    return () => { active = false; };
-  }, []);
+  const hasLiveAccounts = liveAccounts(accounts).length > 0;
+  const shown = (always && hasLiveAccounts) || sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
   return (
     <>
-      {LoadedUnconnected && <LoadedUnconnected accounts={accounts} onChange={setUnconnected} />}
-      <UsageBars accounts={accounts} unconnected={unconnected} />
+      <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
+      {shown && <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly={!always} />}
     </>
   );
 }

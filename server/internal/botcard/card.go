@@ -8,35 +8,16 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// Card is a message card (card JSON 2.0: Markdown with headings, tables and code blocks; Feishu 7.20 and later).
-// Buttons carry a value that comes back in the card.action.trigger callback (CardAction.Action.Value); buttons inside
-// a form submit it too (CardAction.Action.FormValue). 2.0 rejects unknown fields, so only documented ones are written.
-type Card struct {
-	Schema string         `json:"schema"`
-	Config map[string]any `json:"config"`
-	Header *cardHeader    `json:"header,omitempty"`
-	Body   cardBody       `json:"body"`
-}
-
-type cardHeader struct {
-	Title       plain  `json:"title"`
-	Subtitle    *plain `json:"subtitle,omitempty"` // who or where, under the title
-	Template    string `json:"template,omitempty"`
-	TextTagList []any  `json:"text_tag_list,omitempty"` // tags on the right of the title
-}
-
-type cardBody struct {
-	Elements []any `json:"elements"`
-}
-
-type plain struct {
-	Tag     string `json:"tag"`
-	Content string `json:"content"`
-}
+// Card builds the neutral card wire value in place.
+type Card assistantwire.BotCard
+type cardHeader = assistantwire.BotCardHeader
+type cardBody = assistantwire.BotCardBody
+type plain = assistantwire.BotCardText
 
 func text(s string) plain { return plain{Tag: "plain_text", Content: s} }
 
@@ -57,9 +38,9 @@ const (
 // NewCard starts a card; an empty title leaves the header out. summary is what the chat list shows for it (an
 // assistant card in it as its title or fallback, never its JSON).
 func NewCard(title, template, summary string) *Card {
-	cfg := map[string]any{"update_multi": true}
+	cfg := &assistantwire.BotCardConfig{UpdateMulti: true}
 	if s := strings.TrimSpace(wire.AssistantCardText(summary)); s != "" {
-		cfg["summary"] = map[string]any{"content": clipRunes(oneLine(s), 60)}
+		cfg.Summary = &assistantwire.BotCardSummary{Content: clipRunes(oneLine(s), 60)}
 	}
 	c := &Card{Schema: "2.0", Config: cfg, Body: cardBody{Elements: []any{}}}
 	if title != "" {
@@ -429,14 +410,18 @@ var (
 	inlineRe = lazyre.New("`[^`\n]+`")
 	// A list item's line: its indentation, its marker ("- ", "* ", "+ ", "1. ", "1) ") and what follows it.
 	listItemRe = lazyre.New(`^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+\S`)
+	// A GitHub Flavored Alert blockquote marker (Feishu CardKit renders [!NOTE] verbatim unless rewritten).
+	// CommonMark blockquotes allow at most 3 leading spaces; 4+ spaces or leading tabs start an indented code block.
+	alertLineRe = lazyre.New(`(?i)^( {0,3}>[ \t]*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))?$`)
 )
 
 // CardMarkdown turns GitHub Markdown (a model's answer) into what a card shows as written: outside code, "<" is
 // escaped, since cards read <at>, <font>, <link>… as their own tags (and drop what they do not know); an autolink
-// (<https://…>, <mailto:…>) becomes a card link first; and a list is nested the way cards nest it (listIndent). The
-// assistant's persona-card charts are written as numbers first (PersonaCards).
+// (<https://…>, <mailto:…>) becomes a card link first; GitHub blockquote alerts become bold labels; and a list is
+// nested the way cards nest it (listIndent). The assistant's persona-card charts are written as numbers first
+// (PersonaCards).
 func CardMarkdown(s string) string {
-	s = listIndent(PersonaCards(s))
+	s = listIndent(rewriteAlerts(PersonaCards(s)))
 	var b strings.Builder
 	last := 0
 	for _, loc := range fenceRe.FindAllStringIndex(s, -1) {
@@ -499,6 +484,54 @@ func listIndent(s string) string {
 			levels = append(levels, w)
 		}
 		lines[i] = strings.Repeat("    ", len(levels)-1) + rest
+	}
+	return strings.Join(lines, "\n")
+}
+
+func alertTitle(kind string) string {
+	switch strings.ToUpper(kind) {
+	case "NOTE":
+		return "Note"
+	case "TIP":
+		return "Tip"
+	case "IMPORTANT":
+		return "Important"
+	case "WARNING":
+		return "Warning"
+	case "CAUTION":
+		return "Caution"
+	default:
+		return kind
+	}
+}
+
+// rewriteAlerts converts GitHub Flavored Alert blockquote markers outside fenced code blocks into bold labels
+// that Feishu CardKit Markdown renders cleanly instead of showing raw `[!WARNING]` tokens.
+func rewriteAlerts(s string) string {
+	lines := strings.Split(s, "\n")
+	fence := ""
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if f := fenceMarker(t); f != "" {
+			fence = f
+			continue
+		}
+		m := alertLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		label := m[1] + "**" + alertTitle(m[2]) + ":**"
+		if rest := strings.TrimSpace(m[3]); rest != "" {
+			lines[i] = label + " " + rest
+		} else {
+			lines[i] = label
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -609,4 +642,11 @@ func clipRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// MarkdownLinkOK reports whether u is an http(s) address with a host that a Markdown link can hold (card links are documented for
+// http(s) only, as safeLinkButton checks).
+func MarkdownLinkOK(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && u != "" && (p.Scheme == "http" || p.Scheme == "https") && p.Host != "" && !strings.ContainsAny(u, "() \t\r\n")
 }

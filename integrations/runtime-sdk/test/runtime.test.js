@@ -273,6 +273,44 @@ test('a wake batch reaches a watcher before the first live text of the new excha
   assert.deepEqual(events[0].params.items.map(item => item.id), ['reply#0', 'reply#-1'])
 })
 
+test('live text waits for held catch-up wake batches and flushes pending items before sending delta', async (t) => {
+  const n = await startFakeNode(t)
+  let releaseCatchup
+  let inCatchup = false
+  const catchup = new Promise((resolve) => { releaseCatchup = resolve })
+  const rt = createRuntime(minimal({
+    items: async () => {
+      inCatchup = true
+      await catchup
+      return { items: [{ id: 'reply#0', seq: 1, kind: 'text' }], history: 'h', to_seq: 1 }
+    },
+  }), { runtime: 'toy', socketPath: n.path })
+  t.after(() => { releaseCatchup?.(); rt.stop() })
+  rt.start()
+  await n.ready
+  const watching = n.peer.call('session.watch', { session_id: 's1', since_seq: 0 })
+  await until('driver is catching up', () => inCatchup)
+  rt.append('s1', { items: [{ id: 'reply#-1', seq: 2, kind: 'notice', wake: true }], fromSeq: 1, toSeq: 2, history: 'h' })
+  rt.stream('s1', 'Resumed progress.')
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(n.all('session.delta').length, 0, 'delta must not overtake held wake items during catch-up')
+  releaseCatchup()
+  await watching
+  await until('resumed progress streams after wake', () => n.last('session.delta')?.text === 'Resumed progress.')
+  const events = n.events.filter((entry) => entry.event === 'session.items' || entry.event === 'session.delta')
+  assert.deepEqual(events.map((entry) => entry.event), ['session.items', 'session.delta'])
+  assert.equal(events[0].params.items.some((item) => item.wake === true), true)
+
+  // A buffered non-wake batch must also flush before a following live delta.
+  const before = n.events.length
+  rt.append('s1', { items: [{ id: 'step#0', seq: 3, kind: 'thinking', text: 'Working' }], fromSeq: 2, toSeq: 3, history: 'h' })
+  rt.stream('s1', 'Next line.')
+  await until('next delta arrives after buffered item', () => n.last('session.delta')?.text === 'Next line.')
+  const tail = n.events.slice(before).filter((entry) => entry.event === 'session.items' || entry.event === 'session.delta')
+  assert.deepEqual(tail.map((entry) => entry.event), ['session.items', 'session.delta'])
+  assert.deepEqual(tail[0].params.items.map((item) => item.id), ['step#0'])
+})
+
 test('in-place item updates under the same history go out without advancing seq and coalesce by id', async (t) => {
   const n = await startFakeNode(t)
   const rt = createRuntime(minimal({ items: async () => ({ items: [], history: 'h1', to_seq: 5 }) }), { runtime: 'toy', socketPath: n.path, retryMs: 20 })
@@ -1097,6 +1135,18 @@ test('a runtime running several agents: launchers in hello and when they change,
   assert.deepEqual(n.last('runtime.launchers').launchers, [{ name: 'paseo-codex', agent: 'paseo' }])
 })
 
+test('session.modes forwards optional settled permission_mode returned by the driver (#17239)', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal({
+    modes: async (p) => (p.permission_mode === 'auto' ? { permission_mode: 'bypassPermissions' } : undefined),
+  }), { runtime: 'agy', socketPath: n.path, retryMs: 20 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', permission_mode: 'auto' }), { ok: true, permission_mode: 'bypassPermissions' })
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', permission_mode: 'plan' }), { ok: true })
+})
+
 test('archive: caps.archive only with both ways, calls reach the driver, one way alone is not offered', async (t) => {
   const n = await startFakeNode(t)
   const got = []
@@ -1509,4 +1559,145 @@ test('hello carries codex_claims only when codexClaims names an app-server insta
     assert.equal(none.hello.codex_claims, undefined, 'nothing to claim sends no codex_claims')
     if (typeof codexClaims === 'function') assert.ok(logged.some((line) => line.includes('codexClaims: not yet')), 'a failing function is logged')
   }
+})
+
+test('compactionSettled notifies the node with session_id and optional error', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal(), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  assert.equal(rt.compactionSettled('s1'), false)
+  assert.equal(rt.compactionSettled(''), false)
+  assert.equal(rt.compactionSettled(null), false)
+  await rt.start()
+  await n.ready
+  assert.equal(rt.compactionSettled('s1'), true)
+  assert.equal(rt.compactionSettled('s1', 'boom'), true)
+  await until('both compaction settlement events received', () => n.all('session.compaction.settled').length === 2)
+  assert.deepEqual(n.all('session.compaction.settled'), [
+    { session_id: 's1' },
+    { session_id: 's1', error: 'boom' },
+  ])
+})
+
+test('hello advertises inbox_policy only with assistant and attestOrigin calls session.attest_origin', async (t) => {
+  const n = await startFakeNode(t, { features: ['inbox_policy'] })
+  const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }), {
+    runtime: 'agy', assistant: true, inboxPolicy: true, socketPath: n.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  await assert.rejects(rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 }), /not connected/)
+  await rt.start()
+  await n.ready
+  assert.equal(n.hello.caps.assistant, true)
+  assert.equal(n.hello.caps.inbox_policy, true)
+  await until('runtime received hello features', () => rt.nodeHas('inbox_policy'))
+
+  const res = await rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 })
+  assert.deepEqual(res, { ok: true })
+  assert.deepEqual(n.attestations, [{ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 }])
+
+  // Non-true ok reply MUST reject fail-closed (JS-MINOR-5).
+  for (const badReply of [{ ok: false }, {}, null]) {
+    n.attestOrigin = () => badReply
+    await assert.rejects(
+      rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-bad-reply', worker_pid: 42 }),
+      (err) => err.code === 'origin_attestation_rejected',
+    )
+  }
+  n.attestOrigin = () => ({ ok: true })
+
+  for (const bad of [
+    null,
+    { session_id: '', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 },
+    { session_id: 's1', origin: '', origin_token: 'tok-1', worker_pid: 42 },
+    { session_id: 's1', origin: 'inbox', origin_token: '', worker_pid: 42 },
+    { session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 0 },
+  ]) {
+    await assert.rejects(rt.attestOrigin(bad), TypeError)
+  }
+
+  // session.start with origin: 'inbox' arriving during runtime.hello waits for handshake completion (JS-MINOR-5).
+  let startSawReady = null
+  const holdNode = await startFakeNode(t, { features: ['inbox_policy'] })
+  const handshake = Promise.withResolvers()
+  const holdRt = createRuntime(minimal({
+    start: async () => {
+      startSawReady = holdRt.nodeHas('inbox_policy')
+      return { session: { session_id: 's-inbox-race', status: 'idle' } }
+    },
+    send: async () => {},
+  }), {
+    runtime: 'agy-race', assistant: true, inboxPolicy: true, socketPath: holdNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => holdRt.stop())
+  await holdRt.start()
+  await holdNode.ready
+  holdNode.holdHello = handshake.promise
+  holdNode.peer.close()
+  await until('second hello pending', () => holdNode.hellos === 2)
+  const connecting = [...holdNode.peers].find((p) => !p.closed)
+  const startCall = connecting.call('session.start', { session_id: 's-inbox-race', origin: 'inbox', origin_token: 'tok-race' })
+  await connecting.call('session.unwatch', { session_id: 's-inbox-race' })
+  assert.equal(startSawReady, null, 'inbox session.start must wait until runtime.hello completes')
+  handshake.resolve()
+  await startCall
+  assert.equal(startSawReady, true, 'driver.start must observe negotiated nodeFeatures after hello')
+
+  const noAsstNode = await startFakeNode(t)
+  const noAsst = createRuntime(minimal({ start: async () => ({}), send: async () => {} }), {
+    runtime: 'toy', assistant: false, inboxPolicy: true, socketPath: noAsstNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => noAsst.stop())
+  await noAsst.start()
+  await noAsstNode.ready
+  assert.equal(noAsstNode.hello.caps.inbox_policy, undefined)
+})
+
+test('append reports whether items were accepted and unwatched append does not postpone urgent session pushes', async (t) => {
+  const n = await startFakeNode(t)
+  let releaseCatchup
+  let inCatchup = false
+  const catchup = new Promise((resolve) => { releaseCatchup = resolve })
+  const rt = createRuntime(minimal({
+    cursor: async () => {
+      inCatchup = true
+      await catchup
+      return { seq: 5, history: 'h1' }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, pushDelayMs: 50, refreshMs: 0 })
+  t.after(() => { releaseCatchup?.(); rt.stop() })
+  rt.start()
+  await n.ready
+
+  // Unwatched session -> returns false.
+  assert.equal(rt.append('s1', { items: [{ id: 'i1', seq: 1 }], fromSeq: 0, toSeq: 1, history: 'h1' }), false)
+
+  // Unwatched append must not postpone an already-scheduled urgent sessionsChanged(0) push.
+  const beforeLists = n.all('runtime.sessions').length
+  rt.sessionsChanged(0)
+  assert.equal(rt.append('s1', { items: [{ id: 'i1', seq: 1 }], fromSeq: 0, toSeq: 1, history: 'h1' }), false)
+  await until('urgent sessions push arrives promptly', () => n.all('runtime.sessions').length > beforeLists, 500)
+
+  // Transcript-only watch -> returns false.
+  await n.peer.call('session.watch', { session_id: 's1', transcript: true })
+  assert.equal(rt.append('s1', { items: [{ id: 'i2', seq: 2 }], fromSeq: 1, toSeq: 2, history: 'h1' }), false)
+
+  // Live watch while catching up -> held in w.held and returns true.
+  const watching = n.peer.call('session.watch', { session_id: 's1', since_seq: 0 })
+  await until('driver is catching up', () => inCatchup)
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6 }], fromSeq: 5, toSeq: 6, history: 'h1' }), true)
+  releaseCatchup()
+  await watching
+  await until('held item flushed after catch-up', () => n.all('session.items').length === 1)
+
+  // Already-covered seq without update: true -> ignored, returns false.
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6 }], fromSeq: 5, toSeq: 6, history: 'h1' }), false)
+
+  // Same-seq in-place update with update: true -> accepted, returns true.
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6, text: 'final' }], fromSeq: 6, toSeq: 6, history: 'h1', update: true }), true)
+  await until('in-place update delivered', () => n.all('session.items').length === 2)
+
+  // After unwatch -> returns false again.
+  await n.peer.call('session.unwatch', { session_id: 's1' })
+  assert.equal(rt.append('s1', { items: [{ id: 'i7', seq: 7 }], fromSeq: 6, toSeq: 7, history: 'h1' }), false)
 })

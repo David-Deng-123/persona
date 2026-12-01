@@ -71,6 +71,11 @@ const RepositoryNamespace = "repo"
 // contribution. A provider answers them with ext.Methods under this namespace.
 const OffloadNamespace = "offload"
 
+// CloudNamespace is the cloud_hosts extension point's: the manager asks cloud.instances, cloud.instance, cloud.action
+// and the optional cloud.snapshots (schema/extension/cloud.schema.json), with the cloud_hosts item's id as the
+// contribution. A provider answers them with ext.Methods under this namespace.
+const CloudNamespace = "cloud"
+
 // SentNamespace is the hub's own namespace for the sent-as-user ledger: RecordSent is sent.record.
 const SentNamespace = "sent"
 
@@ -166,6 +171,16 @@ func (h *Hub) KBList(ctx context.Context, p wire.KBListParams) (wire.KBListResul
 	return callHub[wire.KBListResult](ctx, h, "kb.list", p)
 }
 
+// KBImportCheckpoint reads the selected import's current progress.
+func (h *Hub) KBImportCheckpoint(ctx context.Context) (wire.KBImportCheckpointResult, error) {
+	return callHub[wire.KBImportCheckpointResult](ctx, h, "kb.import_checkpoint", wire.KBImportCheckpointParams{})
+}
+
+// KBSentMarkers reads sent-as-user annotations for the approved import and day.
+func (h *Hub) KBSentMarkers(ctx context.Context, p wire.KBSentMarkersParams) (wire.KBSentMarkersResult, error) {
+	return callHub[wire.KBSentMarkersResult](ctx, h, "kb.sent_markers", p)
+}
+
 // KBRecent is what came in from every source since a time, newest first, a page at a time (next_offset).
 func (h *Hub) KBRecent(ctx context.Context, p wire.KBRecentParams) (wire.KBRecentResult, error) {
 	return callHub[wire.KBRecentResult](ctx, h, "kb.recent", p)
@@ -195,6 +210,11 @@ func (h *Hub) KBUpdate(ctx context.Context, p wire.KBUpdateParams) (wire.KBUpdat
 // (kb.write; docs/extensions/extensions.md "Writing recordings and minutes"). The same params again change nothing.
 func (h *Hub) KBPutRecording(ctx context.Context, p wire.KBPutRecordingParams) (wire.KBPutRecordingResult, error) {
 	return callHub[wire.KBPutRecordingResult](ctx, h, "kb.put_recording", p)
+}
+
+// KBPutDoc creates or idempotently updates the extension's own controlled document (kb.write).
+func (h *Hub) KBPutDoc(ctx context.Context, p wire.KBPutDocParams) (wire.KBPutDocResult, error) {
+	return callHub[wire.KBPutDocResult](ctx, h, "kb.put_doc", p)
 }
 
 // KBOwner is the user's name, aliases and identities.
@@ -260,12 +280,14 @@ func (h *Hub) BrowserRun(ctx context.Context, p wire.BrowserRunParams) (wire.Bro
 	return callHub[wire.BrowserRunResult](ctx, h, "browser.run", p)
 }
 
-// AssistantEvent tells the assistant's main conversation what the extension observed (permission assistant.events,
-// docs/extensions/extensions.md "Assistant events"). The assistant gets it as an extension's report, never as the
-// user's words, and decides what to tell the user. An event with the same Key as one of this extension's still waiting
-// behind a running turn replaces it, unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or
-// permission_denied: no_main_conversation (nothing was started: do not retry until the user has one), rate_limited
-// (data {retry_after}), queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
+// AssistantEvent tells the assistant's main conversation (or an explicit active owner assistant conversation when
+// p.ConversationID is set) what the extension observed (permission assistant.events, docs/extensions/extensions.md
+// "Assistant events"). The assistant gets it as an extension's report, never as the user's words, and decides what to
+// tell the user. An event with the same Key as one of this extension's still waiting behind a running turn replaces it,
+// unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or permission_denied:
+// no_main_conversation (when ConversationID is empty and no main conversation exists), not_found (when an explicit
+// ConversationID does not match an active owner assistant conversation), rate_limited (data {retry_after}),
+// queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
 func (h *Hub) AssistantEvent(ctx context.Context, p wire.AssistantEventParams) (wire.AssistantEventResult, error) {
 	return callHub[wire.AssistantEventResult](ctx, h, "assistant.event", p)
 }

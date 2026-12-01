@@ -48,15 +48,23 @@ describe("sendLabel", () => {
   it("says what to do first", () => {
     expect(sendLabel(step("computer", "todo", { code: "no_machine" }))).toBe("先添加电脑");
     expect(sendLabel(step("computer", "problem", { code: "node_unreachable" }))).toBe("先唤醒电脑");
-    expect(sendLabel(step("claude", "problem", { code: "claude_missing" }))).toBe("先接上模型");
-    expect(sendLabel(step("model", "problem", { code: "auth_failed" }))).toBe("先接上模型");
+    expect(sendLabel(step("claude", "problem", { code: "claude_missing" }))).toBe("先连接模型");
+    expect(sendLabel(step("model", "problem", { code: "auth_failed" }))).toBe("先连接模型");
   });
 });
 
 describe("codedFailure", () => {
   it("keeps the hub's words, the action and the original for 详情", () => {
     const e = new ApiError(409, "Persona 要在你的一台电脑上干活，现在还没接上电脑。", { code: "no_machine", error: "…", detail: "assistant machine is not configured", action: "add_computer", request_id: "r1" });
-    expect(codedFailure(e)).toEqual({ code: "no_machine", error: e.message, detail: "assistant machine is not configured", action: "add_computer", machine: undefined, launcher: undefined, requestId: "r1" });
+    expect(codedFailure(e)).toEqual({ code: "no_machine", error: e.message, detail: "assistant machine is not configured", action: "add_computer", machine: undefined, launcher: undefined, requestId: "r1", retryable: false });
+  });
+
+  it("marks reconnect/restart codes retryable after their quiet retries are exhausted", () => {
+    expect(codedFailure(new ApiError(503, "reconnecting", { code: "node_reconnecting", delivered: "none", retryable: true }))).toMatchObject({ code: "node_reconnecting", retryable: true });
+    expect(codedFailure(new ApiError(503, "restarting", { code: "assistant_offline" }))).toMatchObject({ code: "assistant_offline", retryable: true });
+    // a code with a real setup action stays action-driven, not retry-driven
+    expect(codedFailure(new ApiError(409, "offline", { code: "node_unreachable" }))).toMatchObject({ code: "node_unreachable", action: "wake_computer", retryable: false });
+    expect(codedFailure(new ApiError(500, "boom", { code: "internal" }))).toMatchObject({ code: "", retryable: false });
   });
 
   it("gives an offline computer its button and leaves other errors without a code", () => {
@@ -74,6 +82,7 @@ describe("codedFailure", () => {
 
   it("knows the restart that passes by itself", () => {
     expect(passesBySelf(new ApiError(503, "x", { code: "assistant_offline" }))).toBe(true);
+    expect(passesBySelf(new ApiError(503, "x", { code: "node_reconnecting", delivered: "none", retryable: true }))).toBe(true);
     expect(passesBySelf(new ApiError(409, "x", { code: "no_machine" }))).toBe(false);
   });
 });
@@ -180,7 +189,7 @@ describe("turn errors", () => {
   it("says a signed-out CLI is the one to sign in, not the desktop app, in every language (#9366)", async () => {
     const words = {
       en: ["Claude Code CLI", "Claude desktop app's sign-in doesn't count", "claude auth login", "API key"],
-      "zh-Hans": ["Claude Code 命令行", "Claude 桌面版登录了也不算", "claude auth login", "API Key"],
+      "zh-Hans": ["Claude Code 命令行", "Claude 桌面版的登录状态不与此通用", "claude auth login", "API Key"],
       ja: ["Claude Code CLI", "Claude デスクトップアプリのログインはこれに含まれません", "claude auth login", "API キー"],
     };
     try {

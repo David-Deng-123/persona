@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"time"
@@ -14,12 +13,14 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Handing a meeting to an Agent after it (#8852, docs/assistant/meeting-minutes.md "Handing a meeting to an Agent"):
 // POST /api/v1/recordings/{id}/handoff sends the owner's line to an Agent session they picked, after the meeting's
 // name, time and minutes (its transcript too when they ask) in a context block, as their own message to it. The Agent
-// is held to attending's rules (attendeeVerdict): one of this manager's computers, not a work computer, reachable,
+// is held to attending's rules (attendeeVerdict): one of this manager's computers, reachable,
 // listed there, taking messages, not bypassPermissions, not closed; a Persona conversation is not an Agent (the
 // follow-up is its way). A busy Agent takes it as it takes any message of the owner's. Each try is kept in
 // meeting.json's handoffs (sent, or failed and why) for the meeting's page to show and retry.
@@ -38,7 +39,7 @@ const (
 // A hand-off's problems, kept with a failed one (the page says them in the owner's words).
 const (
 	handoffNotAgent    = "not_agent"   // a Persona conversation: the follow-up is its way
-	handoffNotAllowed  = "not_allowed" // attending's "never" (work computer, bypassPermissions, another manager's…)
+	handoffNotAllowed  = "not_allowed" // attending's "never" (bypassPermissions, another manager's…)
 	handoffUnavailable = "unavailable" // its computer can't be reached, it isn't listed there, takes no messages or is closed
 	handoffSendFailed  = "send_failed" // the computer didn't take the message
 )
@@ -116,7 +117,8 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), handoffSendWait)
 	defer cancel()
-	h := recordingwire.MeetingHandoff{ID: rand.Text(), At: time.Now().UTC(), MachineID: in.MachineID, SessionID: in.SessionID,
+	h := recordingwire.MeetingHandoff{ID: recordingwire.MeetingHandoffID(rand.Text()), At: time.Now().UTC(),
+		MachineID: wireids.MachineID(in.MachineID), SessionID: wireids.SessionID(in.SessionID),
 		Title: in.Title, Transcript: transcript, State: recordingwire.HandoffSent}
 	h.Problem = s.handoffSend(ctx, e, rec, recordingwire.SessionRef{MachineID: in.MachineID, SessionID: in.SessionID}, in.Text, transcript)
 	if h.Problem != "" {

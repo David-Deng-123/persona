@@ -11,6 +11,8 @@ import { isMuted } from "./session-actions";
 import { sameValue } from "./stable-lines";
 import type { AgentMutes } from "./agent-groups";
 import { defaultManager } from "./manager-choice";
+import { agentsNeedsYouCount, currentCountsHub } from "./counts-view";
+import { useRoster } from "./managers";
 import { agentKey } from "./pins";
 import { foldedState } from "./child-sessions";
 import { foldRows } from "./folded-rows";
@@ -25,9 +27,10 @@ import type { Interaction, Session } from "./types";
 
 /** #8578: a directory-hidden session's pending cards leave the card lists and counts (Needs you, the sidebar, the Inbox,
  *  the assistants' badges) as its row leaves the lists; they stay answerable on that session's own page. The row comes
- *  from the lists or from the card's exact lookup (store.ts cardSessionRow), which returns hidden rows too. */
+ *  from the lists or from the card's exact lookup (store.ts cardSessionRow), which returns hidden rows too. Display copies
+ *  also stay out of these aggregate lists and counts; conversation pages read the store directly and retain both cards. */
 export function directoryVisibleCards(cards: Interaction[]): Interaction[] {
-  const visible = cards.filter((ix) => !cardSessionRow(ix.machine_id, ix.session_id)?.hidden_by_directory);
+  const visible = cards.filter((ix) => !ix.mirror_of && !cardSessionRow(ix.machine_id, ix.session_id)?.hidden_by_directory);
   return visible.length === cards.length ? cards : visible;
 }
 
@@ -110,14 +113,19 @@ function createFullCache(owner: string) {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let trailing: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
+  const hidden = () => document.visibilityState === "hidden";
   const valid = () => !stopped && credentialOwner() === owner && getState().features.includes(SESSIONS_LIST_FEATURE);
   const read = async (immediate = false) => {
     if (!valid()) return;
-    if (!consumers || pending) { dirty = true; urgent ||= immediate; return; }
+    if (!consumers || pending || (!immediate && hidden())) { dirty = true; urgent ||= immediate; return; }
     const delay = nextReadAt - Date.now();
     if (!immediate && delay > 0) {
       // Hints share one fixed trailing deadline, even across consumer handoffs.
-      trailing ??= setTimeout(() => { trailing = undefined; void read(); }, delay);
+      trailing ??= setTimeout(() => {
+        trailing = undefined;
+        if (hidden()) { dirty = true; return; }
+        void read();
+      }, delay);
       return;
     }
     clearTimeout(trailing);
@@ -162,6 +170,10 @@ function createFullCache(owner: string) {
     if (event === "sessions_list" && complete.holds(msg?.revision)) return;
     void read(event === "hello");
   }));
+  const onVis = () => {
+    if (!hidden() && valid() && consumers && dirty && !pending && retry === undefined) void read(urgent);
+  };
+  document.addEventListener("visibilitychange", onVis);
   const dispose = () => {
     if (stopped) return;
     stopped = true;
@@ -169,6 +181,7 @@ function createFullCache(owner: string) {
     clearTimeout(retry);
     clearTimeout(trailing);
     clearTimeout(expiry);
+    document.removeEventListener("visibilitychange", onVis);
     off.forEach((unsubscribe) => unsubscribe());
     fullCache = undefined;
     fullSnapshot = { ...EMPTY_FULL_LIST, epoch: fullSnapshot.epoch + 1 };
@@ -227,7 +240,8 @@ export function useFullAgentSessions(on = true): FullAgentSessions {
   }, [full, cards, mutes]);
 }
 
-function useCompleteAgentSessions(on: boolean): FullAgentSessions {
+/** The complete roster before folding or hiding rows, for pickers that apply their own eligibility rules. */
+export function useCompleteAgentSessions(on: boolean): FullAgentSessions {
   const full = useHubCompleteAgentSessions(on);
   // the agents seen on this page that the complete list's last read still has Unread: seen in every reader of it (the
   // row, the quick filters' counts, the groups' unread counts) at once, not when it is read again (lib/seen-outbox.ts)
@@ -329,7 +343,14 @@ export function hasAgentViews(s: Pick<State, "features" | "sessionSummaries">): 
   return s.features.includes("agent_view") || (s.features.includes(SESSIONS_LIST_FEATURE) && s.sessionSummaries.some(row => !!row.view));
 }
 
+/** The canonical Agents badge, or undefined while this scope must use its frozen local fallback. */
+export function useServerAgentsBadge(manager?: string): number | undefined {
+  const roster = useRoster();
+  return useStore((s) => agentsNeedsYouCount(s.countsViews, currentCountsHub(), s.features, roster, manager));
+}
+
 export function useCounts() {
+  const serverBadge = useServerAgentsBadge();
   const all = useAgentSessions();
   const typed = useStore(hasAgentViews);
   const complete = useFullAgentSessions(typed);
@@ -356,10 +377,11 @@ export function useCounts() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heldAt: heldSidesOf reads the held rows, which it versions
   const counts = useMemo(() => read && coupled ? heldCounts(read, pagedAgents ? agentRows : rows, marks, Date.now(), heldSidesOf) : read, [read, coupled, pagedAgents, agentRows, rows, marks, heldAt]);
   return useMemo(() => {
-    if (typed) return { ...stateCounts(complete.loaded ? complete.sessions : all, allInteractions, grading), interactions, quietCounted: false };
-    if (!bounded || !counts) return { ...stateCounts(all, allInteractions, grading), interactions, quietCounted: false };
-    return { ...boundedCounts(counts, grading), interactions, quietCounted: true };
-  }, [all, allInteractions, grading, interactions, counts, bounded, typed, complete]);
+    const local = typed ? { ...stateCounts(complete.loaded ? complete.sessions : all, allInteractions, grading), interactions, quietCounted: false }
+      : !bounded || !counts ? { ...stateCounts(all, allInteractions, grading), interactions, quietCounted: false }
+        : { ...boundedCounts(counts, grading), interactions, quietCounted: true };
+    return serverBadge === undefined ? local : { ...local, needs: serverBadge, badge: serverBadge, quietCounted: false };
+  }, [all, allInteractions, grading, interactions, counts, bounded, typed, complete, serverBadge]);
 }
 
 // A read that follows a failed one counts as failed until one comes back: each attempt clears the list's error while it

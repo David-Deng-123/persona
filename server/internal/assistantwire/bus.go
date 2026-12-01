@@ -26,6 +26,11 @@ const (
 	// (docs/protocol/protocol.md "Session hierarchy", #7944). The hub lists the sessions_side_fold feature only while
 	// every manager that carries Agents names it; until then clients keep drawing side sessions as rows.
 	CapabilitySessionsSideFold = "sessions_side_fold"
+	// CapabilitySessionsSpaceOrder: the manager orders the Agents list's spaces on its computers (FleetSessions.Spaces,
+	// docs/protocol/agent-states.md "Space order"), which the hub answers a page's with_space_order=1 with. The hub
+	// lists the sessions_space_order feature only while every manager that carries Agents names it; until then clients
+	// keep ordering spaces themselves.
+	CapabilitySessionsSpaceOrder = "sessions_space_order"
 	// CapabilityAgentSessionArchiveClose: the manager's archive also takes ?close=1, "Archive and close", which closes
 	// the agent on its computer (session.retire) once archived (docs/protocol/protocol.md "Agent session archives").
 	CapabilityAgentSessionArchiveClose = "agent_session_archive_close"
@@ -103,6 +108,8 @@ const (
 	// stream of its own instead of inside the bus message (#6574). The hub sends a large body that way only to a
 	// manager that names it; any other gets MethodHTTP as before.
 	CapabilityHTTPBodyStream = "http_body_stream"
+	// CapabilityExtensionInfoAccessScoped: the manager includes its own trust verdict with recognized extension tokens.
+	CapabilityExtensionInfoAccessScoped = "extension_info_access_scoped"
 	// CapabilityMCPWait: the manager accepts enum-only mcp.wait updates through devices.notify for an explicitly
 	// opted-in MCP call. The hub sends them only when this capability and the call's opaque id are both present.
 	CapabilityMCPWait = "mcp_wait_v1"
@@ -155,8 +162,10 @@ type BodyStream struct {
 // deploy, version, pending_restart?, capabilities}; its answer is Hello (with the hub's name, role and managers besides).
 const (
 	// The assistant calls the hub (Hub).
-	MethodHello        = "manager.hello"
-	MethodDevice       = "device.call"
+	MethodHello  = "manager.hello"
+	MethodDevice = "device.call"
+	// MethodDeviceRetire forwards only session.stop_if_idle, with caller cancellation.
+	MethodDeviceRetire = "device.retire"
 	MethodApp          = "app.call"
 	MethodNotify       = "notify.request"
 	MethodSnapshot     = "manager.snapshot"
@@ -225,6 +234,10 @@ const (
 	// sent. The hub keeps an owner's message with an id (MethodKeepUndelivered); the manager sends it again once the
 	// conversation is idle, resolving the role again, so it starts on the new role and the old one never gets it.
 	CodeConversationBusy = "busy"
+	// CodeConversationCompacting: an assistant conversation is compacting its context and cannot take a new message
+	// until compaction ends. Nothing was sent. The hub keeps an owner's message with an id (MethodKeepUndelivered);
+	// the manager sends it again once compaction settles (whether it succeeded or failed).
+	CodeConversationCompacting = "compacting"
 	// CodeTaskDirectoryMissing distinguishes a missing directory from permission and validation failures.
 	CodeTaskDirectoryMissing = "task_directory_missing"
 	// CodeSupervisionRuntime means the runtime cannot receive separate supervision instructions. Nothing was sent.
@@ -277,9 +290,10 @@ type HTTPResponse struct {
 }
 
 const (
-	StarredImportPath        = "/api/v1/assistant/starred/import"
-	StarredImportPreviewPath = StarredImportPath + "/preview"
-	StarredImportBodyMax     = 8 << 20
+	StarredImportPath            = "/api/v1/assistant/starred/import"
+	StarredImportPreviewPath     = StarredImportPath + "/preview"
+	StarredImportBodyMax         = 8 << 20
+	RouteBackendWorkspacePrepare = "POST /api/v1/todos/{id}/backend-workspace/prepare"
 )
 
 // Routes are the routes the assistant answers (net/http patterns): the hub relays the apps' requests on them as
@@ -296,6 +310,8 @@ var Routes = []string{
 	"DELETE /api/v1/assistant/conversations/{id}",
 	"GET /api/v1/assistant/conversations/{id}/always",
 	"GET /api/v1/assistant/standing-authorizations",
+	"GET /api/v1/assistant/outbound-messages",
+	"POST /api/v1/assistant/outbound-messages",
 	"GET /api/v1/assistant/north-star",
 	"DELETE /api/v1/assistant/standing-authorizations/{id}",
 	"POST /api/v1/assistant/rule-suggestions/{id}/always",
@@ -376,6 +392,7 @@ var Routes = []string{
 	"GET /api/v1/assistant/followups",
 	"POST /api/v1/assistant/followups/{id}/run",
 	"DELETE /api/v1/assistant/followups/{id}",
+	"GET /api/v1/task-plans",
 	"GET /api/v1/task-plans/{id}",
 	"POST /api/v1/task-plans/{id}/start",
 	"POST /api/v1/task-plans/{id}/workspace-preview",
@@ -391,7 +408,7 @@ var Routes = []string{
 	"GET /api/v1/todos/{id}/repositories",
 	"GET /api/v1/todos/{id}/backend-workspace",
 	"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",
-	"POST /api/v1/todos/{id}/backend-workspace/prepare",
+	"POST /api/v1/todos/{id}/backend-workspace/prepare", // RouteBackendWorkspacePrepare; the central list takes no new name
 	"POST /api/v1/todos/{id}/backend-workspace/start",
 	"POST /api/v1/todos/{id}/backend-workspace/cancel",
 	"POST /api/v1/todos/{id}/backend-workspace/cleanup",
@@ -533,8 +550,9 @@ var Routes = []string{
 // manager's extensions layer hands them to the assistant (extmgr.Options.AssistantSocket). The assistant serves exactly
 // these on its socket handler (assistant.Service.ServeSocket).
 const (
-	A2ARPC  = "POST /api/v1/a2a/{mid}/{sid}/rpc"
-	A2ACard = "GET /api/v1/a2a/{mid}/{sid}/.well-known/agent-card.json"
+	DictationSocket = "GET /api/v1/assistant/dictation"
+	A2ARPC          = "POST /api/v1/a2a/{mid}/{sid}/rpc"
+	A2ACard         = "GET /api/v1/a2a/{mid}/{sid}/.well-known/agent-card.json"
 )
 
-var SocketRoutes = []string{"GET /api/v1/recordings/{id}/audio", A2ARPC, A2ACard}
+var SocketRoutes = []string{"GET /api/v1/recordings/{id}/audio", DictationSocket, A2ARPC, A2ACard}

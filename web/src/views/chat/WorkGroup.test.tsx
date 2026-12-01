@@ -30,15 +30,29 @@ describe("WorkGroup", () => {
     expect(renderToStaticMarkup(<PlanCard id="p" todos={[{ content: "读", status: "pending" }]} />)).toContain(coarse);
   });
 
-  it("while live: only a collapsed summary, spinner and clock, with no preview", () => {
+  it("while live: only a collapsed summary, spinner and trailing inline clock, with no preview or flex-1 gap", () => {
     const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls", description: "看目录" }, false)], true)} p={props} />);
     expect(html).toContain('data-work-group="live"');
     expect(html).toContain(">正在工作…<");
+    expect(html).toContain("data-work-elapsed");
     expect(html).toMatch(/font-mono text-\[12px\][^>]*>(\d+[smh]? ?)+<|font-mono text-\[12px\][^>]*>[\d天小时分 ]+</);
+    expect(html).not.toContain("flex-1");
+    expect(html.indexOf(">正在工作…<")).toBeLessThan(html.indexOf("data-work-summary"));
+    expect(html.indexOf("data-work-summary")).toBeLessThan(html.indexOf("data-work-elapsed"));
+    expect(html.indexOf("data-work-elapsed")).toBeLessThan(html.lastIndexOf("<svg"));
     expect(html).not.toContain("data-live-preview");
     expect(html).not.toContain(">看目录<");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-work-detail"); // a lazy Collapse: nothing until it opens
+  });
+
+  it("while live with hideClock: keeps Working… and step summary inline without an elapsed timer", () => {
+    const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false)], true)} p={{ ...props, hideClock: true }} />);
+    expect(html).toContain(">正在工作…<");
+    expect(html).toContain("已执行 1 步");
+    expect(html).not.toContain("data-work-elapsed");
+    expect(html).not.toContain("flex-1");
+    expect(html).not.toMatch(/·<\/span><svg/);
   });
 
   it("done: no leading layers icon; the completed summary's disclosure follows its label", () => {
@@ -52,6 +66,19 @@ describe("WorkGroup", () => {
     expect(html.match(/<svg /g)).toHaveLength(1);
     expect(html).not.toContain("flex-1");
     expect(html.indexOf("已工作 1m 5s")).toBeLessThan(html.indexOf("<svg "));
+  });
+
+  it("done: a top-level header keeps the elapsed heading without a tool-count suffix (#16777)", () => {
+    const inner = group([tool("r1", "Read", { file_path: "/a.ts" }), tool("e1", "Edit", { file_path: "/a.ts", old_string: "x", new_string: "y" })], false, 2000);
+    const outer: WorkGroupNode = { kind: "group", id: "work-outer", children: [inner, { kind: "step", step: tool("c1", "Bash", { command: "echo ok" }) }], live: false, durationMs: 5000 };
+    const html = renderToStaticMarkup(<WorkGroup g={outer} p={props} />);
+    expect(html).toContain(">已工作 5s<");
+    expect(html).toMatch(/>已工作 5s<\/span><svg/);
+    expect(html).not.toContain("data-work-summary");
+    expect(html).not.toContain("读取 1 个文件、编辑 1 处、运行 1 条命令");
+
+    const liveHtml = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false), tool("t2", "Read", { file_path: "/a" })], true)} p={props} />);
+    expect(liveHtml).toContain("已执行 2 步");
   });
 
   it("every nonempty live group can be manually opened and never previews tools", () => {
@@ -116,8 +143,8 @@ describe("ActionRow", () => {
   });
 
   it("Claude Code's newer tools say what they did, then what about (#2986)", () => {
-    expect(presentAction(use("n", "TaskCreate", { subject: "Write tests", description: "…" }))).toEqual({ verb: "加待办", param: { text: "Write tests", title: "Write tests" } });
-    expect(presentAction(use("n", "ListAgents", {}))).toEqual({ verb: "看 Agent 列表" });
+    expect(presentAction(use("n", "TaskCreate", { subject: "Write tests", description: "…" }))).toEqual({ verb: "添加待办", param: { text: "Write tests", title: "Write tests" } });
+    expect(presentAction(use("n", "ListAgents", {}))).toEqual({ verb: "查看 Agent 列表" });
     expect(presentAction(use("n", "Monitor", { command: "tail -f x", description: "errors in x" })).verb).toBe("监视");
     expect(presentAction(use("n", "PowerShell", { command: "Get-ChildItem" }))).toEqual({ verb: "运行", param: { text: "Get-ChildItem", title: "Get-ChildItem" } });
     expect(inlineInput(use("n", "Monitor", { command: "tail -f x", description: "d" }))).toBe("tail -f x");
@@ -137,8 +164,8 @@ describe("ActionRow", () => {
   });
 
   it("Persona's own tools read as their verb, then what they were given", () => {
-    expect(presentAction(use("p", "mcp__persona__agent_read", {}))).toEqual({ verb: "读 Agent 对话" });
-    expect(presentAction(use("p", "mcp__persona__kb_search", { query: "周报" }))).toEqual({ verb: "查知识库", param: { text: "周报", title: "mcp__persona__kb_search" } });
+    expect(presentAction(use("p", "mcp__persona__agent_read", {}))).toEqual({ verb: "读取 Agent 对话" });
+    expect(presentAction(use("p", "mcp__persona__kb_search", { query: "周报" }))).toEqual({ verb: "搜索知识库", param: { text: "周报", title: "mcp__persona__kb_search" } });
     expect(presentAction(use("p", "mcp__persona__phone_contacts_search", { query: "Alice" }))).toEqual({ verb: "iPhone", param: { text: "contacts search · Alice", title: "mcp__persona__phone_contacts_search" } });
     expect(presentAction(use("p", "mcp__github__create_issue", {})).verb).toBe("调用");
   });
@@ -271,14 +298,16 @@ describe("the user's bubble and the answer", () => {
     expect(bubbleLines("x".repeat(31))).toBe(2);
   });
 
-  it("past 14 lines it folds while it is still being sent too, dimmed (#1996)", () => {
+  it("past 14 lines it folds while sending too, stays solid online, and dims only when dimmed (#1996)", () => {
     const long = Array.from({ length: 20 }, (_, i) => `第 ${i} 行`).join("\n");
     const html = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending />);
     expect(html).toContain("max-h-[10lh] overflow-y-auto");
     expect(html).toContain(">展开<");
-    expect(html).toContain("opacity-60");
+    expect(html).not.toContain("opacity-60");
     // Sending is the chat's status line under the last message (ChatView), not a second line under the bubble
     expect(html).not.toContain(">发送中…<");
+    const dimmedHtml = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending dimmed />);
+    expect(dimmedHtml).toContain("opacity-60");
   });
 
   it("leaves 12% on its left like a merged bubble, so it never runs the whole width (#1996)", () => {
@@ -331,21 +360,23 @@ describe("summarizeWorkSteps", () => {
       tool("a1", "Agent", { description: "sub" }),
       tool("o1", "CustomTool", {}),
     ];
-    expect(summarizeWorkSteps(steps)).toBe("读 2 个文件、编辑 3 处、运行 2 条命令、搜索 2 次、1 个子代理、1 项操作");
+    expect(summarizeWorkSteps(steps)).toBe("读取 2 个文件、编辑 3 处、运行 2 条命令、搜索 2 次、1 个子 Agent、1 项操作");
     expect(summarizeWorkSteps([])).toBe("");
   });
 
-  it("recursively collects tools from nested WorkGroupNodes and renders in WorkGroup header", () => {
+  it("recursively collects nested tools and keeps the live step count", () => {
     const inner = group([tool("r1", "Read", { file_path: "/a.ts" }), tool("e1", "Edit", { file_path: "/a.ts", old_string: "x", new_string: "y" })], false, 2000);
     const outer: WorkGroupNode = { kind: "group", id: "work-outer", children: [inner, { kind: "step", step: tool("c1", "Bash", { command: "echo ok" }) }], live: false, durationMs: 5000 };
-    expect(summarizeWorkSteps(outer.children)).toBe("读 1 个文件、编辑 1 处、运行 1 条命令");
-    const html = renderToStaticMarkup(<WorkGroup g={outer} p={props} />);
-    expect(html).toContain(">已工作 5s<");
-    expect(html).toContain("读 1 个文件、编辑 1 处、运行 1 条命令");
+    expect(summarizeWorkSteps(outer.children)).toBe("读取 1 个文件、编辑 1 处、运行 1 条命令");
 
     const liveHtml = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false), tool("t2", "Read", { file_path: "/a" })], true)} p={props} />);
     expect(liveHtml).toContain(">正在工作…<");
+    expect(liveHtml).toContain("data-work-elapsed");
     expect(liveHtml).toContain("已执行 2 步");
+    expect(liveHtml).not.toContain("flex-1");
+    expect(liveHtml.indexOf(">正在工作…<")).toBeLessThan(liveHtml.indexOf("data-work-summary"));
+    expect(liveHtml.indexOf("data-work-summary")).toBeLessThan(liveHtml.indexOf("data-work-elapsed"));
+    expect(liveHtml.indexOf("data-work-elapsed")).toBeLessThan(liveHtml.lastIndexOf("<svg"));
   });
 });
 

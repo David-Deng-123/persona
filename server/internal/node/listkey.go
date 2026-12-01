@@ -27,6 +27,9 @@ func listKeySized(list []proto.Session, size int) string {
 		w.str(s.ParentSpaceID, '|')
 		w.str(s.SlotName, '|')
 		w.str(s.LastText, '|')
+		if s.NativeTurnVerified {
+			w.b.WriteString("native-turn-verified|")
+		}
 		w.int(s.UpdatedAt.Unix()/10, '|')
 		w.quotes(s.Queued)
 		w.b.WriteByte('|')
@@ -53,11 +56,11 @@ func listKeySized(list []proto.Session, size int) string {
 			w.quotes(a)
 			w.b.WriteByte('\n')
 		}
-		if s.TitleSource != proto.TitleSourceUnknown || s.TitleManual || s.OutputTokens != 0 {
+		if s.TitleSource != proto.TitleSourceUnknown || s.TitleManual || s.OutputTokensValue() != 0 {
 			w.b.WriteString("naming:")
 			w.quote(s.TitleSource.String(), '/')
 			w.str(strconv.FormatBool(s.TitleManual), '/')
-			w.int(int64(s.OutputTokens), '\n')
+			w.int(int64(s.OutputTokensValue()), '\n')
 		}
 		writeContextBreakdownKey(&w, s.ContextBreakdown())
 		writeUltracodeKey(&w, s)
@@ -91,11 +94,15 @@ func listKeySized(list []proto.Session, size int) string {
 		w.quote(s.FailureReason, '/')
 		w.str(s.ExternalURL, '\n')
 		// A topic dispatched or a session's chat known: the todos follow it at once.
-		if s.Chat != "" || len(s.Dispatched) > 0 {
+		if s.Chat != "" || len(s.Dispatched) > 0 || s.BotmuxExternalTrigger() {
 			w.b.WriteString("botmux:")
 			w.str(s.Chat, '/')
 			w.str(s.Topic, '/')
 			w.quotes(s.Dispatched)
+			if s.BotmuxExternalTrigger() {
+				w.b.WriteString("/ext:")
+				w.b.WriteString(string(s.BotmuxExternalTriggerReason()))
+			}
 			w.b.WriteByte('\n')
 		}
 		// The pane's place in its tab, present or not: a swap or a closed shell pane changes only this (and 0 is not none).
@@ -146,14 +153,14 @@ func listKeySized(list []proto.Session, size int) string {
 		w.str(s.CodexRoute, '/')
 		w.str(s.CodexRouteNote, '\n')
 		for _, t := range s.Background {
-			w.str(t.ID, ',')
+			w.str(string(t.ID), ',')
 		}
 		w.str(strconv.FormatBool(s.BackgroundWaiting), ',')
 		w.str(strconv.FormatUint(uint64(s.BackgroundStalledSince), 10), '\n') // a stall that begins or ends changes the row; its time is fixed while it lasts
 		for _, t := range s.BackgroundEnded() {
 			w.b.WriteString("ended:")
-			w.str(t.ID, '/')
-			w.str(t.Status, '/')
+			w.str(string(t.ID), '/')
+			w.str(string(t.Status), '/')
 			w.int(unixOf(t.EndedAt), '\n')
 		}
 		// Workflow journals advance without changing the main transcript's rev, and so do its agents: each one's
@@ -278,6 +285,9 @@ func (w *keyWriter) caps(c *proto.SessionCapabilities) {
 	}
 	if c.RewindCode != nil {
 		w.b.WriteString(" rewind_code=" + strconv.FormatBool(*c.RewindCode))
+	}
+	if c.EditInPlace {
+		w.b.WriteString(" edit_in_place=true")
 	}
 	if c.PluginInput {
 		w.b.WriteString(" plugin_input=true")

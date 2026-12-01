@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/compat"
 	"math/rand/v2"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -13,6 +14,7 @@ import (
 // All access is protected by client.mu; identity here never replaces the authenticated device or role.
 type clientMeta struct {
 	DeviceID string          `json:"device_id"`
+	Instance string          `json:"instance"`
 	Platform string          `json:"platform"`
 	Version  string          `json:"version"`
 	Build    json.RawMessage `json:"build"`
@@ -54,6 +56,13 @@ func (c *client) wants(feature string) bool {
 	return c.urlFeatures[feature] || c.meta.features[feature]
 }
 
+// osName reports the client's OS name from client_hello (e.g. "iOS", "iPadOS").
+func (c *client) osName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.TrimSpace(c.meta.OS.Name)
+}
+
 func (h *Hub) onClientHello(c *client, data []byte) {
 	var msg struct {
 		clientMeta
@@ -67,6 +76,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 		return
 	}
 	wasElicitation := c.has("elicitation")
+	wasApprovalMirrors := c.wants(featureApprovalMirrors)
 	wasDesktopsLink := c.wants(featureDesktopsLink)
 	wasLiveTools := c.wants(proto.FeatureSessionLiveTools)
 	wasCounts := c.wants(proto.FeatureCountsView)
@@ -100,6 +110,14 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	c.meta = msg.clientMeta
 	updates, done := c.meta.updates, c.meta.done
 	c.mu.Unlock()
+	if osName := strings.TrimSpace(msg.OS.Name); osName != "" && c.device != "" && !strings.HasPrefix(c.device, "pair_") {
+		h.mu.Lock()
+		if h.clientOS == nil {
+			h.clientOS = map[string]string{}
+		}
+		h.clientOS[c.device] = osName
+		h.mu.Unlock()
+	}
 	if c.role != roleReadOnly {
 		// Last, after the cards it can now answer: the notify events kept while it had no ws_notify socket (notifyring.go).
 		defer h.replayNotifyRing(c)
@@ -110,7 +128,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 			c.hub.noteUserLang(deviceLangKey(c, msg.clientMeta), i18n.Lang(msg.Locale))
 		}
 		if c.role == roleFull && wasLang != c.lang() {
-			c.sendJSON(map[string]any{"type": "machines", "machines": localizedMachines(c.lang(), h.machineList())})
+			c.sendJSON(proto.NewMachinesEvent(localizedMachines(c.lang(), h.machineList())))
 		}
 		if !wasElicitation && c.has("elicitation") {
 			defer h.sendPendingInteractions(c, true)
@@ -123,6 +141,9 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 			// The hello may follow a subscribe. Send the ack before replaying any current snapshots.
 			defer h.replaySubscribedLiveTools(c)
 		}
+	}
+	if !wasApprovalMirrors && c.wants(featureApprovalMirrors) {
+		defer h.sendPendingMirrorInteractions(c)
 	}
 	if !wasCounts && c.wants(proto.FeatureCountsView) {
 		defer h.sendCountsViews(c) // the views kept so far; the new ones follow (counts_view.go)

@@ -9,8 +9,8 @@ import { api, ApiError, errorText } from "../../lib/api";
 import { startConversation } from "../../lib/assistant-start";
 import { adoptConversation, askPersonaOf, noteSent, sendToSession } from "../../lib/outbox";
 import { baseName, sessionTitle, stateOf, uuid } from "../../lib/format";
-import { agentDraft, connectorReference, docChangeKey, handOffToMain, isLark, itemKey, itemPath, itemRequest, keepDropped, keptChanges, sendReply, useDroppedChanges, setDone, unsentReplies, type InboxItem } from "../../lib/inbox";
-import { docChangeLine, HANDOFF_PRESETS, handOffContext, handOffMessage, openInboxConversation, recordHandOff } from "../../lib/inbox-page";
+import { agentDraft, connectorReference, handOffToMain, isLark, itemKey, itemPath, itemRequest, keepDropped, sendReply, useDroppedChanges, setDone, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { docChangeKey, docChangeLine, HANDOFF_PRESETS, handOffContext, handOffMessage, keptChanges, openInboxConversation, recordHandOff } from "../../lib/inbox-page";
 import { isTransient } from "../../lib/ops";
 import { hasFinePointer } from "../../lib/viewport";
 import { machineWithHub } from "../../lib/mesh";
@@ -27,6 +27,8 @@ import { Icon } from "../../ui/icons";
 import { Spark } from "./InboxParts";
 import { useItemReadOnly } from "./item-write-gate";
 import { handOffAgents, Target, TARGET_SUB } from "./HandOffTargets";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
+import { invalidateInboxSenders, isEligibleInboxSenderItem, isSenderInvalidationCode, useInboxSenders } from "./outbound-senders";
 
 export function InboxExternalSourceDialog({ item, source, onClose }: {
   item: InboxItem;
@@ -64,10 +66,23 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   // with nothing to show yet it drafts as it opens (below): busy from the first frame, so the text is not offered before it
   const [loading, setLoading] = useState(() => !unsentReplies.has(key) && !agentText);
   const [error, setError] = useState("");
+  const larkCLI = item.source === "larkcli" && !!item.connector?.can_reply;
   // unticked proposed changes are kept with the text: the item's draft card shows and sends the same
   const dropped = useDroppedChanges(key);
   const proposed = agentText ? item.agent?.changes ?? [] : [];
   const kept = keptChanges(item, dropped);
+  const eligibleSenders = !readOnly && kept.length === 0 && isEligibleInboxSenderItem(item);
+  const senders = useInboxSenders({
+    itemId: item.id,
+    manager: item.manager,
+    enabled: eligibleSenders,
+  });
+  const sender = useOutboundSenderSelection({
+    scopeKey: key,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    loading: eligibleSenders && senders.loading,
+  });
   const generation = useRef(0);
   const agent = item.agent;
   const mid = agent?.machine_id;
@@ -127,11 +142,22 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   };
 
   const send = () => {
-    if (readOnly) return;
-    void sendReply(item, text.trim(), kept);
+    if (readOnly || !sender.canSend) return;
+    const selectedSender = sender.effectiveSelected;
+    const onSendError = eligibleSenders
+      ? (code?: string) => {
+          if (isSenderInvalidationCode(code)) invalidateInboxSenders(item.id, item.manager);
+        }
+      : undefined;
+    void sendReply(item, text.trim(), kept, undefined, selectedSender, onSendError);
     onClose();
   };
-  const canSend = !readOnly && !loading && (text.trim().length > 0 || kept.length > 0);
+  const canSend = !readOnly && !loading && sender.canSend && (text.trim().length > 0 || kept.length > 0);
+  const replyNote = sender.hasOptions
+    ? ""
+    : larkCLI
+      ? t("inbox-inboxdialogs.lark_sender_default", { chat: item.title })
+      : item.connector?.reply_to ? t("inbox-inboxdialogs.reply_goes", { how: item.connector.reply_to }) : "";
 
   return (
     <Dialog
@@ -183,7 +209,8 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
           })}
         </div>
       )}
-      {item.connector?.reply_to && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{t("inbox-inboxdialogs.reply_goes", { how: item.connector.reply_to })}</p>}
+      {eligibleSenders && <OutboundSenderPicker selection={sender} className="mb-3" />}
+      {replyNote && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{replyNote}</p>}
       <div className="relative">
         <textarea
           ref={box}
@@ -233,7 +260,7 @@ const mayHaveGone = (e: unknown) => isTransient(e) || (e instanceof ApiError && 
 
 /** The offered agent at "<machine>/<session>", if it is still offered. */
 function listedAgent(sessions: Record<string, Session[]>, machines: Machine[], path: string): Session | undefined {
-  return handOffAgents(sessions, machines).find((s) => `${s.machine_id}/${s.session_id}` === path);
+  return handOffAgents(Object.values(sessions).flat(), machines).find((s) => `${s.machine_id}/${s.session_id}` === path);
 }
 
 const sameSession = (a: Session, b: Session) => a.machine_id === b.machine_id && a.session_id === b.session_id;
@@ -260,7 +287,7 @@ export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () 
 
   // The 8 agents worked on most recently, on computers that are online now, and the one this source went to last time.
   const agents = useMemo(() => {
-    const latest = handOffAgents(sessions, machines).slice(0, 8);
+    const latest = handOffAgents(Object.values(sessions).flat(), machines).slice(0, 8);
     return lastAgent && !latest.some((s) => sameSession(s, lastAgent)) ? [lastAgent, ...latest] : latest;
   }, [sessions, machines, lastAgent]);
   const isLast = (t: "main" | "new" | Session) =>

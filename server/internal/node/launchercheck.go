@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -40,8 +42,17 @@ func (n *Node) launcherCheck(ctx context.Context, name string, models ...string)
 }
 
 // launcherCheckWith is launcherCheck with what launchers.check asked for: with assistantTurn, a claude launcher's
-// check runs as the assistant runs a turn of conversation (launchercheck_assistant.go).
+// check runs as the assistant runs a turn of conversation (launchercheck_assistant.go). A check that ended normally
+// with the CLI's error line as its answer (agy with its quota used up, from the shell or from its runtime) fails with
+// that line (#18444): "an answer came back" is not "the launcher works".
 func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherCheckOpts) proto.LauncherCheck {
+	res := n.launcherCheckRun(ctx, name, o)
+	res.FailOnCLIError()
+	return res
+}
+
+// launcherCheckRun runs the check and reads what the CLI or its runtime said.
+func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherCheckOpts) proto.LauncherCheck {
 	if proto.IsExternalLauncher(name) {
 		return proto.LauncherCheck{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}
 	}
@@ -59,6 +70,9 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
 	agent := n.launcherAgent(ctx, name)
+	if modelRunLauncherPurpose(ctx) && agent == agyAgent {
+		return n.agyModelRunCheck(ctx, name, model, prompts.RenderLauncherCheck())
+	}
 	if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {
 		// codex exec runs in its own process and passes while a start, which joins the shared daemon, cannot.
 		if err := codexDaemonSocketGone(n.codexHome()); err != nil {
@@ -77,8 +91,18 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 	}
 	// A runtime's launcher, as a start in ctx's host runs it: where that host's engine runs only its own launchers, its
 	// provider of the name, whatever launcher of the shell's or of Persona's has it too (#8140).
-	if h := n.runtimeOfIn(ctx, name); h != nil {
+	h := n.runtimeOfIn(ctx, name)
+	if h == nil && !n.usesAgyPane(ctx, name, "") {
+		if m, ok := n.managedLauncher(name); ok && m.AgentType() == agyAgent {
+			h = n.runtimes.launcherRuntime(agyAgent)
+		}
+	}
+	if h != nil {
 		if result, handled := n.runtimeLauncherCheck(ctx, h, name, dir, prompt, model); handled {
+			h.mu.Lock()
+			runtime := h.hello.Runtime
+			h.mu.Unlock()
+			result.QuotaScope = runtimeQuotaScope(runtime, name)
 			return result
 		}
 	}
@@ -156,6 +180,14 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 		text, err = run("")
 	}
 	res := proto.LauncherCheck{Agent: agent, Millis: int(time.Since(start).Milliseconds()), AssistantTurn: turn.on}
+	if _, managed := n.managedLauncher(name); !managed && !turn.on {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				res.QuotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		// What it printed before the time ran out usually names the cause (an upstream 401 or 402, a proxy that
 		// refuses, a host that does not resolve); with nothing printed, how the command ended (#5951).
@@ -200,6 +232,75 @@ func (n *Node) launcherCheckWith(ctx context.Context, name string, o launcherChe
 	if res.Error == "" && err != nil {
 		res.Error = clipText(redactCheck(err.Error()), 400)
 	}
+	return res
+}
+
+// agyModelRunCheck probes an Antigravity launcher through the isolated model.run path (HOME=isoHome, strict zero-tool
+// settings) so background model_config.* tests expose wrapper or isolation failures instead of returning a false
+// positive from an unisolated interactive probe.
+func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string) proto.LauncherCheck {
+	_, managed := n.managedLauncher(name)
+	rt := n.runtimeOf(name)
+	builtinAgyBacked := false
+	quotaScope := ""
+	if rt != nil && !managed {
+		if !n.isBuiltinAgyRuntime(rt) {
+			return proto.LauncherCheck{
+				Agent: agyAgent,
+				Error: fmt.Sprintf("%s runs on runtime %s, which can't answer model.run requests", name, rt.label()),
+			}
+		}
+		builtinAgyBacked = true
+		rt.mu.Lock()
+		runtimeName := rt.hello.Runtime
+		rt.mu.Unlock()
+		quotaScope = runtimeQuotaScope(runtimeName, name)
+	} else if !managed {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				quotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
+	defer cancel()
+	timedOut := &rpc.Error{
+		Code:    proto.CodeModelRunTimeout,
+		Message: fmt.Sprintf("no answer in %s", launcherCheckTimeout.Round(time.Second)),
+	}
+	start := time.Now()
+	ans, err := n.modelRunAgy(ctx, proto.ModelRunParams{
+		Launcher: name,
+		Model:    model,
+		Prompt:   prompt,
+	}, builtinAgyBacked, timedOut)
+	res := proto.LauncherCheck{
+		Agent:      agyAgent,
+		QuotaScope: quotaScope,
+		Millis:     int(time.Since(start).Milliseconds()),
+	}
+	if err != nil {
+		if errors.Is(err, timedOut) || ctx.Err() != nil {
+			res.Error = timedOut.Message
+			return res
+		}
+		msg := strings.TrimPrefix(err.Error(), "model.run: ")
+		res.Error = checkOutput(msg)
+		if res.Error == "" {
+			res.Error = clipText(redactCheck(msg), 400)
+		}
+		return res
+	}
+	answer := clipText(textfmt.StripTerminalEscapes(ans.Text), 200)
+	if answer == "" {
+		res.Error = "empty answer"
+		return res
+	}
+	res.OK = true
+	res.Model = ans.Model
+	res.Answer = answer
 	return res
 }
 

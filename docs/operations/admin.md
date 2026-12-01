@@ -7,6 +7,7 @@ The proposal is section 5 of [plan-hub-mesh.md](../archive/operations/plan-hub-m
 Code: server `server/internal/hub/admin*.go` (extensions in `admin_extensions.go`), `server/internal/db/admin.go` (migration `0161_admin.sql`),
 web `web/admin/index.html` + `web/src/admin/` (same project and same design tokens as the web app, with its own entry point).
 The admin console is only at the hub's root path: the web app can be mounted under a reverse-proxy subpath ([web.md](../web/web.md) ("Subpaths")), but the admin console does not read `X-Forwarded-Prefix` and cannot be opened through a subpath; access the hub's port directly.
+The desktop app opens it in its own window beside the Assistant window, so following an admin link there never replaces the Assistant's page ([desktop.md](../desktop/desktop.md) ("Existing web behavior"), #16992).
 
 
 ## 客户端密码登录
@@ -242,8 +243,9 @@ The public installer chooses English, Simplified Chinese or Japanese from `LC_AL
 locales use `zh-Hans`, Japanese locales use `ja`, and every other, missing or unknown locale uses `en`. Pass
 `--lang en`, `--lang zh-Hans` or `--lang ja` after `sh -s --` to override it, for example
 `curl … | sh -s -- --lang ja --hub`. The installer's language also becomes a new hub's starting language: it runs
-`personad hub setup` with `PERSONA_INSTALL_LANG` set, which writes hub.json `initial_locale` (used until a device reports
-its own language, [i18n.md](../protocol/i18n.md) "User language"). Otherwise programs it runs choose their language separately. `scripts/deploy/deploy.sh` uses the same admin-access catalog and
+`personad hub setup` with `PERSONA_INSTALL_LANG` set, which writes hub.json `initial_locale` (used until the first
+full device seeds it or the explicit account-language setting changes it, [i18n.md](../protocol/i18n.md)
+"Protocol: telling hub the language"). Otherwise programs it runs choose their language separately. `scripts/deploy/deploy.sh` uses the same admin-access catalog and
 follows its environment locale.
 
 ## Security trade-offs

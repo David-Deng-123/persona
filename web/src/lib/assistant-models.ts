@@ -8,10 +8,11 @@ import { assistantSwitchNeeded } from "./assistant-execution";
 // code: the panel's own data is lib/assistant-panel.ts, loaded with the panel.
 import { agentId, isMarked, providerAgent, sessionAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
-import { conversationKey, launcherOffered, NEW_CONVERSATION, pickedEffort, pickedFast, pickedLauncher, pickedModel, type AssistantLauncher } from "./assistant-chat";
-import { modelSupportsFast, type LauncherDefault } from "./launcher-models";
+import { conversationKey, launcherOffered, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
+import { effortOfModel, type LauncherDefault } from "./launcher-models";
 import { providerTitle } from "./provider-names";
 import { currentModelRow, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
+import { speedId, startSpeedTier } from "./session-speed";
 import type { ModelPick, Session } from "./types";
 
 /** The hub keeps a Persona chat's pick (`model_pick`, PUT / DELETE …/conversations/{id}/model). */
@@ -46,8 +47,8 @@ export interface AssistantSetup {
   provider: string;
   model?: string;
   effort?: string;
-  /** Fast selected for this start, or acknowledged on the running native thread. */
-  fast?: boolean;
+  /** Speed selected for this start, or acknowledged on the running native thread. */
+  speed?: string;
   source: SetupSource;
 }
 
@@ -56,11 +57,15 @@ export const assistantPickKey = (c: Pick<AssistantChat, "session">) => (c.sessio
 
 /** The chat's own pick: `model_pick` on a hub that keeps it, else this page's (an older hub, the new-conversation page). */
 export function assistantPick(c: AssistantChat): ModelPick | undefined {
-  if (c.session && c.kept) return c.session.model_pick?.launcher ? c.session.model_pick : undefined;
+  if (c.session && c.kept) {
+    const pick = c.session.model_pick;
+    return pick && (pick.launcher || pick.runtime || pick.channel) ? pick : undefined;
+  }
   const key = assistantPickKey(c);
   const launcher = pickedLauncher(key);
-  if (!launcher) return undefined;
-  const out: ModelPick = { launcher };
+  const route = pickedExecutionRoute(key);
+  if (!launcher && !route) return undefined;
+  const out: ModelPick = { launcher: launcher ?? "", ...route };
   const model = pickedModel(key);
   const effort = pickedEffort(key);
   if (model) out.model = model;
@@ -162,35 +167,49 @@ function runningConnectionProvider(c: AssistantChat, info: AssistantLaunchers | 
 }
 
 /** The setup the chat's next message runs on (as the hub decides it, assistant/start.go sendModel). */
+/** Whether `s`, on the default's launcher, was started with what `def` runs: the launcher's own default (the purpose names
+ *  no model), or the very model `def` names. Then the model its transcript says answered is the one the default runs,
+ *  whatever the gateway calls it, and the pill names that, not the configured name. */
+function runsDefault(s: Session, def: LauncherDefault | null | undefined): boolean {
+  if (!s.model) return false;
+  if (!def?.model || def.model_source === "launcher") return s.requested_model === undefined || s.requested_model === "" || !def?.model || sameId(s.requested_model, def.model);
+  return s.requested_model !== undefined && sameId(s.requested_model, def.model);
+}
+
+function sameId(a: string | undefined, b: string | undefined): boolean {
+  return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
+}
+
 export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | undefined): AssistantSetup {
   const s = c.session;
   const pick = assistantPick(c);
-  const fast = s?.service_tier === "priority" || (!s && pickedFast());
+  const tier = s ? s.service_tier : pickedServiceTier();
+  const speed = tier ? { speed: speedId(tier) } : {};
   // An Antigravity variant pick carries its effort in the new model ID.
   const sessionEffort = (model?: string) => s?.agent === "agy" && model && model !== s.model ? undefined : s?.effort;
-  if (pick) return { provider: pick.launcher, model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...(fast ? { fast: true } : {}), source: "pick" };
+  if (pick) return { provider: pick.launcher || (pick.runtime && pick.channel ? `execution:${encodeURIComponent(pick.channel)}:${encodeURIComponent(pick.runtime)}` : pick.channel || pick.runtime || ""), model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
   const def = c.def === undefined ? info?.def : c.def;
   const mismatch = mainChatAgentMismatch(c, info);
-  if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
+  if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model, effort: s.effort, ...speed, source: "own" };
   const keepRunning = runningConnectionProvider(c, info, def);
-  if (s && keepRunning) return { provider: keepRunning, model: s.model, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
+  if (s && keepRunning) return { provider: keepRunning, model: s.model, effort: s.effort, ...speed, source: "own" };
   if (!s || (c.followsDefault ?? c.isMain)) {
     const actual = s ? sessionActualLauncher(s) : undefined;
     const provider = def?.provider || c.config || actual || "claude";
     const sameActual = Boolean(s && (s.launcher === provider || (!s.launcher && actual && canonicalLauncher(actual) === canonicalLauncher(provider))));
-    const model = def?.model || (sameActual ? s?.model : undefined);
+    const model = (sameActual && s && runsDefault(s, def) ? s.model : undefined) || def?.model || (sameActual ? s?.model : undefined);
     const effort = sessionEffort(model);
-    return { provider, model, effort: c.isMain ? def?.effort || effort : effort ?? (def?.effort || undefined), ...(fast ? { fast: true } : {}), source: "default" };
+    return { provider, model, effort: c.isMain ? def?.effort || effort : effort ?? (def?.effort || undefined), ...speed, source: "default" };
   }
   // a launcher the list no longer offers is not what the next message runs on: the hub moves the chat to the assistant's
   const actual = sessionActualLauncher(s);
   const candidate = s.launcher || actual;
   const own = candidate && (launcherOffered(info?.launchers ?? null, candidate) || (!info && actual)) ? candidate : undefined;
-  return { provider: own || c.config || "claude", model: own ? s.model : undefined, effort: s.effort, ...(fast ? { fast: true } : {}), source: "own" };
+  return { provider: own || c.config || "claude", model: own ? s.model : undefined, effort: s.effort, ...speed, source: "own" };
 }
 
 /** What the pill draws: the launcher (its name for people), the model as its list names it (none set: its default entry,
- *  else the model it is configured with), the effort, Fast. */
+ *  else the model it is configured with), the effort and speed. */
 export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info: AssistantLaunchers | undefined, e: ModelList): PillView {
   const launcher = findAssistantLauncher(info, setup.provider);
   const actual = c.session ? sessionActualLauncher(c.session) : undefined;
@@ -240,7 +259,8 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
     failed: e.list === undefined && Boolean(e.error),
   };
   if (c.session?.agent_label && matchesSession && engine === agentId(sessionEng)) out.engineLabel = c.session.agent_label;
-  if (setup.effort) out.effort = setup.effort;
-  if (setup.fast && (c.session || modelSupportsFast(row))) out.fast = true;
+  // a suffixed id says its effort itself (the runtime is passed none of its own): that is what the next message runs at
+  if (setup.effort && !effortOfModel(row, displayActive)) out.effort = setup.effort;
+  if (setup.speed && (c.session || startSpeedTier(row, setup.speed))) out.speed = setup.speed;
   return out;
 }

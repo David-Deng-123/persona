@@ -6,7 +6,7 @@ import { bundleManager } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AGENT_MESSAGE_HOLD, isAgentMessagePost, heldReceipt202, publicMutationError, writeResultUnknown } from '../core/TransportPolicy';
+import { AGENT_MESSAGE_HOLD, isAgentMessagePost, heldReceipt202, hubUserMessage, planOverlapRef, publicMutationError, writeResultUnknown } from '../core/TransportPolicy';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { cert } from '@kit.DeviceCertificateKit';
 import { connection, socket } from '@kit.NetworkKit';
@@ -64,7 +64,12 @@ export class HttpFailure extends Error {
   readonly resultUnknown: boolean;
   readonly resultPending: boolean;
   readonly userMessage: string;
-  constructor(status: number, code: string, resultUnknown: boolean = false, resultPending: boolean = false, userMessage: string = '') {
+  readonly requestId: string;
+  readonly todoId: string;
+  readonly todoTitle: string;
+  readonly todoUrl: string;
+  constructor(status: number, code: string, resultUnknown: boolean = false, resultPending: boolean = false, userMessage: string = '', requestId: string = '',
+    todoId: string = '', todoTitle: string = '', todoUrl: string = '') {
     super(code || 'request_failed');
     this.name = 'HttpFailure';
     this.status = status;
@@ -72,6 +77,10 @@ export class HttpFailure extends Error {
     this.resultUnknown = resultUnknown;
     this.resultPending = resultPending;
     this.userMessage = userMessage;
+    this.requestId = requestId;
+    this.todoId = todoId;
+    this.todoTitle = todoTitle;
+    this.todoUrl = todoUrl;
   }
 }
 
@@ -230,6 +239,10 @@ function errorCode(body: string, path: string, method: string, status: number): 
   try {
     const parsed = JSON.parse(body) as Record<string, Object>;
     const code = parsed['code'];
+    // Older hubs reject dest=attachment before reading any file bytes. Preserve that exact refusal for a temp upload.
+    if ((code === undefined || code === 'bad_request') && status === 400 && method === 'POST' && /^\/api\/v1\/machines\/[^/]+\/files\?/.test(path) &&
+      /[?&]dest=attachment(?:&|$)/.test(path) && (parsed['error'] === 'unknown dest' || parsed['detail'] === 'unknown dest'))
+      return 'unknown_upload_destination';
     // The Hub exposes both a general HTTP code and a precise receipt error. A missing
     // operation can be checked safely only on its authenticated operation-status route.
     if (method === 'GET' && status === 404 && code === 'not_found' && parsed['error'] === 'no such operation' &&
@@ -434,26 +447,31 @@ export class HubTransport {
         if (state !== 'held') throw new HttpFailure(202, state === 'unknown' ? 'result_unknown' : 'pending', true, state === 'pending');
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        const userMessage=publicMutationError(verb,path,response.statusCode,text);
-        throw new HttpFailure(response.statusCode,errorCode(text,path,verb,response.statusCode),
-          !['GET','HEAD'].includes(verb) && writeResultUnknown(response.statusCode,text,pullRequest),false,userMessage);
+        const requestId = header('x-request-id');
+        const userMessage = hubUserMessage(response.statusCode, text, requestId) || publicMutationError(verb, path, response.statusCode, text);
+        const overlap = planOverlapRef(verb, path, response.statusCode, text);
+        throw new HttpFailure(response.statusCode, errorCode(text, path, verb, response.statusCode),
+          !['GET', 'HEAD'].includes(verb) && writeResultUnknown(response.statusCode, text, pullRequest), false, userMessage, requestId,
+          overlap?.todoId || '', overlap?.todoTitle || '', overlap?.todoUrl || '');
       }
       const responseType = response.headers['content-type'] || response.headers['Content-Type'];
       return { data: toArrayBuffer(bytes), contentType: typeof responseType === 'string' ? responseType : '' };
     } catch (error) {
-      if (error instanceof HttpFailure) throw new HttpFailure(error.status, error.code, error.resultUnknown || (dispatched && !['GET', 'HEAD'].includes(verb) && (error.status === 0 || error.status >= 300 && error.status < 400)), error.resultPending, error.userMessage);
+      if (error instanceof HttpFailure) throw new HttpFailure(error.status, error.code, error.resultUnknown || (dispatched && !['GET', 'HEAD'].includes(verb) && (error.status === 0 || error.status >= 300 && error.status < 400)), error.resultPending, error.userMessage, error.requestId, error.todoId, error.todoTitle, error.todoUrl);
       const fields = error as Object as Record<string, Object>, code = fields ? fields['code'] : undefined;
       const diagnostic = overLimit ? 'response_too_large' : (code === 2300060 || code === 1007900060) && this.pin ? 'tls_' + this.pinValidation : typeof code === 'number' ? 'transport_failed_' + code : 'transport_failed';
       throw new HttpFailure(0, diagnostic, dispatched && !['GET', 'HEAD'].includes(verb));
     } finally { this.requests.delete(session); try { session.close(); } catch (_) {} }
   }
 
-  async request(path: string, method: string = 'GET', body: string = '', opId: string = ''): Promise<string> {
-    if (utf8(body).length > MAX_HTTP_BYTES) throw new HttpFailure(0, 'request_too_large');
-    const limit = method.toUpperCase() === 'GET' && path.split('?')[0] === '/api/v1/sessions' ? MAX_HUB_EVENT_BYTES : MAX_HTTP_BYTES;
-    const response = await this.requestData(path, method, body || undefined, 'application/json', limit, opId);
+  async request(path: string, method: string = 'GET', body: string = '', opId: string = '', messageRequestBytes: number = MAX_HTTP_BYTES): Promise<string> {
+    const verb = method.toUpperCase();
+    const requestLimit = isAgentMessagePost(verb, path) ? messageRequestBytes : MAX_HTTP_BYTES;
+    if (utf8(body).length > requestLimit) throw new HttpFailure(0, 'request_too_large');
+    const responseLimit = verb === 'GET' && path.split('?')[0] === '/api/v1/sessions' ? MAX_HUB_EVENT_BYTES : MAX_HTTP_BYTES;
+    const response = await this.requestData(path, method, body || undefined, 'application/json', responseLimit, opId);
     try { return utf8String(new Uint8Array(response.data), true); }
-    catch (_) { throw new HttpFailure(0, 'response_invalid', !['GET', 'HEAD'].includes(method.toUpperCase())); }
+    catch (_) { throw new HttpFailure(0, 'response_invalid', !['GET', 'HEAD'].includes(verb)); }
   }
   /** Only the transfer protocol defines 202 as a task snapshot; it is still not completion. */
   async requestAccepted(path: string, method: string, body: string): Promise<string> {
@@ -463,8 +481,8 @@ export class HubTransport {
     try { return utf8String(new Uint8Array(response.data), true); }
     catch (_) { throw new HttpFailure(0, 'response_invalid', true); }
   }
-  async requestBytes(path: string, method: string = 'GET', body?: ArrayBuffer, contentType: string = 'application/octet-stream', opId: string = ''): Promise<BytesResponse> {
-    if (body && body.byteLength > MAX_BINARY_BYTES) throw new HttpFailure(0, 'request_too_large');
+  async requestBytes(path: string, method: string = 'GET', body?: ArrayBuffer, contentType: string = 'application/octet-stream', opId: string = '', requestLimit: number = MAX_BINARY_BYTES): Promise<BytesResponse> {
+    if (body && body.byteLength > requestLimit) throw new HttpFailure(0, 'request_too_large');
     return this.requestData(path, method, body, contentType, MAX_BINARY_BYTES, opId);
   }
   async putMeetingGap(path:string,data:ArrayBuffer):Promise<string>{

@@ -66,9 +66,26 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
                     "type": "string",
                     "const": "default"
                   }
+                },
+                "not": {
+                  "required": [
+                    "value"
+                  ]
                 }
               },
               {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "branch",
+                      "tag",
+                      "commit",
+                      "ref"
+                    ]
+                  }
+                },
                 "required": [
                   "value"
                 ]

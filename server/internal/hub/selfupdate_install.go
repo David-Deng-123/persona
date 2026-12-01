@@ -9,10 +9,12 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/update"
@@ -550,6 +552,7 @@ func (h *Hub) updateBusy() []busyItem {
 		}
 		m.mu.Lock()
 		resident := m.info.NodeUpdate // advertised only by a resident supervisor
+		runner := m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.NodeRunner)
 		m.mu.Unlock()
 		// Only read, and no copies of them: the manager stamp is not read here. The archived rows told apart
 		// (Machine.archived) as well, as when they were in the list.
@@ -557,10 +560,14 @@ func (h *Hub) updateBusy() []busyItem {
 		for _, rows := range [2][]proto.Session{list, archived} {
 			for i := range rows {
 				s := &rows[i]
-				// Terminal-host sessions outlive the node transport. Unknown hosts and
-				// direct assistant processes still wait: an ephemeral SSH node may own them.
+				// Terminal-host sessions outlive the node transport: herdr's and the Herdr App's panes, and Orca's
+				// terminals and chats, belong to that app's own process. Unknown hosts and direct assistant
+				// processes still wait: an ephemeral SSH node may own them.
+				if h.slot != nil && resident && runner && m.cfg.Kind != "local" {
+					continue
+				}
 				if h.slot != nil && !h.upd.nodesEnabled() && m.cfg.Kind != "local" &&
-					(resident || s.Host == proto.EngineHerdr || s.Host == proto.EngineHerdrCore) {
+					(resident || s.Host == proto.EngineHerdr || s.Host == proto.EngineHerdrCore || s.Host == proto.EngineOrca) {
 					continue
 				}
 				// On a turn, not working on in the background (#2228): a server an agent left running would hold the
@@ -574,11 +581,15 @@ func (h *Hub) updateBusy() []busyItem {
 	return out
 }
 
-// unwaitedCards counts each session's pending cards (by machine and session): all of them, and those that are the
-// assistant's ask_user asked without waiting (proto.Interaction.AskedWithoutWaiting).
+// unwaitedCards counts each session's authoritative pending cards (by machine and session): all of them, and those that
+// are the assistant's ask_user asked without waiting (proto.Interaction.AskedWithoutWaiting). Display copies never
+// make a destination conversation block a restart on their own.
 func (h *Hub) unwaitedCards() map[[2]string][2]int {
 	out := map[[2]string][2]int{}
 	for _, ix := range h.pendingInteractions() {
+		if ix.MirrorOf != "" {
+			continue // restart interruption is counted from authoritative operations only
+		}
 		k := [2]string{ix.MachineID, ix.SessionID}
 		n := out[k]
 		n[0]++

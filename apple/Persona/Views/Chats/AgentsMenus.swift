@@ -44,18 +44,20 @@ struct AgentsListMenu: View {
         /// launch arguments the release check looks for (TestFlight 50 stopped on one).
         @ObservationIgnored private var onMachines: () -> Void = {}
         @ObservationIgnored private var onTerminals: () -> Void = {}
+        @ObservationIgnored private var onArchived: () -> Void = {}
         private(set) var showingHidden = false
         @ObservationIgnored private var toggleHidden: () -> Void = {}
 
         /// `sections`: the fold ids of what the list shows now.
         func update(sections: [String], foldAll: @escaping ([String]) -> Void, unfoldAll: @escaping () -> Void,
-                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {},
+                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {}, onArchived: @escaping () -> Void = {},
                     showingHidden: Bool = false, toggleHidden: @escaping () -> Void = {}) {
             self.sections = sections
             self.foldAll = foldAll
             self.unfoldAll = unfoldAll
             self.onMachines = onMachines
             self.onTerminals = onTerminals
+            self.onArchived = onArchived
             if self.showingHidden != showingHidden { self.showingHidden = showingHidden }
             self.toggleHidden = toggleHidden
         }
@@ -64,6 +66,7 @@ struct AgentsListMenu: View {
         func expand() { unfoldAll() }
         func machinesPage() { onMachines() }
         func terminalsPage() { onTerminals() }
+        func archivedPage() { onArchived() }
         func toggleHiddenSessions() { toggleHidden() }
     }
 
@@ -197,6 +200,11 @@ struct AgentsListMenu: View {
                 Button { actions.terminalsPage() } label: {
                     Label("Terminals", systemImage: Theme.Icon.terminal)
                 }
+                // The Agents archived, or closed with their space, to restore one by one (#19202).
+                Button { actions.archivedPage() } label: {
+                    Label(String(localized: "archivedAgents.title", defaultValue: "Archived Agents"), systemImage: Theme.Icon.archive)
+                }
+                .accessibilityIdentifier("agents.archived")
             }
     }
 
@@ -403,7 +411,8 @@ struct SpaceHeaderMenu: View, Equatable {
     nonisolated let nodeActions: Bool
     var group: SpaceGroup
     var rename: () -> Void
-    var open: () -> Void
+    /// Open Space, for a space its page lists (`SpaceGroup.opensAsSpace`).
+    var open: (() -> Void)?
     var linkTodo: (() -> Void)?
 
     init(group: SpaceGroup, isMuted: (Session) -> Bool, rename: @escaping () -> Void, open: @escaping () -> Void, linkTodo: (() -> Void)? = nil) {
@@ -412,7 +421,7 @@ struct SpaceHeaderMenu: View, Equatable {
         nodeActions = NodeMenu.offersSpaceActions(group)
         self.group = group
         self.rename = rename
-        self.open = open
+        self.open = group.opensAsSpace ? open : nil
         self.linkTodo = linkTodo
     }
 
@@ -422,6 +431,13 @@ struct SpaceHeaderMenu: View, Equatable {
         SpaceMenuItems(group: group, rename: rename, open: open, linkTodo: linkTodo)
         if nodeActions {
             Section { SpaceNodeMenuItems(group: group) }
+        }
+        // The hub's whole-space close (#19202): its sheet says what closes before anything does.
+        Section {
+            Button(role: .destructive) { NodeActions.shared.askCloseSpace(group) } label: {
+                Label(String(localized: "closeSpace.menu", defaultValue: "Close Space…"), systemImage: Theme.Icon.archive).lineLimit(1)
+            }
+            .accessibilityIdentifier("space.close")
         }
     }
 }
@@ -471,30 +487,60 @@ struct AgentsGroupingMenu: View, Equatable {
     }
 }
 
-/// The personal agents page, one tap away beside the grouping (#140): on a phone the shell has no other way there (the
-/// iPad and Mac use the toolbar's button).
-struct AgentsPersonalPill: View {
+/// The personal agents page as one of the list's top-level groups (#140, #16769): on a phone the shell has no other way
+/// there (the iPad and Mac use the toolbar's button). Drawn as a computer's heading is (`HostHeading`): the mark in a
+/// tile, the name a level above the headers under it, how many there are, and a forward chevron, since it opens a page
+/// rather than folding. A lone capsule under the quick filters read as left over once the grouping joined the filter bar.
+struct AgentsPersonalHeading: View {
+    /// How many personal agent conversations there are; nil while unknown.
+    var count: Int?
     var open: () -> Void
+    @Environment(\.compactList) private var compact
 
     var body: some View {
         Button {
             Haptics.tap()
             open()
         } label: {
-            HStack(spacing: Theme.Space.xs) {
-                ThemedIcon(Theme.Icon.personalAgents)
-                Text("Personal Agents")
-                ThemedIcon(Theme.Icon.forward).font(Theme.Font.label)
+            HStack(spacing: Theme.Space.sm) {
+                CountsHeading {
+                    ThemedIcon(Theme.Icon.personalAgents)
+                        .font(Theme.Font.secondaryStrong)
+                        .foregroundStyle(Color.primary)
+                        .scaledFrame(width: Theme.Size.wellXS, height: Theme.Size.wellXS)
+                        .background(Theme.Fill.chip, in: .rect(cornerRadius: Theme.Radius.badge))
+                    Text("Personal Agents")
+                        .font(compact ? Theme.Font.title : Theme.Font.heading)
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                } counts: {
+                    if let count {
+                        Text("\(count)")
+                            .font((compact ? CompactList.metaStrong : Theme.Font.labelHeavy).monospacedDigit())
+                            .foregroundStyle(Color.secondary)
+                            .contentTransition(.numericText(value: Double(count)))
+                    }
+                }
+                Spacer(minLength: Theme.Space.xs)
+                ThemedIcon(Theme.Icon.forward)
+                    .font(Theme.Font.labelHeavy)
+                    .foregroundStyle(.tertiary)
             }
-            .agentsPill()
+            // A finger's height, the room above its words, as a computer's heading (`FoldButton`).
+            .modifier(TouchHeight(alignment: .bottom))
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(localized: "Personal Agents"))
+        .accessibilityValue(count.map { String(localized: "\($0) agents") } ?? "")
+        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("agents.personal")
     }
 }
 
 private extension View {
-    /// The look of the pills under the quick filters: the grouping and Personal Agents.
+    /// The look of the grouping's pill under the quick filters.
     func agentsPill() -> some View {
         font(Theme.Font.secondaryMedium)
             .lineLimit(1)

@@ -3,14 +3,23 @@ package repositorywire
 import (
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// Node RPC method names for opt-in managed bare repository mirrors under ~/.persona/repos/.
+// Node RPC method names for managed bare repository mirrors under ~/.persona/repos/.
 const (
 	MethodRepoMirrorEnsure = "repo.mirror.ensure"
 	MethodRepoMirrorStatus = "repo.mirror.status"
 	MethodRepoMirrorRemove = "repo.mirror.remove"
 )
+
+// MirrorColdFetchTimeout is the Node's cold build budget.
+const MirrorColdFetchTimeout = nodeproto.RepoMirrorColdFetchSeconds * time.Second
+
+// MirrorEnsureTimeout leaves time beyond the cold fetch for the Node to return its result.
+const MirrorEnsureTimeout = nodeproto.RepoMirrorEnsureSeconds * time.Second
 
 // Bounds and defaults for mirror TTL fetches and low-frequency periodic auto-sync.
 const (
@@ -123,19 +132,19 @@ type MirrorRemoveResponse struct {
 
 // RepoMirrorRecord is the Manager-persisted configuration and sync status for one (machine, repo_id) pair.
 type RepoMirrorRecord struct {
-	MachineID           string     `json:"machine_id"`
-	RepoID              string     `json:"repo_id"`
-	Enabled             bool       `json:"enabled"`
-	AutoSync            bool       `json:"auto_sync"`
-	SyncIntervalMinutes int        `json:"sync_interval_minutes"`
-	LastSyncedAt        *time.Time `json:"last_synced_at,omitempty"`
-	LastHeadCommit      string     `json:"last_head_commit,omitempty"`
-	LastDefaultRef      string     `json:"last_default_ref,omitempty"`
-	LastError           string     `json:"last_error,omitempty"`
-	DiskBytes           int64      `json:"disk_bytes"`
-	ConsecutiveFailures int        `json:"consecutive_failures"`
-	NextSyncAt          *time.Time `json:"next_sync_at,omitempty"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	MachineID           wireids.MachineID `json:"machine_id"`
+	RepoID              RepositoryID      `json:"repo_id"`
+	Enabled             bool              `json:"enabled"`
+	AutoSync            bool              `json:"auto_sync"`
+	SyncIntervalMinutes int               `json:"sync_interval_minutes"`
+	LastSyncedAt        *time.Time        `json:"last_synced_at,omitempty"`
+	LastHeadCommit      string            `json:"last_head_commit,omitempty"`
+	LastDefaultRef      string            `json:"last_default_ref,omitempty"`
+	LastError           string            `json:"last_error,omitempty"`
+	DiskBytes           int64             `json:"disk_bytes"`
+	ConsecutiveFailures int               `json:"consecutive_failures"`
+	NextSyncAt          *time.Time        `json:"next_sync_at,omitempty"`
+	UpdatedAt           time.Time         `json:"updated_at"`
 }
 
 // RepoMirrorSyncUpdate carries the outcome of a mirror sync attempt to persist in Manager storage.

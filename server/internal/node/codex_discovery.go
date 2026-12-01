@@ -22,12 +22,15 @@ type codexProcess struct {
 	// herdrSession is the herdr session pane is in ("" the default server; herdr.EnvSession): the registry writes the
 	// pane as the herdr host does (node herdrPaneIn).
 	herdrSession string
-	tmuxPane     string // TMUX_PANE (e.g. "%11")
-	tmuxSocket   string // tmux server socket extracted from TMUX ("" for the default server)
-	herdrCore    string // HC_TERMINAL_ID
-	ternPane     string // TERN_PANE
-	orcaHandle   string // ORCA_TERMINAL_HANDLE
-	orcaPane     string // ORCA_PANE_KEY / ORCA_AGENT_PANE
+	// desktop is true for the Codex desktop App GUI process or its bundled stdio app-server, not for CLI or unrelated
+	// app-server processes.
+	desktop    bool
+	tmuxPane   string // TMUX_PANE (e.g. "%11")
+	tmuxSocket string // tmux server socket extracted from TMUX ("" for the default server)
+	herdrCore  string // HC_TERMINAL_ID
+	ternPane   string // TERN_PANE
+	orcaHandle string // ORCA_TERMINAL_HANDLE
+	orcaPane   string // ORCA_PANE_KEY / ORCA_AGENT_PANE
 }
 
 func (p codexProcess) hasTakeoverTerminal() bool {
@@ -53,6 +56,25 @@ var (
 	codexOrcaLegacyRe    = envVarRe(orcaLegacyPaneEnv)
 )
 
+// codexDesktopAppBundle reports whether exe is inside a Codex desktop App installation.
+func codexDesktopAppBundle(exe string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	return strings.Contains(lower, "/codex.app/") ||
+		strings.Contains(lower, "/chatgpt.app/contents/resources/codex") ||
+		strings.Contains(lower, "openai.codex") ||
+		strings.HasSuffix(lower, "/codex-desktop") ||
+		lower == "codex-desktop"
+}
+
+// codexDesktopAppGUI reports whether exe is the Codex desktop App GUI process itself (not a CLI or terminal binary).
+func codexDesktopAppGUI(exe string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	return strings.Contains(lower, "/codex.app/contents/macos/") ||
+		strings.HasSuffix(lower, "/codex-desktop") ||
+		lower == "codex-desktop" ||
+		(strings.Contains(lower, "openai.codex") && (strings.HasSuffix(lower, "/codex.exe") || strings.HasSuffix(lower, "/chatgpt.exe")))
+}
+
 func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
 	at := -1
 	for i, a := range args {
@@ -64,7 +86,8 @@ func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
 	if len(args) == 0 {
 		return codexProcess{}, false
 	}
-	if at < 1 && progName(args[0]) != "codex" { // progName: codex.exe on Windows
+	gui := codexDesktopAppGUI(args[0])
+	if !gui && at < 1 && progName(args[0]) != "codex" { // progName: codex.exe on Windows
 		return codexProcess{}, false
 	}
 	p := codexProcess{pid: pid}
@@ -150,6 +173,9 @@ func codexProcessArgs(pid int, args []string, env string) (codexProcess, bool) {
 			break
 		}
 	}
+	// The Codex desktop App itself or its bundled private stdio app-server (not a shared --listen daemon or an
+	// unrelated CLI/assistant app-server).
+	p.desktop = gui || (at >= 1 && p.endpoint == "stdio://" && codexDesktopAppBundle(args[0]))
 	return p, true
 }
 
@@ -167,28 +193,36 @@ func scanCodexProcessesChecked() ([]codexProcess, bool) {
 	}
 	var out []codexProcess
 	ok := true
-	if runtime.GOOS == "linux" {
-		// The shared walk of this user's /proc entries (userProcesses), as macOS's ps -U below.
-		procs := userProcesses()
+	// The shared walk of this user's processes (userProcesses: /proc, or macOS's process table), which the Claude scan
+	// took moments ago in steady state (runCodex).
+	if procs, _, listed := userProcessArgv(false); listed {
 		for _, pid := range slices.Sorted(maps.Keys(procs)) {
 			args := procs[pid]
 			// Read no environments of unrelated processes.
 			if _, ok := codexProcessArgs(pid, args, ""); !ok {
 				continue
 			}
-			env, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+			env, err := readProcEnviron(pid)
 			if err != nil {
 				if !os.IsNotExist(err) { // exited since the walk is fine; unreadable is not
 					ok = false
 				}
 				continue
 			}
-			if p, ok := codexProcessArgs(pid, args, string(env)); ok {
+			if p, ok := codexProcessArgs(pid, args, env); ok {
 				out = append(out, p)
 			}
 		}
 		return out, ok
 	}
+	return scanCodexProcessesPS()
+}
+
+// scanCodexProcessesPS is the scan from `ps -E`, which prints every process of the user with its environment: what
+// macOS runs when its process table cannot be listed in-process (userProcessArgv).
+func scanCodexProcessesPS() ([]codexProcess, bool) {
+	var out []codexProcess
+	ok := true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b, err := exec.CommandContext(ctx, "ps", "-E", "-ww", "-o", "pid=,command=", "-U", strconv.Itoa(os.Getuid())).Output()
@@ -197,7 +231,7 @@ func scanCodexProcessesChecked() ([]codexProcess, bool) {
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 3 {
+		if len(fields) < 2 {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])

@@ -35,14 +35,17 @@ cache_write = u.cache_write + excluded.cache_write, cache_read = u.cache_read + 
 output = u.output + excluded.output, requests = u.requests + excluded.requests`
 
 // putUsageDirSQL keeps a node's latest resolution of a directory (proto.UsageDir; docs/server/machines.md "Token usage
-// by project").
-const putUsageDirSQL = `INSERT INTO usage_dirs (machine_id, dir, project, name, host, place, worktree)
+// by project"), except that a temporary folder's "temp" never replaces another resolution (#16827: a node says it for
+// a folder that is gone too, and a worktree removed since keeps its repository; devices' replacesResolution).
+const putUsageDirSQL = `INSERT INTO usage_dirs AS d (machine_id, dir, project, name, host, place, worktree)
 	VALUES ($1, $2, $3, $4, $5, $6, $7)
 	ON CONFLICT (machine_id, dir) DO UPDATE SET project = excluded.project, name = excluded.name, host = excluded.host,
-		place = excluded.place, worktree = excluded.worktree, updated_at = now()`
+		place = excluded.place, worktree = excluded.worktree, updated_at = now()
+	WHERE excluded.project <> 'temp' OR d.project = 'temp'`
 
 // AddUsage stores usage that has no local record to reconstruct on reconnect.
 func (d *DB) AddUsage(ctx context.Context, machine string, buckets []proto.UsageBucket) error {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	rejected, err := d.PutUsages(ctx, []UsageWrite{{Machine: machine, Buckets: buckets, Add: true}})
 	if err == nil && len(rejected) > 0 {
 		return rejected[0]
@@ -104,6 +107,7 @@ func queueUsage(b *pgx.Batch, w UsageWrite) {
 // unknown-agent rows from then on are deleted first. Runtime-only agents survive; file records replace older
 // attribution and duplicate counting.
 func (d *DB) PutUsage(ctx context.Context, machine string, buckets []proto.UsageBucket, replaceFrom time.Time) error {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	_, err := d.PutUsages(ctx, []UsageWrite{{Machine: machine, Buckets: buckets, ReplaceFrom: replaceFrom}})
 	return err
 }
@@ -112,6 +116,7 @@ func (d *DB) PutUsage(ctx context.Context, machine string, buckets []proto.Usage
 // instead of one a write. A write Postgres rejects costs only itself: rejected[i] is the error writes[i] got
 // (writeAll).
 func (d *DB) PutUsages(ctx context.Context, writes []UsageWrite) (rejected []error, err error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	return d.writeAll(ctx, len(writes), func(b *pgx.Batch, i int) { queueUsage(b, writes[i]) })
 }
 
@@ -119,12 +124,14 @@ func (d *DB) PutUsages(ctx context.Context, writes []UsageWrite) (rejected []err
 // model, launcher, agent and dir. Moving and summing is one statement, so a minute is rolled up once; a ten-minute row already
 // there (a node that sent an old minute again) is added to.
 func (d *DB) RollupUsage(ctx context.Context, before time.Time) (int64, error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	return d.rollupUsage(ctx, UsageMinuteStep, UsageRolledStep, before)
 }
 
 // RollupUsageHours sums the ten-minute rows before before (rounded down to the hour) into one row a machine, hour,
 // model, launcher, agent and dir, as RollupUsage does the minutes.
 func (d *DB) RollupUsageHours(ctx context.Context, before time.Time) (int64, error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	return d.rollupUsage(ctx, UsageRolledStep, UsageHourStep, before)
 }
 
@@ -150,6 +157,7 @@ func (d *DB) rollupUsage(ctx context.Context, from, to int, before time.Time) (i
 
 // PruneUsage deletes every row older than before.
 func (d *DB) PruneUsage(ctx context.Context, before time.Time) (int64, error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	tag, err := d.pool.Exec(ctx, `DELETE FROM machine_usage WHERE ts < to_timestamp($1)`, before.Unix())
 	if err != nil {
 		return 0, err
@@ -262,6 +270,7 @@ func (d *DB) UsageDirs(ctx context.Context) ([]UsageDirRow, error) {
 
 // PutUsageDirs keeps a node's latest resolution of each of the directories (a backfill's: usage_dirs).
 func (d *DB) PutUsageDirs(ctx context.Context, machine string, dirs []proto.UsageDir) error {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	if len(dirs) == 0 {
 		return nil
 	}
@@ -364,6 +373,7 @@ func (d *DB) UsageBackfill(ctx context.Context, machine, agent string) (UsageBac
 // nothing; through (the last hour sent) and done move the agents' records on. One transaction; stored is the hours
 // added, an hour counted once a record.
 func (d *DB) PutUsageBackfill(ctx context.Context, machine string, agents []string, buckets []proto.UsageBucket, through time.Time, done bool) (stored int, err error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	n := len(buckets)
 	hours, models, launchers, names, dirs := make([]int64, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n)
 	in, cw, cr, out, req := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)

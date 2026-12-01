@@ -86,13 +86,14 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/visualization": true,
 
 	// B. Core views — agents
-	"GET /api/v1/agents":                        true,
-	"GET /api/v1/agents/display-settings":       true,
-	"GET /api/v1/agents/sessions":               true,
-	"GET /api/v1/agents/sessions/{id}":          true,
-	"GET /api/v1/agents/sessions/{id}/avatar":   true,
-	"GET /api/v1/agents/sessions/{id}/messages": true,
-	"GET /api/v1/agents/triage":                 true,
+	"GET /api/v1/agents": true,
+	"GET /api/v1/agents/accounts/{source}/{accountId}/avatar": true,
+	"GET /api/v1/agents/display-settings":                     true,
+	"GET /api/v1/agents/sessions":                             true,
+	"GET /api/v1/agents/sessions/{id}":                        true,
+	"GET /api/v1/agents/sessions/{id}/avatar":                 true,
+	"GET /api/v1/agents/sessions/{id}/messages":               true,
+	"GET /api/v1/agents/triage":                               true,
 
 	// B. Core views — interactions
 	"GET /api/v1/interactions": true,
@@ -617,6 +618,8 @@ var readOnlyAllowedSocketEvents = map[string]bool{
 	"agents":               true,
 	"agents.prefs":         true,
 	"agents.triage":        true,
+	"mutes":                true,
+	"pins":                 true,
 	"interaction_resolved": true,
 }
 

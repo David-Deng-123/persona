@@ -15,10 +15,11 @@ import { sessionCan, activityOf, stateOf } from "./format";
 import { runsAssistant, type AssistantLauncher } from "./assistant-chat";
 import { SUPERVISE_PURPOSE } from "./background-supervisor";
 import {
-  defaultModel, effortVariantBase, forgetCustomModel, launcherModels, listedModel, machineLaunchers, modelName, withoutCustom, withoutEffortQualifier, type AgentModel, type LauncherDefault, type LauncherModels, type UnavailableLauncher,
+  defaultModel, effortOfModel, effortVariantBase, forgetCustomModel, launcherModels, listedModel, machineLaunchers, modelName, withoutCustom, withoutEffortQualifier, type AgentModel, type LauncherDefault, type LauncherModels, type UnavailableLauncher,
 } from "./launcher-models";
 import { canSwitchModel, isCurrentModel, namesWholeModel, rowModelIds, sessionLauncher } from "./model-switch";
 import { hasEffortOnly, hasModes } from "./session-actions";
+import { speedId } from "./session-speed";
 import type { Launcher, Session } from "./types";
 import { chosenManager, defaultKnown, defaultManager, onDefaultManager, onManagerChoice } from "./manager-choice";
 
@@ -395,6 +396,9 @@ export function modelLabel(id: string): string {
 
 export function pillModel(row: AgentModel | undefined, active: string | undefined, fallback = active): Pick<PillSetup, "model" | "effort"> {
   if (!row || !namesWholeModel(row, active)) return { model: fallback ? modelLabel(fallback) : undefined };
+  // a suffixed id the hub folded into its model's row: the model's own name, at the effort the id carries
+  const variant = effortOfModel(row, active);
+  if (variant) return { model: modelName(row), effort: variant };
   const base = effortVariantBase(row.id, row.default_effort);
   if (!base) return { model: modelName(row) };
   const name = row.name?.trim() || row.id;
@@ -415,7 +419,7 @@ export interface PillSetup {
   /** The model's name; absent while not known (no reply yet and no list to say what the launcher runs by default). */
   model?: string;
   effort?: string;
-  fast?: boolean;
+  speed?: string;
 }
 
 /** What the pill says: the engine, the launcher and the model the session runs (its list's name for it once read), the
@@ -457,10 +461,11 @@ export function pendingView(s: Session, listOf: (launcher: string) => ModelList)
 
 export function pillView(s: Session, e: ModelList, displayModel?: string): PillView {
   const active = s.model || displayModel;
-  const out: PillView = { ...pillModel(currentModelRow(e.list?.models ?? [], active), active), engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
+  const row = currentModelRow(e.list?.models ?? [], active);
+  const out: PillView = { ...pillModel(row, active), engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
   if (s.agent_label) out.engineLabel = s.agent_label;
-  if (s.effort) out.effort = s.effort;
-  if (s.service_tier === "priority") out.fast = true;
+  if (s.effort && !effortOfModel(row, active)) out.effort = s.effort; // a suffixed id says its effort itself
+  if (s.service_tier) out.speed = speedId(s.service_tier);
   return out;
 }
 
