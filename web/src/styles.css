@@ -1190,8 +1190,8 @@ select:not([multiple], [size], .appearance-none) {
   -webkit-clip-path: none !important;
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-surface-style="liquid-glass"],
-  :root[data-surface-style="liquid-glass"][data-desktop-glass="1"] {
+  :root[data-surface-style="liquid-glass"]:not(.dark),
+  :root[data-surface-style="liquid-glass"]:not(.dark)[data-desktop-glass="1"] {
     background: var(--tone-canvas, #f1f1f4);
     --canvas: var(--tone-canvas, #f1f1f4);
     --page: var(--tone-page, #f7f7f9);
