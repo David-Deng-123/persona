@@ -464,7 +464,7 @@ func (s *Service) deletedConversationRequest(r *http.Request) error {
 
 func conversationContentEvent(kind string) bool {
 	switch kind {
-	case string(assistantwire.FeedItemChanged), "assistant_view", "assistant_view_action", "assistant_view_block":
+	case string(assistantwire.FeedItemChanged), string(assistantwire.ConversationTopicsChanged), "assistant_view", "assistant_view_action", "assistant_view_block":
 		return true
 	}
 	return false
@@ -516,7 +516,7 @@ func conversationWrite(method string) bool {
 		return true
 	}
 	switch method {
-	case "assistant.send", "session.send", DeviceSessionSendOnce, "session.start", "session.resume", "session.fork", "session.rewind", assistantwire.DeviceAssistantAnswerAgain:
+	case "assistant.send", "session.send", DeviceSessionSendOnce, "session.start", "session.resume", "session.fork", "session.rewind", assistantwire.DeviceAssistantAnswerAgain, DeviceAssistantCompact:
 		return true
 	}
 	return false

@@ -268,6 +268,92 @@ Link/release semantics:
 - If an Agent previously involved in this to-do is manually linked back, clear `released_at`/`dismissed_at`, and refresh `linked_at` and snapshot information.
 - When the user removes an Agent from a to-do, set that row's `released_at`/`dismissed_at` (soft removal, excluded from API results).
 
+## Core Task read API
+
+The Core Task reads serve people following individual tasks. They use the same
+Manager ledger as the existing to-do reads. Enable `tasks_kernel` on the target
+Manager to use the API. The Hub advertises `tasks_contracts_v1` for each Manager
+with the experiment enabled and the routes available. Its common feature
+requires support from every Manager participating in the merged read.
+The Manager handshake advertises route support separately from wire decoding support.
+Core reads report saved execution gates even when `todos_v2` is disabled.
+
+| Read | Response |
+| --- | --- |
+| `GET /api/v1/tasks` | Flat `tasks` summaries with `counts` and an optional `next_cursor`. Pages have 50 rows by default. Set `limit` to 1–200 and pass `next_cursor` as `cursor` on the next read. Order is `updated_at` descending, then Manager and task ID ascending. |
+| `GET /api/v1/tasks/revision` | Lightweight `{"revision": tag}` validator for the visible device list. |
+| `GET /api/v1/tasks/{id}` | The task and its brief, acceptance criteria, retained conversation rounds and decisions. Full credentials also see stored links, gates and handoff history. |
+| `GET /api/v1/tasks/{id}/timeline` | Retained lifecycle facts in chronological order. An event can carry a `cause_ref` when its source is recorded. |
+| `GET /api/v1/tasks/{id}/images/{image}` | Private image bytes for full and answer devices. |
+
+Counts describe all visible matches before pagination. `open` counts each
+nonterminal task, including deferred tasks. `closed` counts each done or
+cancelled task. `needs_you` counts open tasks in Needs you, excluding quiet
+tasks and decisions that can wait.
+
+Use `X-Persona-Manager` or `?manager=` to choose one Manager. A detail, timeline
+or image read without a selector uses the default Manager. Unqualified device
+list and revision reads aggregate the participating Managers. If any
+participant lacks the contract, the Hub returns `409 tasks_contracts_unavailable`.
+A failed participant prevents the Hub from issuing a cursor for an incomplete
+page. A missing or hidden task returns `404 task_not_found`.
+
+The list's `ETag` identifies one page. `X-Persona-Tasks-Revision`, when present,
+identifies the full snapshot and can be reused in `If-None-Match` on the revision
+route. The Hub includes the participant identities in the merged revision. An
+extension granted `todos.read` can list and read visible tasks and timeline
+events on its own Manager. Its list uses a scoped `ETag`. If a task's visibility
+is still being resolved, the list returns `503 todo_not_told_yet` with
+`Retry-After`. The revision and image routes require device credentials.
+
+## Core Task write API
+
+The commands serve people creating, managing, and following individual tasks. The Hub advertises
+`tasks_write_routes_v1` on each Manager's roster entry when that connection supports the write
+routes and reports the Tasks Kernel enabled. A write goes to the selected Manager, using
+`X-Persona-Manager` or `?manager=` with the same precedence as detail. Without a selector it goes
+to the default Manager, or to the extension's own Manager for an extension. An online Manager
+without the write capability returns `409 tasks_contracts_unavailable` through the Hub.
+
+Core and legacy requests share the same task ID and write service. Changes through either API
+appear on the other. Both optional modules can be off while the Core writes are available.
+Create, edit, seen and quiet return `{"task": {...}}` with the committed task identity, title,
+notes, timestamps, quiet preference and any external run. Read task detail for live execution
+state and related records. The existing acceptance, supervision, decision and handoff replies
+carry their round and outcome information.
+
+| Command or companion read | Body and behavior |
+| --- | --- |
+| `POST /api/v1/tasks` | Create with `title` and optional `notes` and `images`. The default item type is `task`. |
+| `PATCH /api/v1/tasks/{id}` | Edit fields such as `title`, `notes` and `done`. Completing a task with active work uses the existing owner confirmation. |
+| `DELETE /api/v1/tasks/{id}` | Delete the task and return `{"ok":true}`. |
+| `POST /api/v1/tasks/{id}/accept`, `/done-check`, `/retry`, `/start/answer` | Use the corresponding to-do action bodies and outcomes. |
+| `POST /api/v1/tasks/{id}/decision-dismiss`, `/decision-undo-dismiss`, `/asks/{ask}/answer` | Use the corresponding to-do action bodies. Encode an ask ID as one path segment, including a slash inside a step ask. |
+| `GET` or `POST /api/v1/tasks/{id}/decisions`, `PATCH /api/v1/tasks/{id}/decisions/{did}` | List, record or supersede decisions using the existing decision bodies. `?all=1` includes superseded records on the list. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/seen` | Mark seen or undo the mark. The task's `updated_at` stays at its previous value. |
+| `PUT /api/v1/tasks/{id}/quiet` | Set `{"quiet":true}` to suppress task attention, or `{"quiet":false}` to undo it. The ordinary edit timestamp applies. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/agents/{mid}/{sid}` | Attach or detach an existing Agent. |
+| `GET` or `POST /api/v1/tasks/{id}/handoffs` | Read saved handoffs or use the legacy handoff body to continue on another launcher. |
+| `GET` or `POST /api/v1/tasks/{id}/gates` | Read `{"gates":[...]}` or bind a gate using `kind` and `target`. Kinds are `todo_done`, `pr_merged` and `manual_wait`. |
+| `POST /api/v1/tasks/{id}/gates/{gid}/satisfy`, `DELETE /api/v1/tasks/{id}/gates/{gid}` | Satisfy a manual gate or remove a gate. Prerequisites on tasks or PRs are settled by their existing observers. A deleted prerequisite leaves the dependent blocked until the gate is explicitly removed. |
+| `GET`, `POST`, `PUT` or `DELETE /api/v1/tasks/{id}/links` | List `{"links":[...]}`. POST uses `kind` and `external_ref` to create one link. PUT uses the link's `id` in its body and replaces its attributes. DELETE takes `?id=<link id>`. POST and PUT return `{"link": {...}}`. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/external-run` | Bind, update or remove the run using the typed Core Task external-run fields. The reply includes the committed task and `changed`. |
+
+Generic links default to `reference`. Only links with role `delivery` can carry
+`delivery_state`. Reference and context links leave delivery review alone. The delegation
+command owns the `personal_todo` association it uses to replay a delegation.
+
+Extension tokens with `todos.read` can read visible decisions. Those with `todos.write` can
+create a task, edit visible tasks, record outcomes, and change Agent or external-run bindings
+under the same visibility and scope rules as the legacy API. Handoffs, gates, links and the
+owner's lifecycle actions use full credentials.
+
+For Core creates and ask answers, send the same `X-Persona-Op-Id` on retries to recover the
+original result. The receipt identifies the action URL, payload and resolved Manager. Keep
+using the original action URL when retrying. Legacy creates keep the existing receipt behavior
+for requests that carry images. Legacy clients continue to use their existing pagination and
+write envelopes.
+
 ## API overview
 
 `/api/v1/todos…` are assistant APIs, forwarded unchanged by hub (`503 assistant_offline` when assistant is disconnected); the last two rows are hub's own APIs, asking assistant for the `todo_id` part.
@@ -305,6 +391,10 @@ Link/release semantics:
 | PATCH | `/api/v1/todos/{id}/decisions/{did}` | Mark supersession after the fact `{"supersedes_id"}` (empty string undoes) → `{"decision": Decision}`; same rules; missing 404; read-only role 403 |
 | POST | `/api/v1/sessions` | Create session, optional `todo_id`: after successful creation, automatically link within the same request; missing to-do 404, completed 409, read-only role 403 |
 | POST | `/api/v1/sessions/{mid}/{sid}/messages` | Send message, optional `todo_id`: automatically link after success; missing to-do 404, completed 409, read-only role 403 |
+
+New To-dos & Tasks is on by default for each Assistant. In Web Settings › Labs, turning it off immediately restores
+the previous experience and keeps saved data. Partial Assistant settings updates preserve an explicit opt-out.
+Reset turns it back on. See [Web Labs](../web/web.md#labs) (#14538).
 
 For `todos_v2` reads, the manager uses one settings snapshot for rows, counts, the board, and the list revision.
 The optional `child_summary` counts direct children across the full history using the same views as the list.
@@ -347,7 +437,7 @@ Only present when the session is currently associated (`released_at` and `dismis
 The internal `spawn_from` field carried in session reports is stripped before hub pushes to clients.
 
 ### Live WebSocket pushes
-- `{"type":"todos"}`: broadcast on to-do creation, edit, deletion, whole-project link/unlink, Agent association changes, a change of its chat thread, or when its `ask` comes up, is taken or ends ("Waiting for the owner"); clients refetch `GET /api/v1/todos`. The manager sends one per write: the changes made within 100 ms of the first (`todosSettle`; one step of a task writes its to-do from several places) go out as one event, and a change made after it went out sends another, so the last read of every change starts after it (#5995). Separate writes still come in bursts: the App (`TodoStore.pushed`, #16760) keeps one such read out at a time, makes the pushes during it and the wait after it one more read (the wait doubles from 2 s to at most 10 s while pushes keep coming, back to 2 s after a quiet wait), asks `/todos/revision` first while the hub lists `todo_revision`, and holds pushes while the Persona tab is not in front (at most 30 s). The web (`todosPushed` in `web/src/lib/store.ts`) first settles 200 ms, then makes one lightweight conditional `/todos/revision` read when the hub lists `todo_revision`; 304 keeps the complete rows it already has, while a changed or unavailable revision uses the original complete read. A push during that check asks for one more settled check, however many arrive meanwhile. Hidden pages hold the push until they become visible, and a write made by the page itself still refreshes immediately.
+- `{"type":"todos"}`: broadcast on to-do creation, edit, deletion, whole-project link/unlink, Agent association changes, a change of its chat thread, or when its `ask` comes up, is taken or ends ("Waiting for the owner"); clients refetch `GET /api/v1/todos`. The manager sends one per write: the changes made within 100 ms of the first (`todosSettle`; one step of a task writes its to-do from several places) go out as one event, and a change made after it went out sends another, so the last read of every change starts after it (#5995). Separate writes still come in bursts: the App (`TodoStore.pushed`, #16760) keeps one such read out at a time, makes the pushes during it and the wait after it one more read (the wait doubles from 2 s to at most 10 s while pushes keep coming, back to 2 s after a quiet wait), asks `/todos/revision` first while the hub lists `todo_revision`, and holds pushes while the Persona tab is not in front (at most 30 s). The web (`todosPushed` in `web/src/lib/store.ts`) first settles 200 ms, then makes one lightweight conditional `/todos/revision` read when the hub lists `todo_revision`; 304 keeps the complete rows it already has, while a changed or unavailable revision uses the original complete read. A push during that check asks for one more settled check, however many arrive meanwhile. While the list keeps changing, complete reads caused by pushes start at least 2 s apart (`TODO_PUSH_MIN_GAP` in `web/src/lib/todo-pushes.ts`, #19306): a hub pushing about once a second had one tab read the complete list 50–60 times a minute. The first change after a quiet spell still reads after the 200 ms settle. Hidden pages hold the push until they become visible, and a write made by the page itself still refreshes immediately. An agent link's title snapshot drops the status mark a terminal title starts with (`todoAgentTitle`), and an unchanged snapshot is not written: an animated title from an older node or another engine no longer writes the link and pushes the list on every session list (#19306).
   The same push also goes out when what a row's `view` files it under changes with no write to its to-do (#10226, `server/internal/assistant/todo_view_push.go`): its phase, section, reason, ask ids and the card each is answered by (`interaction`, #10465), the Inactive, Can wait and seen marks or its steps' count, but never its line's arguments, `since`, `next_change_at` or `rank` alone, so a working Agent's steps send nothing (the list's bytes still carry its latest line when a client reads). The one exception is the seen mark: the first step after the owner looked at a working row clears it and pushes once. The manager keeps what each to-do was filed under as first worked out after the last push. Three things work views out and compare: every list read; a change of the sessions on a computer where an open to-do has a run (its node's list, a card, a turn seen), after one second for the rest, recomputing only the open to-dos with a run there, the to-do each is a step of and its steps; and a timer at the earliest `next_change_at` (Just finished's 24 hours, 48 hours to the Inactive mark), recomputing only the to-dos whose moment passed, never more than once a minute and never sleeping more than an hour. The last two never copy the whole list: a failed start among them is held superseded from each to-do's title, PR, plan and close alone. A difference from the recheck or the timer sends one settled push. One a list read finds waits a second first, and a push meanwhile tells it, so changes coming one after another go out as one. Views worked out from to-dos read before a push change nothing. What the apps were told lives in the manager's memory only, so the first views worked out after it starts push once: a run may have come to ask while it was away. Old clients, which work rows out themselves, just read more often when it matters.
 - Session-change push: when to-do/association changes affect sessions, assistant reports a new snapshot; hub compares which computer's sessions changed and re-pushes that computer's `sessions` event.
 
@@ -1157,7 +1247,7 @@ continue to answer the question waiting at submission.
 - **Answered in the supervisor / direction conversation itself** (#12368, `assistant/decision_supervisor_reply.go`): a `task_review needs_user` decision card is raised by a supervisor conversation, which is never a task's active worker session, so the Agent-chat path above cannot see messages typed there. The manager reverse-looks-up the open `needs_user` to-dos whose `Supervision.Supervisor` is that conversation and whose decide ask is still waiting. When the conversation holds exactly one such card, an exact option label settles it, but only once the hub reports that this message was delivered (#13041): the hub tells `session.user_spoke` before it sends, so the manager keeps the choice in memory under the send's `client_msg_id` and settles on the `session.assistant_sent` with the same id and `delivered`. While it waits, the decision's deadline default is held, since the owner has answered and the answer is only in flight; a `failed` or `unknown` outcome leaves the card waiting but is not always the end of the message: the hub hands a send refused before typing (`conversation_busy`, a 5xx) or one whose outcome is unknown to the manager's undelivered list (`assistant/undelivered.go`), so the choice stays and waits on that kept message, which tells no second `session.assistant_sent`. It keeps holding the default while the kept message waits, settles when the manager sends it or finds it in the conversation, and is dropped, the card waiting and its default as before, when the kept message fails (given up, the conversation gone, the device signed out, not found after a try in doubt), the owner deletes it, or the hub has not kept it 30 seconds after the notice. An entry whose outcome never comes (a send the manager refused, a hub restart) stops holding the default after ten minutes (a kept one lives as long as its kept message may still be sent), and at most 64 wait at once. The hub tells `session.user_spoke` for every try of a message, and answers a retry from its own record of the send with no second `session.assistant_sent`, so the same message told again while its kept message waits changes nothing. Told again while its send is still in flight, it keeps its original time. A new send after an unkept failure, or after its kept message is gone, starts over on its way, and its own notice settles it; a late notice from an earlier try cannot mark that retry kept. A message the manager already keeps when its choice is registered waits on that kept message from the start. Each entry belongs to the round it answered (the ask's `AskedAt`): once a new `needs_user` review replaces that round, the earlier round's choice no longer holds the default and settles nothing when its message goes in. The choice is registered under the card's action lock, the lock the deadline default holds while it looks for a waiting choice once more and takes the recommendation (`handleTaskDeadline`), so a choice that arrives while the sweep works is either seen by the default or finds the round already answered. A choice whose message went in stays in the book until it is recorded: the delivery (the notice, or the kept message going in, claimed together with that message's drop) only marks the entry as being settled; the settlement then takes the card's action lock, records the choice through `chooseOption` and removes the entry under that same lock, so neither the default nor the overdue reminder finds the book empty between a delivery and its record. An entry being settled does not expire, is not evicted from a full book, is not dropped for a kept message that is gone, and is not claimed by a second notice; it is removed when its settlement ends, whatever the outcome (recorded; the round answered another way or replaced; or not taken by the Agent, where the owner's own option has already marked the deadline answered and the card keeps waiting). Nothing about the choice is persisted while it waits, so a manager restart leaves the card waiting as the accept ledger has it, even when the saved kept message goes in afterwards. A spoke without an id (an older hub, or a client that names no message) is handed back like free text below instead of settling. Settling goes through the same delivery path an answer on the card or `task_decided` with `told_agent: false` uses (`chooseOption`): the choice is relayed to the task's Agent before being recorded, and the current round is revalidated in full under the lock (ended or superseded asks, the latest review's staleness, a scheduled recheck and an owner-returned marker), so the worker is never left without an answer and a replaced round cannot be settled. A lone option letter ("A", "b") never settles a card on this path: the supervisor conversation is usually the owner's main chat and carries unrelated one-letter replies, so such a message is treated as free text instead. Free text never guesses an option: each candidate pauses its default and emits `decision_reply` back to that conversation's supervisor, which reads the owner's words and confirms with `task_decided` or clarifies. Only this supervisor-conversation hand-back names that supervisor explicitly when it is an independent direction rather than the main conversation, so it reaches the direction that raised the card instead of falling through to the main chat. The persisted `decisionAgentReply` records that origin in `from_supervisor`, so the restart sweep (`sweepAgentDecisionReplies`) rebuilds the same explicit destination instead of the shared no-To signal; records written before that field existed stay false and keep the legacy no-To routing (the needs_user escalation to the main conversation and the runtime supervision-policy check), which the Agent-chat path and a main-conversation card still use. Two holds keep a card out of this reverse lookup entirely: a `can_wait` decision still held for a briefing (`heldForBriefing`, no card shown yet) is neither released nor settled by an unrelated supervisor-conversation message, and an active "Don't handle" dismissal is checked under the task action lock before holding, settling or handing back, so an option-shaped or free-text message cannot reopen a hidden round (a read error fails closed, as the deadline sweep does); Undo restores normal answering. When several cards are open in the same conversation, no message settles any of them silently — even one that exactly matches a single card — and all are handed back for an explicit choice. Relay and side-conversation provenance never count as an owner answer, and an empty hook payload changes nothing.
 - **Non-owner inputs never touch a pending decision** (#12369, `node/hooks.go` `promptSource`, `assistant/decision_agent_reply.go`): an unrelated `agent_send` wrapped as a side conversation (`prompts/assistant/side_conversation.md`), a relay, an injected Persona notice (scheduled follow-up, inbox/lost-tasks/ask_later, `<persona-wake>`/`<persona-inbox>`), or any prompt carrying message-source provenance is not the owner answering the task's ask. The node reports such a hook as `prompt_source=side_conversation` (or its actual source kind), which the decision whitelist does not accept. As defense in depth for an older node that still says `user`, the manager reads the turn's prompt and blocks settlement whenever it carries side-conversation, injection or relay provenance; the authenticated app path applies the same check to its supplied text. Two boundaries keep genuine owner words working: a message wrapped by `ProtectUserMessage` (`UserAuthoredContext`) is the owner's own paste even when it quotes those markers, and the hook transcript read only judges prompts no older than the hook itself minus a small clock skew — `UserPromptSubmit` fires before the prompt is appended, so a previous turn's side conversation can never block the owner's real reply, and a not-yet-synced turn fails open on the node's classification. When the turn cannot be read at all, the node's classification stands as well. The owner typing directly in the Agent conversation, with no provenance wrapper, pauses and settles the decision exactly as before.
 - **Replies before an ask**: when `task_review needs_user` raises an Agent's existing question, the manager checks the current Agent's recent transcript for the question and a later owner reply. It matches `reason` or an optional verbatim `question_quote` when the reason paraphrases the question. A reply in that round goes to the supervisor for review without publishing an ask. A unique full option label is also recorded. A bare letter typed before the decision card cannot select by its unpublished option order.
-- **Answered in words on Lark, not delivered** (#7911, `assistant/acceptance_reply.go`): a reply in words to a decision's Lark card is recorded in the to-do's decisions and then relayed to the task's Agent. When the relay fails (a dialog open in the Agent's terminal, its computer away), the decision is still made: the supervision leaves `needs_user`, the ask is answered, and the task's supervisor gets an `idle` signal naming the owner's answer and why it did not reach the Agent, to pass it on itself. The hub never resends it, so the Agent cannot get the same answer twice; the reply tells the owner it is recorded and will be passed on. Explicit options and recommendations use the same recorded-but-undelivered outcome when no Agent can receive them; other delivery failures still take nothing.
+- **Answered in words on Lark, not delivered** (#7911, `assistant/acceptance_reply.go`): a reply in words to an ordinary decision's Lark card is recorded in the to-do's decisions and then relayed to the task's Agent. When the relay fails (a dialog open in the Agent's terminal, its computer away), the decision is still made: the supervision leaves `needs_user`, the ask is answered, and the task's supervisor gets an `idle` signal naming the owner's answer and why it did not reach the Agent, to pass it on itself. The hub never resends it, so the Agent cannot get the same answer twice; the reply tells the owner it is recorded and will be passed on. Explicit options and recommendations use the same recorded-but-undelivered outcome when no Agent can receive them; other delivery failures still take nothing. A text answer to a recurring progress check is recorded for its supervisor with the same `check` signal as an option. Replies with question marks remain a discussion with the supervisor and leave the decision open.
 - **One route for every answer** (#10465, `assistant/todo_asks_routes.go`, hello feature `todo_asks`): `POST /api/v1/todos/{id}/asks/{ask}/answer` answers any of a to-do's own asks by the id its `view` lists (`todo:decision@<asked_at>`, `todo:retry@<done_at>`, `step:<step>/<id>` for a step's ask on its parent's row) and maps the answer onto the paths above: an `option` (the recommended one is the plain OK), a fixed `response`, the owner's `text`, or an `outcome` (`later`, which writes nothing; `decline`, Don't handle; `undo`, with the decline's receipt); an empty answer starts a failed start again or acknowledges a conclusion that says the work cannot be done, never a decision's recommendation. The id carries the round, so an answer from a screen that is behind is 409 `ask_stale` with the row as it is now, and the first answer anywhere wins. An answer to a round handed back to its supervisor ("Old decisions are checked first", "The backlog") is `ask_stale` too: the route reads the same rounds the view lists. It names no conversation: words for a to-do no conversation opened go to its Agent the way the hub's other relays to it go, where the conversation route refuses another conversation's task (its guard stays for that route), and words no Agent can receive are recorded and handed to the supervisor (`delivered: "none"`), as a chosen option is. A run's ask is answered at its card (409 `answer_in_session`). The reply carries the row with its view, which says whether the ask still waits (`explain_first` answers `answered` and leaves it waiting while the supervisor explains), and the hub keeps an operation receipt for it, so a notification action or a phone that lost the reply asks again with the same `X-Persona-Op-Id` and gets the first reply; one cut off while the manager had it is in doubt (502 `assistant_in_doubt`), never "nothing reached it". Every refusal says what reached the Agent (`delivered`), so the hub's receipt and its `todo_send_state` say failed only for an answer that typed nothing: words or an option whose send may have reached the Agent (its answer never came, or the node is not sure) are 502 `send_in_doubt` with `delivered: "unknown"`, and words the Agent took before the decision could be recorded (or before the to-do was deleted) 502 `send_in_doubt` with `"yes"`, in words that say to look at the to-do before answering again. The accept route answers its sends the same way (502 `send_in_doubt`, `accept_not_taken` and 423 with `delivered`; its 400, 409 and 503 come before anything is sent and say nothing of delivery, and it keeps no receipt), and so do the Lark card's button and an "OK" reply, in their own words; the conversation route says `delivered` on every refusal, 409 for all but a bad body (400) and a read-only device (403). An owner's answer in doubt also keeps its decision's deadline handled, so no default at the deadline sends the recommendation a second time. The routes above stay for clients without the feature. Cases: `spec/fixtures/todo-asks`, and what each failure says in `spec/fixtures/todo-writes`.
 - **An Agent turn while a decision waits reaches the supervisor** (#14899, `needsUserAgentTurn` in `assistant/needs_user_external_info.go`): an open `needs_user` decision used to hide every later turn of the task's Agent from its supervisor. The supervisor may have sent the Agent more meanwhile, or the owner may have chosen Don't handle. A judged turn that ends after the decision's review and is not itself an owner wait (that one goes out as `idle` through `noteOwnerWait`) now reaches the supervisor as a `needs_user_external_info` signal (#13112) with the judge's reason. The supervisor keeps the card (`supervision_finish` silent) or replaces it (`task_review`). The card itself is not touched, and each turn is told once (keyed by its session and receipt time within the decision round).
 - **A decision is not replaced by "Please verify"**: while a decision waits, a turn of the task's Agent that says "deployed" (or a held deploy landing) no longer starts a "Please verify" round in its place; and a review that arrives while such a round is still being written keeps its decision, the round giving way. Before, either order left a `needs_user` task with no `ask`, passed by the supervising assistant as if it were a deployed task.
@@ -1236,16 +1326,26 @@ For an owner decision, add a child to-do with `part_of` set to the investigation
 that child with the exact `next` action as its reason. Record the child ID as `needs_user_todo_id`. Its card stays
 answerable when the investigation is accepted. An owner's explicit drop can be recorded in the to-do's decision history
 as question `Drop investigation finding <id>?`, choice `Drop`, and a reason, then referenced by
-`owner_drop_decision_id`. An authenticated owner app answering that card through `/accept`, the to-do ask route or the
-batch route mints the required owner provenance; `task_decided`, extensions, automatic defaults and unverified callers
-do not. Finding-drop answers are never forwarded to the worker Agent: the decision is recorded for the supervisor, the
-card says so, and an immediate handoff carries its ID and chosen option.
+`owner_drop_decision_id`. An authenticated owner app can answer through `/accept`, the to-do ask route or the explicit
+batch route. An individual Feishu or Lark button works when the active bot connection uses verified TLS from the
+official platform and the server verifies the paired owner and chat. Grouped bot confirmation excludes these cards.
+Unverified answers, chat replies, extensions, `task_decided` and automatic defaults leave the decision open for a
+direct answer. The decision is recorded for the supervisor, and an immediate handoff carries its ID and chosen option.
 
 Manual and automatic parking, acceptance (including `user_check`), owner Pass and other completion paths check the current report. A
 new working turn can mark a recorded report stale while keeping its disposition history. On an open task, the current
 supervisor can review that exact recorded version with the same disposition checks, or cancel the investigation with
 `task_review` and keep the report as history. A follow-up with an outstanding finding stays open until the exact
-action is confirmed complete or its handoff is moved. Ordinary tasks keep their existing workflow.
+action is confirmed complete, its handoff is moved, or its owner explicitly abandons that follow-up.
+
+For the last case, use `task_review` with `verdict: "cancelled"`, `owner_cancel_decision_id` naming the existing owner
+answer on the follow-up, and a `note` explaining why that choice means cancellation. The caller must supervise both
+the follow-up and each source investigation. Agent decisions, defaults, superseded answers and unverified manual
+entries do not authorize abandonment. Each source finding retains its original follow-up binding and records the
+owner decision snapshot in `owner_abandoned_follow_ups`; `todo_get` exposes these source records even when the receiver
+has no investigation report of its own. This is abandonment, never completion evidence or a met criterion. Source
+records are saved before cancellation: a later close failure leaves an auditable record and an open, retryable task.
+Ordinary tasks keep their existing workflow.
 
 ## Parked tasks
 
@@ -1647,6 +1747,152 @@ keeps it out of the battery budget (#1633). A batch the hub already took (same h
 (`apple/Persona/PhoneTools/RemindersImport.swift`). A request takes at most 1000 reminders; the phone sends more in
 several requests, in a stable order, and counts the set as sent only once every request was taken.
 
+## Personal to-dos module
+
+Personal to-dos serves people who keep their own quick notes, checklists and reminders. During the Tasks Kernel
+experiment (#19908), the manager loads it at startup when its saved `tasks_kernel` setting is on and the standard
+`modules` setting lists `personal-todos` in `enabled`. It is off by default and publishes `module.personal-todos`
+while loaded. Requests go to the selected manager, with the default manager used when none is selected. The routes
+require full device credentials and answer 404 on a connected manager with the module off.
+
+Routes under `/api/v1/modules/personal-todos`:
+
+| Request | Input and response |
+| --- | --- |
+| `GET /items` | Personal checklist items in newest-first order, as `{"items": [...]}`. |
+| `POST /items` | Title, optional notes, and the legacy `due_at`, `due_date`, `remind_at` and `priority` fields. Returns 201 with `{"item": ...}`. |
+| `GET /items/{id}` | One item by its original to-do ID. |
+| `PATCH /items/{id}` | Edit supported fields, including `done`. Omitted fields keep their values. To clear a due date or reminder, send null. |
+| `DELETE /items/{id}` | Delete the item. Returns 204. |
+| `PUT /items/{id}/someday`, `DELETE /items/{id}/someday`, `PUT /items/{id}/restored` | Set or clear the same owner marks the legacy API uses. |
+| `POST /items/{id}/delegate` | Hand the item off to AI. Takes the item ID from the path and returns 200 with `{"task_id": "todo_…"}` for the task on that manager. |
+| `GET /calendar?from=YYYY-MM-DD&to=YYYY-MM-DD` | Due entries on civil dates in the manager's configured time zone, from inclusive to exclusive. All-day dates keep their written date. `show_done=true` includes completed items. |
+| `POST /import/reminders` | The Apple Reminders batch and result documented above. Both routes share the same per-field fingerprints and deletion tombstones. |
+
+Historical rows with both task work and a personal schedule can appear in the calendar under the same to-do ID.
+Their detail carries `schedule_only`, so clients can edit the schedule here and open the task to edit its content or
+completion. The manager's `pt_items` table records membership for a note captured through the module in the same
+transaction as its to-do. Membership preserves scheduling access if an older client later takes that note up as a task.
+The `todos` row keeps the content, completion and schedule. Deleting it removes the membership.
+
+Delegating a personal checklist item copies its title and notes into a new Core Task. Each item keeps its own
+completion and schedule. The manager commits the task and its `personal_todo` reference in one transaction. The
+reference can be looked up from either ID and a repeat request returns the same task while it exists. A historical mixed item
+uses its existing ID, including when its execution history exists only in a linked brief. The reference has no
+delivery state. The existing planning and approval flow starts execution on the returned task. New handoffs from
+the route use the manager's main conversation when configured. Handoffs from an Assistant tool use the calling
+conversation.
+
+The module exposes `personal_todo_list`, `personal_todo_create`, `personal_todo_update`, `personal_todo_complete`
+and `personal_todo_delegate` while enabled. They are deferred by default in Assistant sessions with tool discovery,
+use the same checklist operations as the routes, and share the `persona-work` guide with the legacy tools.
+
+Both APIs use one reminder loop with the existing `reminded_at` claim. When the module is off, the manager still runs
+the loop, and older clients can still view and edit their to-dos and import Reminders.
+
+## Task Workspace module
+
+Task Workspace serves people coordinating multiple Agent tasks. It starts off. During the Tasks Kernel experiment
+(#19908), a manager loads it on restart when `tasks_kernel` is on and the standard `modules.enabled` list includes
+`task-workspace`. The manager announces `module.task-workspace` while loaded.
+
+The Hub forwards these full-device routes to the selected manager. Reads use the default manager when none is selected.
+A connected manager with the module off returns 404 for every route under `/api/v1/modules/task-workspace`.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/v1/modules/task-workspace/board` | `200` with the to-do v2 board projection for tasks. |
+| `GET /api/v1/modules/task-workspace/capabilities` | `200` with `["module.task-workspace"]` while loaded. |
+| `GET /api/v1/modules/task-workspace/health` | `204` once the shared to-do inventory and Fleet data are ready, or `503` while waiting for them. |
+
+The board is fetched on demand. It uses the same status buckets, child folding, direction and project groups,
+and pending decisions as the v2 to-do list. Rows with execution work stay on the board even if they have
+personal reminder fields. The flat Core task list and the legacy to-do list have their own read contracts.
+
+- `direction` matches the task's effective direction, including inherited membership on older rows.
+- `repository` matches a saved repository binding by ID, including on a task grouped under a project.
+- `stale=true` keeps open tasks whose last progress is more than 72 hours old. Progress comes from reports or visible
+  Agent activity, then notes on an externally assigned task or task creation when there is no report. Supply a positive
+  `stale_hours` to use that age instead. An explicit `stale=false` leaves staleness unfiltered.
+
+Filters combine and the counts and folding reflect the matches. Invalid Stale values return `400`.
+
+### Workspace configuration
+
+Paths below are relative to `/api/v1/modules/task-workspace`. Configuration writes and repository previews require
+an explicit manager in `X-Persona-Manager` or the `manager` query parameter. If a request sends both, they must agree.
+
+| Request | Configuration |
+| --- | --- |
+| `GET /directions`, `GET /directions/{id}` | List directions or read one, including its notes and `notes_at` revision. |
+| `POST /directions` | Create an outside direction with `name` and `project`. The optional `machine_id` and `session_id` refer to an Agent on this manager. |
+| `PUT /directions/{id}/name`, `PUT /directions/{id}/notes`, `POST /directions/{id}/end` | Rename, replace notes, or end a direction. A notes edit sends the `notes_at` it read. Use an empty `notes` string to clear and `null` for the revision when there were no notes. A stale edit returns `409` with the current notes and revision. |
+| `GET /repositories`, `GET /repositories/{id}`, `GET /repositories/providers` | Read the manager's catalog, one binding, or the available providers. The catalog includes saved references awaiting verification. |
+| `POST /repositories/preview`, `POST /repositories`, `PUT /repositories/{id}` | Preview, create, or update a binding with the existing repository settings fields. Preview normalizes the identity. Saving applies the catalog's existing verification rules. |
+| `DELETE /repositories/{id}`, `POST /repositories/{id}/restore` | Remove a binding and return an undo `receipt`. Send it to restore the binding within ten minutes. |
+| `GET /workspace-profiles`, `PUT /workspace-profiles` | Read or patch this manager's workspace rules and `task_workspace_preference`. The response includes saved rules, effective rules, system defaults, and the naming version. A `null` rule restores the default. |
+| `GET /attention-prefs`, `PUT /attention-prefs` | Read or save `digest_window_minutes`. Valid values are 0, 30, 60 and 120. Zero turns grouping off. |
+
+The direction book, repository catalog, and workspace naming settings are shared with the compatibility routes
+under `/api/v1/assistant`. Saved task plans and running workspace operations still use their original snapshots.
+
+The digest reads the existing Assistant preference until the first workspace save. From that point, the single
+`tw_attention_prefs` row is authoritative. The compatibility settings route reads and writes that same value.
+The notification gate honors it after a restart with Task Workspace off, subject to the existing `todos_v2`
+switch and notification exemptions. Quiet hours and the other to-do preferences keep using Assistant settings.
+
+The `workspace_directions`, `workspace_repositories`, `workspace_profiles`, and `workspace_attention_prefs` tools
+are available when the module loads. Assistant sessions with tool discovery defer all four by default. The tools
+inspect the same manager's saved configuration and use the existing owner confirmation cards for changes.
+
+### Workspace orchestration
+
+Paths are relative to `/api/v1/modules/task-workspace`. Writes require an explicit manager, as for workspace
+configuration. The commands use the same task ledger and topology rules as the legacy routes. The module's switch
+controls these routes independently of the legacy To-dos v2 switch.
+
+| Request | Response |
+| --- | --- |
+| `GET /hierarchy/{task_id}` | Read the task's `part_of` and immediate child IDs. An empty `part_of` identifies a root. |
+| `PUT /hierarchy/{task_id}`, `DELETE /hierarchy/{task_id}` | Set `part_of` to the given parent ID or detach the task. A move preserves the task's children, direction ownership, and prerequisites. The manager refuses cycles. |
+| `POST /tasks/{id}/split` | Create one to twenty `children` on the source task in a single transaction. `after_indices` are zero-based positions in that request. The command can move active blockers and copy repository links as references. A retry with the same split reuses the child IDs. |
+| `POST /tasks/{id}/merge` | Transfer a `source_id` into the target. The command moves the child relations and transfers links, blockers, and decisions before closing the source in the same transaction. Merging a source with an active Agent requires the explicit `force_with_active_agent` option. |
+| `GET /write-conflicts` | Project overlapping write scopes from the current saved plan assignments for open tasks. Supply `task_id` to see only pairs involving that task. A parallel override can allow a static overlap. Shared changed files still call for serial work. |
+| `GET /mergetrain` | Read the queue and positions of open delivery PRs from saved observations. The historical `auto_merge` policy label identifies an approved PR. Reading the queue only reports those facts. |
+
+`workspace_hierarchy_get`, `workspace_hierarchy_set`, `workspace_split`, `workspace_merge`,
+`workspace_write_conflicts`, and `workspace_merge_train` use these same commands and projections. Assistant
+sessions with tool discovery defer all six by default. In `workspace_hierarchy_set`, an empty `part_of` detaches
+the task. Both legacy split and merge tools remain available under the To-dos v2 switch.
+
+### Workspace governance and causal trace
+
+These routes serve people coordinating several Agent tasks. They use the owner credentials and manager selection
+described above. Paths are relative to `/api/v1/modules/task-workspace`.
+
+| Request | Response |
+| --- | --- |
+| `GET /decisions/groups` | Group decisions currently awaiting the owner by shared blocker, PR, parent, or reason in the same direction or project. A question without a shared cause gets its own group. `total_pending` counts eligible task decisions. Each item includes `task_id`, `ask_id`, `asked_at`, and the question with its answer options. |
+| `POST /decisions/batch` | Submit 1 to 50 `items` with `task_id`, either `option` or `reply`, and both `expected_ask_id` and `expected_asked_at` from the question shown. The response reports `succeeded`, `failed`, and `results` in request order. |
+| `POST /reorganize` | Move one or more `ids` to a parent or direction using the existing topology command. An empty `part_of` or `direction_id` clears that field. `include_children` extends the direction change to descendants. `transfer_supervision` can hand supervision to an active direction lead. The receipt lists updated rows and any transferred IDs. |
+| `POST /retitle` | Apply the existing cleanup of old task titles copied from their prompts. `dry_run=1` previews the proposed names. The `todos` array reports each `id`, `old_title`, and `new_title`. |
+| `GET /tasks/{id}/trace` | Read the task's Core lifecycle events and their recorded causes. `nodes` are identified by `kind` and `id`. An `edges` entry links its `cause` to the event at the zero-based `event_index` of `task_id`. |
+
+Batch decisions validate the two fields for each item against the current Core ask. A refused item carries an `error`
+with a status, message, and a code when available. A missing field returns `ask_fence_required`. A replaced or
+answered question returns `ask_stale`. Refresh the question before asking for a new answer. `send_in_doubt` means
+the answer may already have reached the Agent. Check the task before retrying. An `ok` receipt means Core settled
+the question and handled any delivery or hand-off.
+
+The trace follows task causes upstream within the selected manager for up to eight task links. The response retains
+each recorded edge, including links to a task already visited. A non-task cause or deleted task appears as a reference
+without events. `truncated` indicates there are further tasks beyond the depth limit. The module builds the trace from
+Core timelines on request.
+
+`workspace_decision_groups`, `workspace_decisions_batch`, `workspace_reorganize`, `workspace_retitle`, and
+`workspace_task_trace` use the same operations. Sessions with tool discovery defer all five by default. Tool writes
+use the owner's confirmation card. Reads and retitle previews run as soon as requested.
+
 ## Calendar
 
 #2029. The to-dos page switches between the list and a calendar (List | Calendar at its top, kept per device; the calendar's Day | Week | Month too). The calendar shows the to-dos that have a due date, from the same list the page already has: `GET /api/v1/todos` keeps returning them all by default, so switching needs no request and works offline from the cache. The Web alone opts into `closed_limit`. Show Done uses the history the Web list has already loaded, including any older rows fetched from Done or Cancelled.
@@ -1729,12 +1975,16 @@ Turning off To-dos v2 keeps approved prerequisite and PR waits in force.
 A repeat that matches an existing to-do reports a conflict when that to-do lacks a requested binding. An active
 edge is satisfied by a current fact observed at or after the edge's creation. A PR wait requires an observed merge.
 A manual wait can be confirmed with `POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy`. The v1 API still accepts
-and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge. When a closed upstream to-do
-reopens, a satisfied edge for a downstream to-do that has yet to start returns to active with a new epoch. Removing or
+and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge.
+Deleting a prerequisite leaves the waiting to-do's binding in place. A missing, cancelled or failed-to-start prerequisite
+holds the gate. Deletion, cancellation, launch failure and reopening return a previously satisfied edge for an unstarted
+dependent to active in the same transaction, with a new epoch and its earlier wake receipt cleared. Removing or
 demoting the delivery link that satisfied a still-open prerequisite applies the same rule: only an unfinished, unstarted
 dependent returns to active with a new epoch and has its old readiness wake marker cleared. A completed prerequisite,
 or a started or completed dependent, is unchanged. Open prerequisites are revalidated against current delivery roles at
 readiness and delivery boundaries, and reference or removed PRs never appear as upstream delivery evidence.
+Queued dispatch claims lock the affected to-dos and check the saved graph in the same transaction as the queue update.
+The manager checks the gate again before sending a launch to the node.
 Satisfaction commits its wake receipt with the edge. After commit or after restart, the manager rechecks the
 receipt and hands it to the supervision outbox. A stale observation or an old receipt cannot settle the new epoch.
 
@@ -1765,7 +2015,7 @@ conflicts. Write-scope advisories use the current saved plan bindings for open t
 | --- | --- | --- |
 | `todo_list` | Open to-dos and failed starts by default, earliest due first (none last), filtered by state, due before / after, overdue, with or without agents, project, words | — |
 | `todo_get` | One in full: notes, agents, the task it is, its pending user decision and decisions in force | — |
-| `todo_create` | `title`, `notes`, `due` (a day, a moment in the user's time zone or RFC 3339, `2h` / `3d`), `remind` (a moment, not past), `priority`, `project`, `part_of`, `after` ("Requests in pieces"); an open to-do with the same title and due date is returned instead of made twice | No |
+| `todo_create` | `title`, `notes`, `due` (a day, a moment in the user's time zone or RFC 3339, `2h` / `3d`), `remind` (a moment, not past), `priority`, `project`, `part_of`, `after` ("Requests in pieces"). An open to-do with the same title, due date, kind and project is returned on retry. A different requested parent is reported as a conflict. | No |
 | `todo_update` | Title, notes, due, remind, priority, project, `part_of`, `after`; `""` / `[]` clears | No |
 | `todo_complete` / `todo_reopen` | Mark done / open again | Only for a task, or a to-do agents work on (completing closes its agents) |
 | `todo_delete` | Delete for good | Always |
@@ -1861,7 +2111,9 @@ earlier round's accepted or cancelled review stays in the ledger's history. The 
 and its rework count to 0, so no client shows the earlier acceptance on the new work (`docs/assistant/todo-status-sop.md`,
 "Accepted tasks").
 The waiting plan card leaves Agents and task completion unchanged. A refused stop fails the handoff without making
-a new to-do. Existing historical successor chains are still guarded against duplicate continuation.
+a new to-do. If the computer reports no terminal for a read-only session with no terminal or launcher control (for
+example, after its pane is lost), the session counts as stopped when idle and still blocks the handoff when busy.
+Existing historical successor chains are still guarded against duplicate continuation.
 
 ## Known limitations
 
@@ -1938,9 +2190,20 @@ never masquerade as an empty set.
 its canonical associations. Both read tools show each link's `delivery` or `reference`
 role explicitly, including older saved links whose role field was omitted.
 The additive tool accepts `{id, links: [{url, title, role}], role}` or legacy `{id, urls, role}` (one to 50 exact issue/PR URLs in total). The top-level role is the batch default and a per-link role overrides it. Use `delivery` only for the to-do's own output; research, deduplication, historical, and upstream links need `reference`. Omitted roles preserve the historical default `delivery` for new explicit links and preserve the role of an existing link; invalid roles fail closed without a write. The tool infers repository groups offline (an address on a host a provider extension claims is read by that extension) and needs no preconfigured catalog.
-Creation and replacement tool schemas leave `requested_ref` optional. When
+Creation and replacement tools leave `requested_ref` optional. When
 present, it requires `kind`: `default` omits `value`, while `branch`, `tag`,
-`commit` and `ref` require a nonempty string value. The manager still validates
+`commit` and `ref` require a nonempty string value. A link is a `url` alone, or
+a `kind` with a `number`, never both. The tool schemas state these identity
+rules in descriptions, not `oneOf` branches: Gemini refuses a branch that
+requires a property it does not declare, and the hub's MCP server strips such
+branches for every client (`toolschema.Portable`). The tools check their
+arguments before decoding them (`checkToolRepositoryRows`, #18978): a key that
+is present counts even when empty, and the refusal names the field and the fix,
+such as `task_repositories_invalid: repositories[0].requested_ref.value must be
+omitted: kind "default" takes no value`. The cases the check and the schemas are
+both held to are in `server/internal/assistant/testdata/todo_repository_tool_inputs.json`.
+The apps' HTTP routes decode as before, where an empty value counts as absent
+and a refusal does not name the field. The manager still validates
 Git ref syntax and commit hashes; its older omitted-ref default is unchanged.
 Each repository has at most 50 links, and structured link numbers are decimal
 strings matching `^[1-9][0-9]{0,19}$` across creation and replacement tools.

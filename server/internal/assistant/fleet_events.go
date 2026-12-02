@@ -41,6 +41,10 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 			s.agentDecisionPrompt(machine, sid, hook)
 		}
 	}
+	if event == "session.items" {
+		// Raw runtime items invalidate an existing review before followedItems filters them for other consumers.
+		s.conversationTopicsItems(machine, params)
+	}
 	if !s.fleetOn() {
 		return true
 	}
@@ -532,12 +536,6 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 				s.cancelSessionRetirement(ref.MachineID, ref.SessionID)
 				if !slices.Contains(before, ref) {
 					s.recordSessionOpened(ctx, ref.MachineID, ref.SessionID)
-				}
-			}
-			for _, ref := range before {
-				if !slices.Contains(c.Viewing, ref) {
-					// Leaving a quiet page is the last owner activity, not its old transcript time.
-					s.rememberSessionActivity(ctx, ref.MachineID, ref.SessionID)
 				}
 			}
 			if c.AppOnline && !wasOnline {

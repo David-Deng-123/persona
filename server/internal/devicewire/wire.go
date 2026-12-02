@@ -293,7 +293,9 @@ type Config struct {
 	NodePackagesProxy string             `json:"node_packages_proxy,omitempty"`
 	DevelopmentTarget *DevelopmentTarget `json:"development_target,omitempty"`
 	PublishedTarget   *DevelopmentTarget `json:"published_target,omitempty"`
-	DevelopmentHold   bool               `json:"development_hold,omitempty"`
+	// ManagerFromGeneration asks independent Managers to follow a verified package for this Hub build.
+	ManagerFromGeneration int64 `json:"manager_from_generation,omitempty"`
+	DevelopmentHold       bool  `json:"development_hold,omitempty"`
 	// LinkPingMS / LinkPingTimeoutMS: the heartbeats of the links and streams, hub.json's link section (0: the
 	// protocol's, link.PingEvery / PingTimeout; tests shorten them). The manager tells Persona Link them too.
 	LinkPingMS        int `json:"link_ping_ms,omitempty"`
@@ -648,10 +650,19 @@ var MetricsRoutes = []string{
 	"GET /api/v1/usage/projects/detail",
 }
 
+// The usage dialog's routes (docs/server/usage-windows.md "Account details" and "Refresh now"): the accounts under the
+// email and plan local collectors reported, and Refresh now. The hub relays them for a user's own device only.
+const (
+	UsageDetailsRoute = "GET /api/v1/usage/windows/details"
+	UsageRefreshRoute = "POST /api/v1/usage/windows/refresh"
+)
+
 // UsageRoutes are the subscription usage windows' routes (internal/devices usagewindows.go, docs/server/usage-windows.md),
 // relayed the same way: the manager asks the machines it connects and the account-pool gateways, and merges them.
 var UsageRoutes = []string{
 	"GET /api/v1/usage/windows",
+	UsageDetailsRoute,
+	UsageRefreshRoute,
 }
 
 // AdminUsageRoutes are the admin UI's usage sources page (internal/devices admin_usage.go): the hub relays them from

@@ -30,7 +30,7 @@ func (Module) Info() modapi.Info {
 	return info
 }
 
-// Register adds the setting, the routes and the job that prepares the reviews.
+// Register adds the setting, the routes, the job that prepares the reviews and the meeting's clock.
 func (Module) Register(h modapi.Host) error {
 	if err := h.AddSetting(modapi.Setting{Key: settingKey, Value: settingValue, Check: settingCheck, Describe: settingDescribe}); err != nil {
 		return err
@@ -43,6 +43,7 @@ func (Module) Register(h modapi.Host) error {
 		{assistantwire.WeeklyReviewsRoute, svc.listRoute},
 		{assistantwire.WeeklyReviewRoute, svc.getRoute},
 		{assistantwire.WeeklyReviewStartRoute, svc.startRoute},
+		{assistantwire.WeeklyReviewMeetingRoute, svc.meetingRoute},
 		{assistantwire.WeeklyReviewSettingsRoute, svc.settingsRoute},
 		{assistantwire.WeeklyReviewSettingsPutRoute, svc.putSettingsRoute},
 	}
@@ -51,5 +52,8 @@ func (Module) Register(h modapi.Host) error {
 			return err
 		}
 	}
-	return h.AddBackgroundJob(jobName, svc.run)
+	if err := h.AddBackgroundJob(jobName, svc.run); err != nil {
+		return err
+	}
+	return h.AddBackgroundJob(meetingJob, svc.meetingLoop)
 }

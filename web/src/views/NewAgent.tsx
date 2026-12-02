@@ -30,11 +30,12 @@ import { modelPurpose, modelSummary, type ModelBinding } from "../lib/model-conf
 import { formatFollowDetail, resolveFollowBinding, resolvedStartModel } from "../lib/new-agent-follow";
 import {
   defaultModel, effortChoices, effortRule, fitEffort, followedBinding, inlineTextStart, launcherAgent, listedModel, listedModes, machineLaunchers, nativeOmpStart, pickerLauncher, startCatalogHost, startPicks, tierLeftOut, type OrchestratorConfig, type PickerTier,
-  type UnavailableLauncher,
+  type MachineLaunchers, type UnavailableLauncher,
 } from "../lib/launcher-models";
 import { OrchestratorPickers } from "./settings/OrchestratorPickers";
 import { isOrchestratorModelId, normalizeOrchestratorConfig, resolveOrchestratorRoleDefaults, validateRoleModelInput } from "../lib/orchestrator-models";
 import { choiceCarries, type ModelChoice } from "../lib/new-agent-panel";
+import { hostListChoice, hostListKey, listedHost } from "../lib/new-agent-host";
 import { readModels } from "../lib/session-models";
 import { startSpeedOptions, startSpeedTier } from "../lib/session-speed";
 import { BYPASS_MODE, BYPASS_WARNING, effortTitle, listedModeOption, modeTitle, PERMISSION_MODES } from "../lib/session-actions";
@@ -69,7 +70,7 @@ import { launcherTitle, namedLauncher, namesFromProviders, providerIdNote, provi
 import { WorkSessionForm } from "./WorkSessionForm";
 import { NewAgentModel, useModelList } from "./NewAgentModel";
 import { ExecutionCheck } from "./execution/ExecutionCheck";
-import { executionPools, type ExecutionPoolView } from "../lib/execution-pools";
+import { useNewAgentSlots } from "../core/NewAgentSlots";
 import { ProjectDocumentContext, ProjectDocumentSource, projectDocumentText, type ProjectDocumentSnapshot } from "./NewAgentProjectDocument";
 
 // The terminal engines a document's start goes to as its first message, as any first message does: Orca's terminals too
@@ -148,8 +149,17 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const [modelDefault, setModelDefault] = useState("");
   // "Models"' "New agent" as it applies now (provider, model, effort); null: the hub has no model configuration
   const [configured, setConfigured] = useState<ModelBinding | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
+  const [readingLaunchers, setLoadingModels] = useState(false);
+  // the launchers of the host the start opens in being read (#19313): the form waits as it does for the computer's
+  const [readingHost, setReadingHost] = useState(false);
+  const loadingModels = readingLaunchers || readingHost;
   const [launchersOf, setLaunchersOf] = useState(""); // the machine `launchers` and `configured` are for
+  // the engine host `launchers` are for ("": the computer's default, lib/new-agent-host.ts), the lists read in this opening
+  // by computer and host, and the configuration read with the computer's list, which a host's default resolves against
+  const [launchersHost, setLaunchersHost] = useState("");
+  const [hostAttempt, setHostAttempt] = useState(0); // Retry of a host's list that could not be read
+  const hostLists = useRef(new Map<string, MachineLaunchers>());
+  const purposeRead = useRef<Awaited<ReturnType<typeof modelPurpose>> | null>(null);
   // the computer whose launchers couldn't be read, and why (#10952): the pill says so and a click reads them again
   const [unread, setUnread] = useState<{ mid: string; reason: string } | null>(null);
   const readLaunchersAgain = useRef(() => {});
@@ -168,8 +178,11 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const [tier, setTier] = useState<PickerTier | null>(null);
   // the four dimensions' check of what this start runs (views/execution/ExecutionCheck.tsx): blocked disables Start
   const [execBlocked, setExecBlocked] = useState(false);
-  // a launcher picked on the computer chosen before that this one can't run (#5104): the form went back to the default
-  const [dropped, setDropped] = useState<{ name: string; computer: string } | null>(null);
+  // a launcher picked on the computer chosen before that this one can't run (#5104), or that the engine picked in Open in
+  // lacks (`engine`, #19313): the form went back to the default
+  const [dropped, setDropped] = useState<{ name: string; computer: string; engine?: string } | null>(null);
+  // the pick an engine picked in Open in could not keep (#19313): back on one that has its launcher, until another pick
+  const hostCarry = useRef<(ModelChoice & { tier: PickerTier | null }) | null>(null);
   // the lists read again in this opening (once each: a list read since stays as it is)
   const readThisTime = useRef(new Set<string>());
   // ultracode for this start: off whenever the sheet opens, never saved (the server's rule: no choice carries over)
@@ -194,24 +207,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     setProviderMode(next);
   };
   const [host, setHost] = useState(""); // the engine host to open in (#2576); "": the machine's default
-  const [nodePools, setNodePools] = useState<ExecutionPoolView[]>([]);
-  const [selectedPool, setSelectedPool] = useState("");
-  useEffect(() => {
-    if (!open) {
-      setSelectedPool("");
-      return;
-    }
-    let live = true;
-    executionPools()
-      .then((v) => {
-        if (!live) return;
-        setNodePools((v?.pools ?? []).filter((p) => (p.kind || "node") === "node"));
-      })
-      .catch(() => {
-        if (live) setNodePools([]);
-      });
-    return () => { live = false; };
-  }, [open]);
+  const newAgentSlots = useNewAgentSlots(open, mid);
   const [dirs, setDirs] = useState<Dirs | null>(null);
   // the listed folder's subfolders kept: those starting with this ("": all), for a typed path naming no folder yet
   const [dirsPrefix, setDirsPrefix] = useState("");
@@ -328,6 +324,11 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const shownMid = useRef("");
   const choiceNow = useRef<ModelChoice>({ launcher: "", model: "", effort: "" });
   choiceNow.current = { launcher, model, effort };
+  // the preset, list and provider names as they stand, for a host's list read after them (#19313)
+  const tierNow = useRef(tier);
+  tierNow.current = tier;
+  const namesNow = useRef<Named[]>([]);
+  namesNow.current = [...launchers, ...providerNames];
   // the choice was made by hand in this opening (a model, a preset, the follow row): only that one goes along; one a
   // computer's pick merely restored gives way to the next computer's own (#2134)
   const touched = useRef(false);
@@ -517,15 +518,18 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     setOrchestrator(undefined);
   };
 
+  // each opening reads the lists again (#19313): one read for a host here, kept until the sheet closes
+  useEffect(() => { if (open) hostLists.current.clear(); }, [open]);
   useEffect(() => {
     if (!open || !mid) return;
     localStorage.setItem("new.machine", mid);
     // another computer picked while the sheet is open: the choice made on the one before goes along if this one can run it
     const before = shownMid.current;
     shownMid.current = mid;
-    const carry = before && before !== mid ? (carrying.current ?? (touched.current ? choiceNow.current : null)) : null;
+    const carry = before && before !== mid ? (carrying.current ?? (touched.current ? (hostCarry.current ?? choiceNow.current) : null)) : null;
     carrying.current = carry;
     touched.current = false;
+    hostCarry.current = null;
     setLaunchers([]);
     setSkipped([]);
     setProviderNames([]);
@@ -564,6 +568,10 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
           setTiers(r.tiers ?? []);
           setDefaultOpens(r.default_opens);
           setLaunchersOf(mid);
+          // the computer's default host's list: Open in reads another host's after it, and this one again from here
+          setLaunchersHost("");
+          hostLists.current.set(hostListKey(mid, ""), r);
+          purposeRead.current = config;
           setUnified(hasUnified);
           setConfigured(effective);
           if (config) {
@@ -611,7 +619,9 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const launchersFailed = unread?.mid === mid ? unread.reason : "";
   // Retry, from the pill or the line under the box: the line goes while it reads, so the caret goes to the message box
   const retryLaunchers = () => {
-    readLaunchersAgain.current();
+    // only the list of the host picked in Open in failed (#19313): that one again, the computer's and the choice kept
+    if (launchersOf === mid && launchersHost !== listHost) setHostAttempt((n) => n + 1);
+    else readLaunchersAgain.current();
     firstMessage.current?.focus({ preventScroll: true });
   };
 
@@ -627,6 +637,71 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const hostDefault = picked ? currentHosts(picked).default : "";
   const startHost = workspace?.host ?? (host || hostDefault);
   const catalogHost = startCatalogHost(listEntry, opensIn, startHost);
+  // The list follows the engine the start opens in (#19313, lib/new-agent-host.ts): Open in, or a workspace of another
+  // engine, reads that host's launchers once per computer and host in this opening. Meanwhile the list and choice shown
+  // stay, the pill and Start waiting; then a pick the new list has stays, one it lacks gives way to that host's default
+  // (said under the box), and comes back on a host that has it until something else is picked.
+  const listHost = listedHost(startHost, hostDefault);
+  useEffect(() => {
+    if (!open || !mid || launchersOf !== mid || readingLaunchers || launchersHost === listHost) return;
+    const take = (r: MachineLaunchers) => {
+      const ls = r.launchers ?? [];
+      const config = purposeRead.current;
+      const hasUnified = config !== null || Boolean(r.default);
+      const effective = hasUnified ? resolveFollowBinding(r.default, config ? (config.purpose.effective ?? {}) : null) : null;
+      const names = namesNow.current;
+      setLaunchers(ls);
+      setSkipped(r.unavailable ?? []);
+      setTiers(r.tiers ?? []);
+      setDefaultOpens(r.default_opens);
+      setUnified(hasUnified);
+      setConfigured(effective);
+      setLaunchersHost(listHost);
+      const carried = hostCarry.current;
+      const held = carried ?? { ...choiceNow.current, tier: tierNow.current };
+      const fits = hostListChoice(held.launcher, Boolean(carried), ls);
+      if (fits === "keep") return;
+      if (fits === "restore") {
+        hostCarry.current = null;
+        setDropped(null);
+        setLauncher(held.launcher);
+        setModel(held.model);
+        setEffort(held.effort);
+        setTier(held.tier);
+        return;
+      }
+      hostCarry.current = held;
+      setDropped({ name: launcherTitle(held.launcher, names), computer: picked?.name ?? mid, engine: engineName(listHost || hostDefault, picked) });
+      setLauncher(effective !== null ? "" : initialLauncher(null, ls));
+      setModel("");
+      setEffort("");
+      setTier(null);
+      setOrchestrator(undefined);
+    };
+    const key = hostListKey(mid, listHost);
+    const known = hostLists.current.get(key);
+    setUnread(null); // a host's list that failed before is not this one
+    if (known) {
+      take(known);
+      return;
+    }
+    const controller = new AbortController();
+    setReadingHost(true);
+    machineLaunchers(mid, { host: listHost || undefined, signal: controller.signal })
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        hostLists.current.set(key, r);
+        take(r);
+      })
+      // said as the computer's are (#10952): Retry reads the computer's list again, then this host's
+      .catch((e) => { if (!controller.signal.aborted) setUnread({ mid, reason: errorText(e) }); })
+      .finally(() => { if (!controller.signal.aborted) setReadingHost(false); });
+    return () => {
+      controller.abort();
+      setReadingHost(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read when the host, the computer or its list changes, or on Retry
+  }, [open, mid, listHost, launchersOf, readingLaunchers, launchersHost, hostAttempt]);
   useEffect(() => {
     if (!open || !mid || !listLauncher) return;
     const key = JSON.stringify([mid, listLauncher, catalogHost]);
@@ -643,6 +718,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
     touched.current = true;
     carrying.current = null;
+    hostCarry.current = null;
     setHelpFor("");
     setDropped(null);
     const changed = c.launcher !== launcher || c.model !== model || c.effort !== effort;
@@ -956,6 +1032,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     presetModeRestore.current = null;
     touched.current = false;
     carrying.current = null;
+    hostCarry.current = null;
     setEffort(setup.agent_type === "claude" ? setup.effort : "");
     pendingSetup.current = null;
     if (workspacePicked) clearWorkspace();
@@ -1048,7 +1125,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         workspaceId: desktopStart ? undefined : workspaceId,
         desktopProjectId: projectForDirectory(dir),
         ...target,
-        ...(selectedPool ? { pool: selectedPool, stickyMachine: mid || undefined, launcher: "" } : {}),
+        ...newAgentSlots.patch,
         ...launchDisplay,
         text: snapshot.text,
         attachments: sent,
@@ -1274,7 +1351,9 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 </Note>
               )}
               {dropped && (
-                <Note data-testid="new-agent-dropped" icon="info">{t("newagent.carry_dropped", { name: dropped.name, computer: dropped.computer })}</Note>
+                <Note data-testid="new-agent-dropped" icon="info">
+                  {dropped.engine ? t("newagent.host_dropped", { name: dropped.name, engine: dropped.engine }) : t("newagent.carry_dropped", { name: dropped.name, computer: dropped.computer })}
+                </Note>
               )}
               {launchersFailed && (
                 // this computer's launchers couldn't be read (#10952): why, and Retry; Start still runs its default
@@ -1672,24 +1751,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             </Field>
           )}
 
-          {nodePools.length > 0 && (
-            <Field label={t("execution.pool_new_agent_label")}>
-              <select
-                aria-label={t("execution.pool_new_agent_label")}
-                data-testid="new-agent-execution-pool"
-                value={selectedPool}
-                onChange={(e) => setSelectedPool(e.target.value)}
-                className="h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
-              >
-                <option value="">{t("execution.pool_new_agent_manual")}</option>
-                {nodePools.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name || p.id} ({p.ready_machines.length > 0 ? t("execution.pool_short_ready", { count: p.ready_machines.length }) : t("execution.pool_short_auto")})
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
+          {newAgentSlots.slot}
 
           {efforts.length > 0 && (
             <Field label={t("ui-modelpanel.effort")}>
