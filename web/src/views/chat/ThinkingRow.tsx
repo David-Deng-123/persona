@@ -1,5 +1,5 @@
 // A thought in a work group, as cindy draws it (WorkGroupBlock.tsx ThinkingActivityRow / ExpandedThinkingRow, #5155):
-// one row in the tool rows' chrome, the sparkle in the status slot and its words in italic on one line, `**strong**`
+// one row in the tool rows' chrome with its words in italic on one line, `**strong**`
 // and backtick code read as such (ThinkingText.tsx); it opens in place to the whole thought when they do not fit or
 // have a line break. A thought without words is no row at all (Claude Code mostly writes thoughts without words:
 // "Thought for 1s" rows say nothing; work-groups.ts leaves them out). Opened, its words can be selected and copied: the
@@ -12,14 +12,16 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CHEVRON_SLOT, ROW_CHROME, ROW_HOVER } from "./ActionRow";
 import { useExpanded } from "./expanded";
+import { useFullText } from "./FullText";
 import { useReveal } from "./search-reveal";
 import { StepTelemetry } from "./StepTelemetry";
 import { ThinkingText } from "./ThinkingText";
 
 const NONE: string[] = [];
 
-export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }) {
-  const raw = item.text?.trim() ?? "";
+export function ThinkingRow({ item, scope = "", mid, sid }: { item: Item; scope?: string; mid?: string; sid?: string }) {
+  const full = useFullText(item, mid, sid);
+  const raw = full.text.trim();
   const words = raw.replace(/\s+/g, " ");
   const lineBreak = /[\r\n]/.test(raw);
   const [open, setOpen] = useExpanded(`${scope}thinking:${item.id}`);
@@ -36,7 +38,7 @@ export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }
     watch.observe(el);
     return () => watch.disconnect();
   }, [words, open]);
-  const opens = open || lineBreak || overflows;
+  const opens = open || lineBreak || overflows || Boolean(full.more);
   // tokenized once: what it draws and its hover text
   const tokens = useMemo(() => tokenizeThinkingText(open ? raw : words), [open, raw, words]);
   const title = useMemo(() => (open ? undefined : thinkingPlainText(tokens)), [open, tokens]);
@@ -79,6 +81,7 @@ export function ThinkingRow({ item, scope = "" }: { item: Item; scope?: string }
           </span>
         )}
       </div>
+      {open && full.more && <div className="pl-2">{full.more}</div>}
       {open && hasTelemetry && <StepTelemetry items={stepItems} className="mt-1 mb-1 pl-2" />}
     </div>
   );

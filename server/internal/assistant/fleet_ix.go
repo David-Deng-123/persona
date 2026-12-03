@@ -85,6 +85,9 @@ type pending struct {
 	pushed bool
 	// handedToOwner blocks assistant answers that were in flight during an explicit standalone handoff.
 	handedToOwner bool
+	// standingFallback: the owner's standing-authorization judge could not decide on this card (unavailable, too slow,
+	// or no usable verdict), so it goes back to the owner as an escalated card, past the internal-card hold (#21546).
+	standingFallback bool
 	// route: on its way up to the user through its task's supervisors (ask_route.go); nil once it is the user's.
 	route *askRoute
 	// seenTTL and deadlineChanged govern owner-only timed cards whose short countdown starts only
@@ -176,6 +179,13 @@ func (s *Service) announce(ix proto.Interaction) {
 		s.tell(ix)
 		return
 	}
+	// The owner switched on "Agents' cards come straight to me" (#20354): announce an ordinary Agent's
+	// non-private card to the owner at once, stamping its subscribed ledger source for non-six-class cards.
+	if !ix.Private && s.ownerKeepsAgentCard(context.Background(), ix) {
+		s.stampOwnerAgentCard(ix)
+		s.tell(ix)
+		return
+	}
 	if s.routeAsk(ix) {
 		return
 	}
@@ -186,7 +196,47 @@ func (s *Service) announce(ix proto.Interaction) {
 	if s.handNonOwnerCard(ix) {
 		return
 	}
+	if !s.wasEscalated(context.Background(), ix) && s.holdUnroutedInternalAgentCard(ix, "route_unavailable") {
+		return
+	}
 	s.tell(ix)
+}
+
+// holdUnroutedInternalAgentCard keeps a non-six-class Agent card on the apps when no supervisor route can hold it.
+// Explicit owner-facing routes bypass this guard. A stale internal announcement also never becomes owner work.
+func (s *Service) holdUnroutedInternalAgentCard(ix proto.Interaction, reason string) bool {
+	if !s.unroutedInternalAgentCard(ix) || s.standingFallbackCard(ix) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if !s.internalAgentReviewExpected(ctx, ix) {
+		return false
+	}
+	src := s.inputCardSource(ix, false)
+	s.fleet.mu.Lock()
+	p := s.fleet.interactions[ix.ID]
+	if p == nil || p.claimed || p.told || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
+		s.fleet.mu.Unlock()
+		return true
+	}
+	p.route = nil
+	p.ix.Delegating = false
+	shown := p.ix
+	s.fleet.mu.Unlock()
+	s.show(shown)
+	s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{
+		"id": ix.ID, "source": src, "reason": reason,
+	})
+	return true
+}
+
+// standingFallbackCard reports whether the standing-authorization judge handed card ix back to the owner.
+func (s *Service) standingFallbackCard(ix proto.Interaction) bool {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[ix.ID]
+	return p != nil && p.standingFallback && p.ix.CreatedAt.Equal(ix.CreatedAt)
 }
 
 // ownerQuestionRingFor is how long a pushed owner-turn question still counts as that session's open ask after its
@@ -470,7 +520,7 @@ func (s *Service) tellCard(ix proto.Interaction) {
 		return ok
 	}
 	if !held() {
-		s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: ix.ID, CreatedAt: ix.CreatedAt})
+		s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
 		return
 	}
 	if !ix.MirrorMain {
@@ -486,7 +536,7 @@ func (s *Service) tellCard(ix proto.Interaction) {
 	// A mirror is held only through its authoritative interaction. Recheck after
 	// publishing it so a concurrent resolution cannot leave an orphaned copy.
 	if !held() {
-		s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: mirror.ID, CreatedAt: mirror.CreatedAt})
+		s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(mirror.ID), CreatedAt: mirror.CreatedAt})
 	}
 }
 
@@ -743,6 +793,9 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	// A Just me turn's card, the node's or the manager's own (ask_user, a confirmation): pushed without its content,
 	// never to Lark or a channel (meeting_justme.go).
 	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	if ix.CreatedAt.IsZero() && prepared != nil {
+		ix.CreatedAt = time.Now().UTC()
+	}
 	ix, seenTTL := applyOwnerCardDeadline(ix, time.Now().UTC())
 	if ix.ExpiresAt.IsZero() && !persistentOwnerProposal(ix) {
 		ix.ExpiresAt = time.Now().Add(s.notifyTimings().hookTimeout()).UTC()
@@ -932,12 +985,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 					old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
 					old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
 					old.resolution = &old.prepared.result
-					if old.prepared.decisionTimer != nil {
-						old.prepared.decisionTimer.Stop()
-					}
-					if old.prepared.pauseTimer != nil {
-						old.prepared.pauseTimer.Stop()
-					}
+					stopPreparedTimersLocked(old.prepared)
 					break
 				}
 			}
@@ -1995,7 +2043,7 @@ func (s *Service) finished(p *pending) {
 	s.taskPlanApproval()
 	s.fleet.mu.Lock()
 	ix := p.ix
-	done := assistantwire.FleetResolved{ID: ix.ID, CreatedAt: ix.CreatedAt, AnsweredBy: p.answeredBy, AnswerDelivery: p.answerDelivery}
+	done := assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt, AnsweredBy: p.answeredBy, AnswerDelivery: p.answerDelivery}
 	if done.AnswerDelivery == proto.AnswerQueued {
 		done.AnswerDelivery = proto.CodexAnswerGone
 	}
@@ -2021,7 +2069,7 @@ func (s *Service) finished(p *pending) {
 		s.clearOwnerQuestionRing(ix)
 	}
 	if v, ok := s.cardAsks.Load(ix.ID); ok {
-		if src, _ := v.(string); src == cardOwnerTurnQuestion {
+		if src, _ := v.(string); src == cardOwnerTurnQuestion || src == cardAgentCardsToOwner {
 			s.cardAsks.Delete(ix.ID)
 		}
 	}
@@ -2805,7 +2853,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 		}
 	}
 	for _, ix := range cancelled {
-		s.tellResolved(assistantwire.FleetResolved{ID: ix.ID, CreatedAt: ix.CreatedAt})
+		s.tellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
 	}
 	if recStore, ok := s.store().(interactionRecorder); ok && len(cancelled) > 0 {
 		for _, cancelledIX := range cancelled {
@@ -3005,6 +3053,7 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 	if !ok {
 		return s.handNonOwnerCard(ix)
 	}
+	machines := s.askLadderMachines(ctx, ladder, home)
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[ix.ID]
 	if p == nil || p.claimed || p.told || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
@@ -3015,7 +3064,7 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 	// A question may have rung the user before the restart: its timeout only puts it back on the apps. An approval is
 	// not quiet: only the user can answer it, so its timeout rings (ringAsks) instead of leaving the agent blocked
 	// with nobody told.
-	p.route = &askRoute{todo: todo, machine: home, ladder: ladder, routedAt: now, since: now, held: now, maybeTold: ix.Kind == proto.IxQuestion}
+	p.route = &askRoute{todo: todo, machine: home, machines: machines, ladder: ladder, routedAt: now, since: now, held: now, maybeTold: ix.Kind == proto.IxQuestion}
 	p.ix.Delegating = true
 	shown := p.ix
 	s.fleet.mu.Unlock()
