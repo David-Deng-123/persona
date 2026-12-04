@@ -639,35 +639,37 @@ func (s *Service) agentDisplayName(machine string, c proto.Session) string {
 	return title
 }
 
-// agentDisplay is the manager's name for the row ("" for none) and whether the user asked for it as an automatic
-// name: that one stands over a custom title too, so the row's provenance is then the manager's to state.
-func (s *Service) agentDisplay(machine string, c proto.Session) (title string, requested bool) {
+// agentDisplay is the manager's name for the row and its provenance when it comes from an explicit user action.
+func (s *Service) agentDisplay(machine string, c proto.Session) (string, proto.TitleSource) {
 	if c.Assistant {
-		return "", false
+		return "", proto.TitleSourceUnknown
 	}
 	b := &s.agentNames
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.agentNamesLocked(context.Background()) {
-		return "", false
+		return "", proto.TitleSourceUnknown
 	}
 	r := b.display[[2]string{machine, c.SessionID}]
 	if r.Requested && !r.Manual {
 		if !sameAgentNamingTitle(r.RawTitle, c) {
-			return "", false // the native title changed since: it wins
+			return "", proto.TitleSourceUnknown // the native title changed since: it wins
 		}
-		return r.Title, r.Title != ""
+		return r.Title, proto.TitleSourceAuto
 	}
 	if c.TitleManual || c.TitleSource.String() == "manual" {
-		return "", false
+		return "", proto.TitleSourceUnknown
 	}
 	if r.Title == "" && r.InitialTitle != "" {
-		return r.InitialTitle, false
+		return r.InitialTitle, proto.TitleSourceUnknown
 	}
 	if !r.Manual && (!knownAgentTitle(c) || !sameAgentNamingTitle(r.RawTitle, c)) {
-		return "", false
+		return "", proto.TitleSourceUnknown
 	}
-	return r.Title, false
+	if r.Manual {
+		return r.Title, proto.TitleSourceManual
+	}
+	return r.Title, proto.TitleSourceUnknown
 }
 
 func (s *Service) putInitialAgentTitle(ctx context.Context, machine, id, title string) error {
@@ -687,13 +689,13 @@ func (s *Service) putInitialAgentTitle(ctx context.Context, machine, id, title s
 // nameAgentRow puts the manager's name on a row the apps get. A name the user asked for is an automatic one whatever
 // the native title's provenance was.
 func (s *Service) nameAgentRow(machine string, c *proto.Session) {
-	title, requested := s.agentDisplay(machine, *c)
+	title, source := s.agentDisplay(machine, *c)
 	if title == "" {
 		return
 	}
 	c.Title = title
-	if requested {
-		c.TitleSource, c.TitleManual = proto.TitleSourceAuto, false
+	if source != proto.TitleSourceUnknown {
+		c.TitleSource, c.TitleManual = source, source == proto.TitleSourceManual
 	}
 }
 
