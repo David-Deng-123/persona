@@ -50,7 +50,7 @@ var launcherCache struct {
 	codex map[string][]string
 	// codexAliases distinguishes configured aliases from the plain PATH/bundled launchers, even when their argv matches.
 	codexAliases map[string]bool
-	// settings: the --settings a claude alias brings itself, as its words give it (launcher_settings.go).
+	// settings: the --settings a Claude alias or wrapper script supplies (launcher_settings.go).
 	settings map[string]string
 	// scripts: where each wrapper script on PATH is (pathlaunchers.go).
 	scripts map[string]string
@@ -338,7 +338,7 @@ func launcherRCStamp() string {
 // they are on the PATH, then pi, the Cursor CLI, the Antigravity CLI and its aliases (workagent.go).
 // settings holds the Claude aliases' and scripts' own --settings by name (launcher_settings.go).
 // The shell runs an alias even when the helper lists that name too.
-// scripts: where each PATH launcher is. A helper row can learn its config directory from an unshadowed PATH file.
+// scripts: where each PATH launcher is, including Claude wrappers the helper lists.
 func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]string, settings, scripts map[string]string) {
 	body, _ := launcherOutput(out)
 	helper, rest, _ := strings.Cut(body, "\x1d")
@@ -384,15 +384,18 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 	}
 	pathList, pathSettings, scripts := pathLaunchers(pathVar, taken)
 	for _, l := range pathList {
+		l.Path = scriptShown(scripts[l.Name], userHome())
 		if i, listed := helperRows[l.Name]; listed {
 			// A name printed by the helper can still resolve to the file on PATH.
 			list[i].ConfigDir = l.ConfigDir
 			list[i].QuotaScope = l.QuotaScope
-			delete(pathSettings, l.Name)
-			delete(scripts, l.Name)
+			if l.Agent == "" { // Claude wrapper: keep the helper's gateway and model metadata.
+				list[i].Source, list[i].Path, list[i].ShellKind = l.Source, l.Path, ""
+			} else {
+				delete(scripts, l.Name)
+			}
 			continue
 		}
-		l.Path = scriptShown(scripts[l.Name], userHome())
 		list = append(list, l)
 	}
 	maps.Copy(settings, pathSettings)

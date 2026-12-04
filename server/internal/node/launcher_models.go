@@ -208,9 +208,15 @@ func (n *Node) withLocalModelsOverlay(ctx context.Context, name string, res prot
 		if !managed && codexHome != "" {
 			res.LocalDefault = codexLocalDefault(codexHome, res.Models)
 		}
-	} else {
-		res.LocalDefault = n.localCLIDefault(res.Agent, name, res.Models)
+		return res
 	}
+	if res.Agent == "claude" {
+		if local := n.launcherLocalClaudeDefault(ctx, name, res.Models); local != nil {
+			res.LocalDefault = local
+			return res
+		}
+	}
+	res.LocalDefault = n.localCLIDefault(res.Agent, name, res.Models)
 	return res
 }
 

@@ -321,8 +321,8 @@ func fixedClaudeArgs(args []string) bool {
 var claudeSwitches = []string{"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--verbose", "--continue",
 	"--ide", "--strict-mcp-config", "--chrome", "--no-chrome", "--fork-session", "--replay-user-messages", "--include-partial-messages"}
 
-// claudeTextFlags take free text (spaces and all) as their value.
-var claudeTextFlags = []string{"--append-system-prompt", "--system-prompt"}
+// claudeTextFlags accept values containing spaces, including a quoted settings path.
+var claudeTextFlags = []string{"--append-system-prompt", "--system-prompt", "--settings"}
 
 // varRef is $NAME or ${NAME}; any other ${…} form (${A:-b}, ${A%/}) is left as written, which makes the value unknown.
 var varRef = lazyre.New(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
@@ -561,7 +561,7 @@ func scriptProbe(path string, args []string) (Probe, error) {
 	if !ok || w.branch {
 		return Probe{}, errProbeUnseen
 	}
-	p := Probe{Agent: w.agent, Env: map[string]string{}}
+	p := Probe{Agent: w.agent, Env: map[string]string{}, File: path}
 	for _, a := range w.args {
 		if isScriptArgs(a) {
 			p.Args = append(p.Args, args...)

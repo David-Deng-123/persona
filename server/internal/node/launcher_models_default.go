@@ -29,15 +29,22 @@ func (n *Node) launcherSettingsModelDefault(ctx context.Context, launcher, cwd s
 	if err != nil {
 		return models
 	}
-	model, _ := settings["model"].(string)
-	if !proto.ValidModelID(strings.TrimSpace(model)) {
+	if claudeSettingsModel(settings) == "" {
 		return models
 	}
 	// A wrapper we cannot inspect may add a model/effort flag or inherit a different environment. Its native
 	// catalog stays authoritative; a settings file alone cannot establish what a new conversation will run.
 	p, err := n.launcherProbe(ctx, launcher)
-	if err != nil || p.Agent != "claude" || p.Shell == nil {
+	if err != nil || p.Agent != "claude" {
 		return models
+	}
+	if p.File != "" && p.Shell == nil {
+		// The static wrapper probe sees its flags and exports. Read the inherited shell separately.
+		shell, err := shellEnvProbe(ctx)
+		if err != nil {
+			return models
+		}
+		p.Shell = shell.Shell
 	}
 	env, known := n.launcherModelEnvironment(p, cwd)
 	if !known {
@@ -74,9 +81,8 @@ func (n *Node) launcherModelEnvironment(p Probe, cwd string) (map[string]string,
 }
 
 func configuredClaudeModelDefault(settings map[string]any, inherited map[string]string, args []string, models []proto.AgentModel) []proto.AgentModel {
-	model, _ := settings["model"].(string)
-	model = strings.TrimSpace(model)
-	if model == "" || !proto.ValidModelID(model) {
+	model := claudeSettingsModel(settings)
+	if model == "" {
 		return models
 	}
 	env := make(map[string]string, len(inherited))
@@ -120,6 +126,47 @@ func configuredClaudeModelDefault(settings map[string]any, inherited map[string]
 		out[selected].DefaultEffort = effort
 	}
 	return out
+}
+
+// claudeSettingsModel finds a default declared by an explicit settings file, including env-only profiles.
+func claudeSettingsModel(settings map[string]any) string {
+	model, _ := settings["model"].(string)
+	envModel, _ := settingValue(settings, "env.ANTHROPIC_MODEL").(string)
+	model = cmp.Or(strings.TrimSpace(model), strings.TrimSpace(envModel))
+	if !proto.ValidModelID(model) {
+		return ""
+	}
+	return model
+}
+
+// launcherLocalClaudeDefault reports the catalog's effective default when a readable launcher profile declares one.
+// The machine-wide settings editor does not edit that profile.
+func (n *Node) launcherLocalClaudeDefault(ctx context.Context, name string, models []proto.AgentModel) *proto.LocalCLIDefault {
+	own := n.launcherOwnSettings(ctx, name)
+	if own == "" {
+		return nil
+	}
+	settings, err := readLauncherSettings(own, os.TempDir(), n.home)
+	if err != nil || claudeSettingsModel(settings) == "" {
+		return nil
+	}
+	for _, model := range models {
+		if !model.Default {
+			continue
+		}
+		out := &proto.LocalCLIDefault{Model: model.Resolved, Effort: model.DefaultEffort}
+		if model.ID != "default" {
+			out.Model = cmp.Or(out.Model, model.ID)
+			if model.Name != out.Model {
+				out.ModelName = model.Name
+			}
+		}
+		if path := scriptShown(shellPath(strings.TrimSpace(own), n.home), n.home); strings.HasPrefix(path, "~/") {
+			out.OriginFile = path
+		}
+		return out
+	}
+	return nil
 }
 
 func (n *Node) launcherCodexModelConfig(ctx context.Context, launcher string) (home, model, effort, stamp string) {
