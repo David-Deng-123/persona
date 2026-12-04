@@ -434,7 +434,7 @@ export function HandoverDialog({
             type="button"
             onClick={() => setTab("persona")}
             className={cx(
-              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-[13px] font-medium transition-colors pointer-coarse:min-h-11",
+              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-meta font-medium transition-colors pointer-coarse:min-h-11",
               tab === "persona" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
             )}
           >
@@ -444,7 +444,7 @@ export function HandoverDialog({
             type="button"
             onClick={() => setTab("new")}
             className={cx(
-              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-[13px] font-medium transition-colors pointer-coarse:min-h-11",
+              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-meta font-medium transition-colors pointer-coarse:min-h-11",
               tab === "new" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
             )}
           >
@@ -454,7 +454,7 @@ export function HandoverDialog({
             type="button"
             onClick={() => setTab("existing")}
             className={cx(
-              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-[13px] font-medium transition-colors pointer-coarse:min-h-11",
+              "flex-1 whitespace-nowrap rounded-[6px] py-1 text-meta font-medium transition-colors pointer-coarse:min-h-11",
               tab === "existing" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
             )}
           >
@@ -465,7 +465,7 @@ export function HandoverDialog({
         {/* Tab 0: Persona (Main chat & Direction leaders) */}
         {tab === "persona" && (
           <div>
-            <label id={personaPickLabel} className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.pick_persona")}</label>
+            <label id={personaPickLabel} className="mb-1 block text-label font-medium text-ink-2">{t("todos.pick_persona")}</label>
             <div
               role="radiogroup"
               aria-labelledby={personaPickLabel}
@@ -485,7 +485,7 @@ export function HandoverDialog({
                     key={target.key}
                     onClick={() => setSelectedPersonaKey(target.key)}
                     className={cx(
-                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-[12.5px] transition-colors pointer-coarse:min-h-11",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-tree-row transition-colors pointer-coarse:min-h-11",
                       isSel ? "bg-accent-ink text-surface" : "hover:bg-hover text-ink",
                     )}
                     style={{ textRendering: "inherit" }}
@@ -498,7 +498,7 @@ export function HandoverDialog({
                           <StatusMark state={st} size="sm" />
                         )}
                         <span className="truncate font-medium">{target.label}</span>
-                        <span className={cx("shrink-0 text-[11px]", isSel ? "text-surface" : "text-ink-3")}>
+                        <span className={cx("shrink-0 text-submeta", isSel ? "text-surface" : "text-ink-3")}>
                           {target.kind === "main" ? t("todos.target_main_hint") : t("todos.target_direction")}
                         </span>
                       </span>
