@@ -132,7 +132,9 @@ describe("Sidebar collapsible pinned tag groups", () => {
     await renderSidebar();
 
     const recent = [...host.querySelectorAll<HTMLButtonElement>('[role="heading"] button')].find((b) => b.textContent === t("sidebar.recent_chats"))!;
+    const help = () => host.querySelector(`button[aria-label="${t("ui-atoms.about", { name: t("sidebar.recent_chats") })}"]`);
     expect(recent.getAttribute("aria-expanded")).toBe("false");
+    expect(help()).toBeNull();
     expect(host.querySelector('a[href="/history"]')).toBeNull();
     expect(groupLinks("trip")).toContain("c-trip");
     act(() => recent.click());
@@ -140,7 +142,7 @@ describe("Sidebar collapsible pinned tag groups", () => {
     expect(footer.textContent).toContain(t("sidebar.view_all_chats"));
     expect(footer.parentElement!.children).toHaveLength(1);
     expect(footer.closest("[data-tag-group]")).toBeNull();
-    expect(recent.parentElement!.parentElement!.querySelectorAll("button")).toHaveLength(1);
+    expect(recent.parentElement!.parentElement!.contains(help())).toBe(true);
   });
 
   it("renders no tag groups by default when conversation_tag_filters is null, empty, or unsupported", async () => {

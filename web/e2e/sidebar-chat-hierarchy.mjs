@@ -66,7 +66,8 @@ try {
         if (phone) await showSidebar();
         const persona = sidebar.getByRole("button", { name: "Persona chats", exact: true });
         const recent = sidebar.getByRole("button", { name: "Recent", exact: true });
-        const help = sidebar.getByRole("button", { name: /About.*Recent/ });
+        const help = sidebar.getByRole("button", { name: "About “Recent”", exact: true });
+        const recentTip = page.getByRole("tooltip").filter({ hasText: /^Chats you used most recently/ });
         const history = sidebar.getByRole("link", { name: /^View all chats/ });
         await history.waitFor();
         assert(data);
@@ -77,7 +78,8 @@ try {
         const agents = sidebar.locator("[data-sidebar-agents]").getByText("Agents", { exact: true }).first();
         assert.equal(await history.getAttribute("href"), "/history");
         await history.locator(count).waitFor();
-        assert.equal(await help.count(), 0);
+        await help.waitFor();
+        assert.equal(await recent.getAttribute("title"), null);
         assert.equal(await chat(data.main).count(), 0);
         assert.equal(await chat(data.background).count(), 0);
         assert.equal(await chat("scheduled-garden").count(), 0);
@@ -113,18 +115,33 @@ try {
         if (phone) {
           assert((await recent.boundingBox()).height >= 44);
           assert((await history.boundingBox()).height >= 44);
+          const target = await help.boundingBox();
+          assert(target.width >= 44 && target.height >= 44, "Recent help has a 44 px touch target");
+          await help.tap();
+          await recentTip.waitFor();
+          assert.equal(await recent.getAttribute("aria-expanded"), "true");
+          await page.screenshot({ path: join(output, `sidebar-${size}-${theme}${suffix}-help.png`), animations: "disabled" });
           await recent.tap();
         } else {
+          await recent.focus();
+          await page.keyboard.press("Tab");
+          assert(await help.evaluate((el) => document.activeElement === el), "the next tab stop is Recent help");
+          await recentTip.waitFor();
+          await page.keyboard.press("Escape");
+          await recentTip.waitFor({ state: "hidden" });
           await recent.focus();
           await page.keyboard.press("Space");
         }
         assert.equal(await recent.getAttribute("aria-expanded"), "false");
+        await help.waitFor({ state: "detached" });
+        await recentTip.waitFor({ state: "hidden" });
         await sidebar.locator('a[href="/history"]').waitFor({ state: "detached" });
         assert.equal(await right(sidebar.locator(count)), expandedCountRight, "the count stays on the same trailing grid line");
         await sidebar.screenshot({ path: join(output, `sidebar-${size}-${theme}${suffix}-collapsed.png`), animations: "disabled" });
         assert.equal(await leaf.count() === 0 || await leaf.evaluate((el) => !!el.closest("[inert]")), true);
         await recent.click();
         await leaf.waitFor();
+        await help.waitFor();
         await persona.click();
         assert.equal(await persona.getAttribute("aria-expanded"), "false");
         await history.waitFor({ state: "hidden" });

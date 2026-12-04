@@ -65,6 +65,7 @@ const row = (sid: string) => host.querySelector<HTMLAnchorElement>(`a[href="/per
 const directionRow = (id: string) => host.querySelector<HTMLElement>(`[data-direction="${id}"]`)!;
 const historyLink = () => host.querySelector<HTMLAnchorElement>('a[href="/history"]:not([inert] *)');
 const recentHeading = () => [...host.querySelectorAll<HTMLButtonElement>('[role="heading"] button')].find((b) => b.textContent === t("sidebar.recent_chats"))!;
+const recentHelp = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-atoms.about", { name: t("sidebar.recent_chats") })}"]`);
 
 beforeEach(() => {
   localStorage.clear();
@@ -157,8 +158,14 @@ describe("the leader conversations in the sidebar", () => {
     expect(allChats.textContent).toContain("查看全部对话");
     expect(allChats.parentElement).toBe(row("mine").closest(".sidebar-indent"));
     expect(allChats.parentElement!.lastElementChild).toBe(allChats);
-    expect(recentHeading().title).toContain("置顶对话");
-    expect(recentHeading().parentElement!.parentElement!.querySelectorAll("button")).toHaveLength(1);
+    expect(recentHeading().hasAttribute("title")).toBe(false);
+    const help = recentHelp()!;
+    await act(async () => {
+      help.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(document.getElementById(help.getAttribute("aria-describedby")!)?.textContent).toContain("置顶对话");
+    expect(recentHeading().getAttribute("aria-expanded")).toBe("true");
   });
 
   it("spin the one working mark while anything under them runs, even when their own conversation is idle (#6230, #6626)", async () => {
@@ -414,18 +421,21 @@ describe("the leader conversations in the sidebar", () => {
       expect(localStorage.getItem("fold:recent-chats")).toBe("1");
       expect(recentBox().style.gridTemplateRows).toBe("0fr");
       expect(historyLink()).toBeNull();
+      expect(recentHelp()).toBeNull();
       const countLabel = t("sidebar.unarchived_chat_count", { count: conversations.length });
       expect(heading.parentElement!.parentElement!.querySelector(`[title="${countLabel}"]`)).not.toBeNull();
       act(() => root.unmount());
       root = createRoot(host);
       await renderSidebar();
       expect(recentHeading().getAttribute("aria-expanded")).toBe("false");
+      expect(recentHelp()).toBeNull();
       // folded from the start, its rows are not drawn at all (a folded group mounts no rows)
       expect(rowIds()).toEqual(["lead-a", "lead-b"]);
       // unfold again
       act(() => recentHeading().click());
       expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
       expect(historyLink()).not.toBeNull();
+      expect(recentHelp()).not.toBeNull();
       expect(localStorage.getItem("fold:recent-chats")).toBe("0");
     });
   });

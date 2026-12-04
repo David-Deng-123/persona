@@ -729,7 +729,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                     label={t("sidebar.recent_chats")}
                     folded={recentFolded}
                     onToggle={toggleRecent}
-                    description={t("sidebar.recent_chats_help")}
+                    help={t("sidebar.recent_chats_help")}
                     tally={recentFolded && <><UnreadTally n={unreadRecent} />{allChatsCount}</>}
                   />
                   <Collapse open={!recentFolded} sidebarFold>
