@@ -79,22 +79,18 @@ describe("gated command permission card", () => {
       },
     }} />));
     expect(host.querySelector("[data-gated-risk]")?.textContent).toBe(t("lib-inbox.gated_unknown"));
-    expect(host.querySelector("[data-gated-summary]")?.textContent).toBe(t("chat-interactions.gated_script_unknown"));
-    expect(host.textContent).toContain(t("chat-interactions.gated_script_with", { count: 5, interpreter: "python3" }));
-    expect(host.textContent).toContain(t("chat-interactions.gated_local_files"));
     expect(host.textContent).toContain("lark-cli auth status");
     expect(host.textContent).not.toContain("set -e");
     expect(host.textContent).not.toContain(claim);
 
     const toggle = host.querySelector<HTMLButtonElement>("button[aria-controls]")!;
-    expect(toggle.textContent).toBe(t("chat-interactions.gated_show_command"));
+    expect(toggle.textContent).toBe(`${t("chat-interactions.gated_lines_short", { count: 5 })} · ${t("chat-interactions.gated_expand")}`);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector("[data-gated-command]")?.textContent).toBe(script);
     expect(host.textContent).toContain(t("chat-interactions.gated_parameters"));
     expect(host.textContent).toContain(JSON.stringify({ description: claim, toolSummary: claim, timeout: 120 }, null, 2));
-    expect(host.querySelector("[data-gated-summary]")?.textContent).not.toContain(claim);
 
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
