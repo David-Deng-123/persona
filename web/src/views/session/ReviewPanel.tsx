@@ -868,12 +868,12 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
           ref={(el) => {
             anchor.current = el;
           }}
-          className="flex w-full min-w-0 items-center gap-1.5 text-[12px] text-ink-2"
+          className="flex w-full min-w-0 items-center gap-1.5 text-label text-ink-2"
         >
           <button
             type="button"
             onClick={(e) => void openBaseBranches(e.currentTarget)}
-            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[8px] border border-line bg-surface px-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-hover"
+            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[8px] border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
             data-review-branch-base=""
             title={t("review.branch_base_header")}
           >
@@ -881,11 +881,11 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
             <span className="min-w-0 truncate">{baseBranchLabel}</span>
             <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
           </button>
-          <span className="text-[11px] text-ink-3" aria-hidden="true">→</span>
+          <span className="text-submeta text-ink-3" aria-hidden="true">→</span>
           <button
             type="button"
             onClick={(e) => void openTargetBranches(e.currentTarget)}
-            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[8px] border border-line bg-surface px-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-hover"
+            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[8px] border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
             data-review-branch-target=""
             title={t("review.branch_target_header")}
           >
@@ -893,7 +893,7 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
             <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
           </button>
           {against && (
-            <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3" title={base?.subject}>
+            <span className="min-w-0 flex-1 truncate text-submeta text-ink-3" title={base?.subject}>
               {against}
             </span>
           )}
