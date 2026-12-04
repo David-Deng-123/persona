@@ -709,6 +709,19 @@ func (s *Service) nameAgentRow(machine string, c *proto.Session) {
 	}
 }
 
+// agentManualTitle reads the user-set name from the same projection the apps see.
+func (s *Service) agentManualTitle(ctx context.Context, p assistantwire.SessionRef) string {
+	row, ok := s.rawAgentForNaming(ctx, p.MachineID, p.SessionID)
+	if !ok || row.Assistant {
+		return ""
+	}
+	s.nameAgentRow(p.MachineID, &row)
+	if row.TitleManual || row.TitleSource == proto.TitleSourceManual {
+		return row.Title
+	}
+	return ""
+}
+
 // Manual intent is recorded before contacting the node. A refused/uncertain rename
 // still stops background renaming; the prior displayed name is preserved on failure.
 func (s *Service) renameAgent(ctx context.Context, p RenameParams, c proto.Session) (json.RawMessage, error) {

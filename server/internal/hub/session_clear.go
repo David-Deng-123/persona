@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"context"
 	"net/http"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -30,6 +32,16 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 		}
 		if row.TitleManual || row.TitleSource == proto.TitleSourceManual {
 			p.Title = row.Title
+		}
+	}
+	if p.Title == "" {
+		// Codex reports native titles without manual provenance. The manager can have a newer title than the hub's list.
+		ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: p.SessionID}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		result, err := callAssistant(ctx, h.asstOf(h.sessionOwner(ref.MachineID, ref.SessionID)), assistantwire.AgentManualTitleMethod, ref)
+		cancel()
+		if err == nil {
+			p.Title = result.Title
 		}
 	}
 	out, ok := h.callNode(w, r, m, nodeproto.MethodSessionClear, p, 7*time.Minute, "rpc-errors.node_outdated", nil)

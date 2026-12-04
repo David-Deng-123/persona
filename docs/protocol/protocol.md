@@ -961,7 +961,8 @@ user messages — never when the command may still sit in the input box, and nev
 ## Clearing a terminal Agent's context
 
 `POST /api/v1/sessions/{mid}/{sid}/clear` takes no body or an empty JSON object. A full device can call it
-when the hub advertises `session_clear`. The hub forwards the session ID to the computer's `session.clear` RPC.
+when the hub advertises `session_clear`. The hub forwards the session ID and any known user-set title to the computer's
+`session.clear` RPC. If the hub's session list has no manual title, it asks the owning manager's naming ledger.
 The running Claude Code, Codex, or Antigravity Agent must be idle and have a known launcher in a terminal that
 Persona can restart. The restart reuses the pane, tab, workspace, working directory and launch settings.
 The new conversation starts without a first message or handoff.
@@ -6381,6 +6382,7 @@ The assistant's dedicated one-way events `kb.changed {kind,id,what}` and `kb.for
   The `session.turn_started`, `session.turn_ended` triage uses were already sent. When the user answers one of its questions or cards and it doesn't accept (not connected, or returned an error other than `gone`), the hub records the answer
   and sends `manager.action` again after its next snapshot (immediately if it wasn't connected, after 10 seconds if it returned an error), until it accepts, returns `gone` (this card / question no longer exists: answered, withdrawn, expired; no need to give it again), or the card would have expired anyway.
   Before `agents.start_params` / `agents.resume_params` the hub waits for it to connect (up to 60 seconds after the hub starts, 10 seconds after it disconnects); if it doesn't, the hub applies **Model configuration › Agents** itself.
+  `agents.manual_title {machine_id, session_id}` → `{title}` reads the user-set title for terminal Agent Clear Context. The title is empty for an automatically named Agent. The hub can still clear when an older manager does not answer this call.
   If the version it reports at handshake differs from the hub's (dev builds excepted), the hub logs a line: the two sides may disagree about who owns triage.
 - **Models** (moved from the hub into the manager 2026-11-05, `docs/assistant/model-config.md` ("Who owns models"), types in `assistantwire/models.go`):
   `/api/v1/model-config…`, `/api/v1/launchers…` (including quota `…/quota`) and `/api/v1/machines/{mid}/launchers…` are its routes, forwarded by the hub;

@@ -75,3 +75,47 @@ func TestSessionClearFeature(t *testing.T) {
 		t.Fatal("session_clear is missing from the Hub or Node capabilities")
 	}
 }
+
+func TestSessionClearKeepsCodexTitleFromNamingLedger(t *testing.T) {
+	const machine, session, customTitle = "box", "codex-original", "My Codex agent"
+	h := newTestHub(t)
+	calls := make(chan map[string]any, 1)
+	modelsNode(t, h, MachineConfig{ID: machine}, func(method string, params map[string]any) (any, error) {
+		switch method {
+		case "session.rename":
+			return map[string]bool{"ok": true}, nil
+		case nodeproto.MethodSessionClear:
+			calls <- params
+			return nodeproto.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: session}, nil
+		}
+		return nil, nil
+	})
+	connectAssistant(t, h, newDetachMemStore())
+	m := h.machineByID(machine)
+	raw := proto.Session{SessionID: session, Agent: "codex", Title: "Review the changelog", Status: proto.StatusIdle}
+	m.setSessions([]proto.Session{raw})
+
+	checkClear := func(t *testing.T, wantTitle string) {
+		t.Helper()
+		w := modelsRequest(h, http.MethodPost, "/api/v1/sessions/"+machine+"/"+session+"/clear", "{}")
+		if w.Code != http.StatusOK {
+			t.Fatalf("clear response = %d %s", w.Code, w.Body)
+		}
+		select {
+		case got := <-calls:
+			title, _ := got["title"].(string)
+			if got["session_id"] != session || title != wantTitle {
+				t.Fatalf("clear params = %v, want session %q and title %q", got, session, wantTitle)
+			}
+		default:
+			t.Fatal("session.clear was not forwarded")
+		}
+	}
+	t.Run("native title without provenance is omitted", func(t *testing.T) { checkClear(t, "") })
+	t.Run("manual title from the ledger is forwarded", func(t *testing.T) {
+		userRenamed(t, h, machine, session, customTitle)
+		// The hub can still have the raw Codex row when the manager has already saved the rename.
+		editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{raw} })
+		checkClear(t, customTitle)
+	})
+}
