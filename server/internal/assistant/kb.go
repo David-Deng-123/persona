@@ -234,6 +234,7 @@ func (s *Service) kbOpenLocked(ctx context.Context, set assistantwire.KBSettings
 	e := &kb.Engine{Store: k.store, Retries: &k.retries, Model: kbCounted("inbox.triage", s.kbModel("inbox.triage")), ModelFor: func(id string) kb.Model { return kbCounted(id, s.kbModel(id)) },
 		Owner: s.owner(ctx), Logf: s.logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, AttachmentDaysBySource: set.AttachmentDaysBySource, HandleKey: k.key, Index: s.kbIndexEntity, Unindex: s.kbUnindex, RecordingDaysFunc: s.recordingTextDaysNow, AudioDaysFunc: s.recordingAudioDaysNow, MinutesDaysFunc: s.minutesDaysNow, TranscriptionReady: s.transcriptionReadyCached, EarlierMeetingsInAnswers: true, Changed: s.kbChanged, MineObserved: s.kbObserveOwner,
 		Selection: s.kbSelectionNow, TopicsOn: s.kbTopicsNow,
+		ProjectsExistingOnly: func() bool { return set.ProjectsExistingOnly },
 		// All-day recordings: the recap time from the evening routine's (recording_host.go); their names and the day's
 		// push are the recording module's (recordingHook below).
 		DayRecapClock: s.eveningClock,
