@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -131,7 +132,7 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 }
 
 func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session string, assistant, guestHint bool, visibility assistantwire.ToolVisibilityDecision) (result []proto.Tool, resultErr error) {
-	if visibility.Mode == assistantwire.ToolVisibilityFailClosed {
+	if extwire.IsWebBundleReviewSession(session) || visibility.Mode == assistantwire.ToolVisibilityFailClosed {
 		return []proto.Tool{}, nil
 	}
 	defer func() {
@@ -245,6 +246,9 @@ func (s *Service) mcpCall(ctx context.Context, machine, session, name string, ar
 // mcpCallWithOrigin also takes the node's attested conversation origin. It is needed before assistant.send returns:
 // the manager's origin book is written from the returned session afterwards.
 func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool, origin string) proto.ToolResult {
+	if extwire.IsWebBundleReviewSession(session) {
+		return proto.TextResult(i18n.T(s.lang(ctx), "web-bundle.restricted_session"), true)
+	}
 	if res, refused := s.meetingRefuses(ctx, machine, session, name, assistant); refused {
 		return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
 	}
@@ -319,7 +323,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			}
 		}
 		if res, ok := s.ext.CallTool(ctx, callerMachine, session, name, args, assistant); ok {
-			return res
+			return s.inboxVisibilityToolResult(ctx, machine, session, origin, name, args, res)
 		}
 	}
 	if !assistant && isAgentTool(name) {
@@ -532,12 +536,17 @@ func (s *Service) isOwnTool(ctx context.Context, name string) bool {
 // full configuration; another machine gets otherMachineLark, which withholds credential-bearing configuration and
 // keeps only credential-free relay metadata.
 func (s *Service) assistantLark(ctx context.Context, machine string) (proto.AssistantLark, error) {
+	policy := s.commandGate.Policy()
 	if s.ext == nil {
-		return proto.AssistantLark{}, nil
+		return proto.AssistantLark{Policy: policy}, nil
 	}
 	cfg, err := s.ext.AssistantLark(ctx)
-	if err != nil || s.sameMachine(machine, s.settings(ctx).MachineID) {
+	if err != nil {
 		return cfg, err
+	}
+	cfg.Policy = policy
+	if s.sameMachine(machine, s.settings(ctx).MachineID) {
+		return cfg, nil
 	}
 	return otherMachineLark(cfg), nil
 }
@@ -549,7 +558,7 @@ func (s *Service) assistantLark(ctx context.Context, machine string) (proto.Assi
 // command gates, the extensions' MCP servers and the manager computer's profile stay here; that machine uses its
 // lark-cli's default profile, and an absolute bin is looked up there by its base name.
 func otherMachineLark(cfg proto.AssistantLark) proto.AssistantLark {
-	out := proto.AssistantLark{Rules: cfg.Rules}
+	out := proto.AssistantLark{Rules: cfg.Rules, Policy: cfg.Policy}
 	for _, g := range cfg.Gates {
 		if !g.Relay || g.BaseEnv == "" || g.SocketEnv == "" {
 			continue
