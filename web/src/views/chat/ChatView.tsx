@@ -72,7 +72,7 @@ import { scrollBehavior } from "../../ui/stream/motion";
 import { segmentChanges, shiftAbove, type SizeChange } from "./offscreen";
 import type { GlideOptions } from "./glide";
 import { AGENT_COMMANDS, Composer, type Outgoing } from "./Composer";
-import { agentCommands, openPickerCommand } from "../../lib/composer-commands";
+import { agentCommands, canClearTerminalSession, openPickerCommand } from "../../lib/composer-commands";
 import { IMAGE_LIMIT_CODE } from "../../lib/api-errors";
 import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
 import { canResendFailedTurn, compactResendSupport, failedTurnToResend, isImageLimitError, resolveFailedTurnPayload, type OutgoingPayload } from "../../lib/compact-resend";
@@ -589,6 +589,29 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
   const live = useTranscript(mid, sid, { starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant });
+  const hubFeatures = useStore((s) => s.features);
+  const sessionClearScope = `${mid}/${sid}`;
+  const sessionClearAvailable = Boolean(!assistant && !readOnlySession && !archivedHere && canClearTerminalSession(session, hubFeatures));
+  const [sessionClearingKey, setSessionClearingKey] = useState<string>();
+  const sessionClearing = sessionClearingKey === sessionClearScope;
+  const sessionClearInFlight = useRef<string | undefined>(undefined);
+  const runSessionClear = useCallback(async (confirm: boolean): Promise<boolean> => {
+    if (sessionClearInFlight.current === sessionClearScope) return true;
+    sessionClearInFlight.current = sessionClearScope;
+    setSessionClearingKey(sessionClearScope);
+    try {
+      const { clearTerminalSession } = await import("../../lib/session-clear");
+      return await clearTerminalSession(mid, sid, {
+        confirm,
+        embedded,
+        inPanel,
+        onInPlaceReset: () => live.reload?.(),
+      });
+    } finally {
+      if (sessionClearInFlight.current === sessionClearScope) sessionClearInFlight.current = undefined;
+      setSessionClearingKey((cur) => (cur === sessionClearScope ? undefined : cur));
+    }
+  }, [mid, sid, sessionClearScope, embedded, inPanel, live]);
   const isDirectionLeader = Boolean(assistant && !isMain && assistantInfo?.leaders?.includes(sid));
   const directionClearEligible = useStore((s) => Boolean(isDirectionLeader && !embedded && !chrome && session &&
     !s.readOnlySession && hubHas(s.features, DIRECTION_CLEAR_FEATURE)));
@@ -2062,6 +2085,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!out.edit && isClearCommand(out.text, out.images.length)) {
       if (clears) return clearMainContext(sid);
       if (directionClear.available || directionClear.busy || directionClear.checking) return directionClear.clear();
+      if (sessionClearAvailable || sessionClearing) return runSessionClear(false);
     }
     // /workflows opens the Agent's Background tasks panel at its latest workflow, as cindy's does (#5421): not words for it.
     // Not in a chat drawn inside a panel, whose page shows another session
@@ -3327,8 +3351,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the main conversation's /clear (#5095, lib/main-clear.ts) and every Persona conversation's /permissions (#6476)
   // /workflows opens this page's side panel: a chat drawn inside a panel (the Team panel's worker) does not offer it (#5421)
   const commands = useMemo(
-    () => (assistant ? [...(clears || directionClear.available ? mainCommands() : []), ...(session ? [permissionsCommand()] : [])] : agentCommands(AGENT_COMMANDS, session).filter((c) => !(embedded && c.text === WORKFLOWS_COMMAND))),
-    [assistant, clears, directionClear.available, session, embedded],
+    () => (assistant ? [...(clears || directionClear.available ? mainCommands() : []), ...(session ? [permissionsCommand()] : [])] : agentCommands(AGENT_COMMANDS, session, hubFeatures).filter((c) => !(embedded && c.text === WORKFLOWS_COMMAND))),
+    [assistant, clears, directionClear.available, session, hubFeatures, embedded],
   );
   // the permission picker after the + (#5324), where the mode can be switched: a Persona conversation whatever its state
   // (the hub applies it, #2416), an agent with modes while it runs; Plan mode is the + panel's check row. An agent that
@@ -3456,7 +3480,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Its background or subagent detail takes the side panel's space, rather than squeezing the mounted overview and losing its place.
   const overviewDetail = panelDrawn && (backgroundPanelOf(panel, mid, sid)?.from === "overview" || subagentPanel?.from === "overview");
   const isAssistant = Boolean(assistant || session?.assistant);
-  const composerDisabled = Boolean(offlineLine) || (!noRow && !hydrating && !sessionCan(session, "send"));
+  const composerDisabled = Boolean(offlineLine) || sessionClearing || (!noRow && !hydrating && !sessionCan(session, "send"));
   const childChat = embedded || session?.is_subagent || Boolean(embeddedSub);
   // The work browser can lack a terminal view even when the node advertises in-place Resume.
   const readOnlyContinue = !childChat && !isAssistant && !readOnlySession && !offlineLine && !refusedNoRow && !waitsFirst &&
@@ -3578,6 +3602,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         title={title}
         direction={directionName !== undefined && !isMain && !notFound}
         directionClear={directionClear.available || directionClear.busy ? directionClear : undefined}
+        sessionClear={sessionClearAvailable || sessionClearing ? { busy: sessionClearing, clear: () => runSessionClear(true) } : undefined}
         machineName={machineName}
         assistant={assistant}
         main={isMain}
@@ -3918,7 +3943,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           </>
         )}
         {pendingCards}
-        {directionClear.busy && <Loading label={t("assistant-assistantchat.direction_clear_working")} />}
+        {(directionClear.busy || sessionClearing) && <Loading label={t("assistant-assistantchat.direction_clear_working")} />}
         {directionClear.error && (
           <div
             key={directionClear.errorId}
@@ -4288,6 +4313,7 @@ export const Header = memo(function Header({
   panel: chrome,
   direction = false,
   directionClear,
+  sessionClear,
   hideTakeoverButtons = false,
   onTakeOver,
   onContinueTakeover,
@@ -4306,6 +4332,7 @@ export const Header = memo(function Header({
    *  conversation's own title, which the header does not show); ⋯ Rename does that, as the sidebar row's does. */
   direction?: boolean;
   directionClear?: { busy: boolean; clear: () => Promise<boolean> };
+  sessionClear?: { busy: boolean; clear: () => Promise<boolean> };
   siblings: Session[];
   onToggleSidebar?: () => void;
   onInterrupt: () => void;
@@ -4504,6 +4531,8 @@ export const Header = memo(function Header({
         ...assistantItems,
         ...(directionClear ? [{ key: "clear", label: t("assistant-assistantchat.clear"), icon: "retry" as const,
           disabled: directionClear.busy, onSelect: () => void directionClear.clear() }] : []),
+        ...(sessionClear ? [{ key: "clear", label: t("assistant-assistantchat.clear"), icon: "retry" as const,
+          disabled: sessionClear.busy, onSelect: () => void sessionClear.clear() }] : []),
         ...(!assistant && !main ? [{ key: "share", label: t("chat-chatview.share"), icon: "link" as const, onSelect: () => setSharingOpen(true) }] : []),
         ...(linkedTodo
           ? [
