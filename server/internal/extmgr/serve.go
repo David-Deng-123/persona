@@ -129,10 +129,12 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.connectorRoutes(api)
 	h.extensionRoutes(api)
 	h.webBundleRoutes(api)
+	h.notificationCategoryRoutes(api)
 	h.textLookupRoutes(api)
 	h.messagingRoutes(api)
 	h.adminExtensionRoutes(api) // with the old /api/v1/admin/plugins paths
 	h.subscriptionRoutes(api)
+	h.inboxTwinSettingsRoutes(api)
 	h.avatarRoutes(api)
 	h.mapTileRoutes(api)
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
@@ -495,7 +497,7 @@ func (h *Manager) requestHubCall(ctx context.Context, c extwire.HubCall) (extwir
 
 // Event takes the hub's extensions.* events (handled false: not one).
 func (h *Manager) Event(name string, params json.RawMessage) bool {
-	if name == extwire.EventWebBundleGrantRevoked {
+	if name == string(extwire.EventWebBundleGrantRevoked) {
 		var grant extwire.WebBundleGrantID
 		if json.Unmarshal(params, &grant) == nil && grant != "" {
 			h.webBundleUses.cancel(grant)
@@ -599,7 +601,7 @@ func (h *Manager) hubCall(ctx context.Context, method string, params json.RawMes
 		}
 		return h.completeLoopbackAuthCallback(ctx, cb)
 	case extwire.HubSettingsList:
-		return map[string]any{"settings": h.settingsList()}, nil
+		return map[string]any{"settings": h.settingsList(ctx)}, nil
 	case extwire.HubSettingsTool:
 		text, err := h.toolPersonaSettings(ctx, a.MachineID, a.SessionID, a.Arguments)
 		return map[string]any{"text": text}, err
@@ -715,6 +717,10 @@ func (h *Manager) report() extwire.Report {
 	}
 	if ps := h.extensions; ps != nil {
 		r.PushGradingDeclared = true
+		// The alert categories with their switches go to the hub in the default language; the per-request route
+		// answers the same rows localized for the caller (#13402).
+		r.NotifyCategoriesDeclared = true
+		r.NotifyCategories = h.alertCategories(context.Background(), i18n.Default)
 		for _, p := range ps.reg.List() {
 			if !p.Record.Enabled || p.Problem != "" {
 				continue
@@ -859,8 +865,14 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 	}
 	// Resolve the extension offer once and dispatch that exact value. A live registry/switch change between two
 	// lookups must not make the second lookup return the zero offeredTool (its ext is nil), which callMCPTool would
-	// dereference; if the single lookup misses, fall through to the built-in tools and finally handled=false.
+	// dereference; if the single lookup misses, fall through to the built-in tools and finally handled=false. The
+	// caller-space/guest policy attached by the assistant is enforced against this same resolved offer, so a
+	// contribution flipping unoffered→offered after the assistant's discovery check cannot execute an extension tool
+	// from a health/domain space or a guest (the authorization is part of this atomic dispatch decision).
 	if t, ok := h.offered(ctx, name, assistant); ok {
+		if !h.extensionCallAllowed(ctx, assistant) {
+			return proto.TextResult(name+" is not offered in this conversation", true), true
+		}
 		return h.callMCPTool(ctx, asker{machine, session}, t, args, assistant), true
 	}
 	switch {
