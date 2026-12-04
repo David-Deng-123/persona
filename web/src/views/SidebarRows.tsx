@@ -570,8 +570,12 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
     askOverviewSubagents(row.machine_id, row.session_id);
     go(to)(e);
   }, [row, go, to]);
-  // what sits at the row's end steps aside for the hover ⋯; the open row leaves room for its ⋯ instead
-  const aside = active ? undefined : "group-hover/row:invisible";
+  // Rows with an in-flow leading disclosure or trailing menu share one highlight container so active and hover pills
+  // cleanly wrap the chevron, row content and ⋯ action together instead of splitting them into separate pieces.
+  const unified = keepTrailing || Boolean(leading);
+  const overlayMenu = Boolean(onMenu) && !unified;
+  // what sits at the row's end steps aside only for an overlay hover ⋯; menu-less rows, in-flow menus and the open row keep it visible
+  const aside = overlayMenu && !active ? "group-hover/row:invisible" : undefined;
   // A 常驻 row's counts stay on screen while the ⋯ fades in beside them (#6214).
   const hintAside = keepTrailing ? undefined : aside;
   // Behind a prefix or beside a lead's full hint, the title keeps room for a few characters: secondary text gives way first.
@@ -632,9 +636,6 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const ultra = showState && ultracodeMarkShown(s);
   const RowTag = to ? "a" : "div";
   const inFill = useContext(InGroupFill);
-  // Rows with an in-flow leading disclosure or trailing menu share one highlight container so active and hover pills
-  // cleanly wrap the chevron, row content and ⋯ action together instead of splitting them into separate pieces.
-  const unified = keepTrailing || Boolean(leading);
   const destination = to ? {
     href: href(to),
     onClick: (event: React.MouseEvent) => { rememberSessionRow(row); go(to)(event); },
