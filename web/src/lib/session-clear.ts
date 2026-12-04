@@ -5,7 +5,7 @@ import { toast } from "../ui/atoms";
 import { api, errorText } from "./api";
 import { stripBase } from "./base";
 import { askConfirm } from "./node-ask";
-import { getPanel, openPanel } from "./panel";
+import { getPanel, openPanel, type Panel } from "./panel";
 import { navigate, parse, type Route } from "./router";
 import { refresh } from "./store";
 
@@ -18,10 +18,8 @@ export interface SessionClearResult {
 export interface ClearTerminalSessionOptions {
   /** Ask the user to confirm before clearing (used by the session menu; Composer palette already confirms). */
   confirm?: boolean;
-  /** The chat is embedded inside a lead's Team panel or a Side sessions panel. */
-  embedded?: boolean;
-  /** The chat is rendered inside a side panel (AgentPanel / TaskPanel). */
-  inPanel?: boolean;
+  /** The side panel where the clear started, if any. Null means an embedded chat with no open panel. */
+  panel?: Panel | null;
   /** Called when the server keeps the same session ID in place (e.g. Antigravity pane row). */
   onInPlaceReset?: () => void;
 }
@@ -52,24 +50,31 @@ export function navigateClearedSession(
   mid: string,
   oldSid: string,
   nextSid: string,
-  opts: { embedded?: boolean; inPanel?: boolean } = {},
+  sourcePanel?: Panel | null,
 ): void {
-  if (opts.embedded || opts.inPanel) {
-    const panel = getPanel();
-    if (panel?.kind === "agent" && panel.mid === mid && panel.sid === oldSid) {
-      openPanel({ ...panel, sid: nextSid }, { replace: true });
-      return;
-    }
-    if (panel?.kind === "team" && panel.mid === mid && panel.worker === oldSid) {
-      openPanel({ ...panel, worker: nextSid, at: undefined }, { replace: true });
-      return;
-    }
-    if (panel?.kind === "sides" && panel.mid === mid && panel.side === oldSid) {
-      openPanel({ ...panel, side: nextSid, at: undefined }, { replace: true });
-      return;
-    }
+  if (sourcePanel === undefined) {
+    navigate(clearedSessionRoute(mid, oldSid, nextSid, currentRoute()), true);
+    return;
   }
-  navigate(clearedSessionRoute(mid, oldSid, nextSid, currentRoute()), true);
+  // The user may have closed the panel or selected a different chat while the node was restarting.
+  if (!sourcePanel || getPanel() !== sourcePanel) return;
+  if (sourcePanel.kind === "task") {
+    openPanel({ ...sourcePanel, agent: { mid, sid: nextSid, awaitingLink: true } }, { replace: true });
+    return;
+  }
+  if (!("mid" in sourcePanel) || sourcePanel.mid !== mid) return;
+  switch (sourcePanel.kind) {
+    case "agent":
+    case "subagent":
+      if (sourcePanel.sid === oldSid) openPanel({ ...sourcePanel, sid: nextSid }, { replace: true });
+      return;
+    case "team":
+      openPanel({ ...sourcePanel, worker: nextSid, at: undefined }, { replace: true });
+      return;
+    case "sides":
+      openPanel({ ...sourcePanel, side: nextSid, at: undefined }, { replace: true });
+      return;
+  }
 }
 
 /** Clears an idle terminal Agent's context via the hub's `session_clear` endpoint.
@@ -108,7 +113,7 @@ export async function clearTerminalSession(
     }
     const nextSid = typeof res?.session_id === "string" && res.session_id ? res.session_id : sid;
     if (nextSid !== sid) {
-      navigateClearedSession(mid, sid, nextSid, { embedded: opts.embedded, inPanel: opts.inPanel });
+      navigateClearedSession(mid, sid, nextSid, opts.panel);
     } else {
       opts.onInPlaceReset?.();
     }

@@ -602,12 +602,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (sessionClearInFlight.current === sessionClearScope) return true;
     sessionClearInFlight.current = sessionClearScope;
     setSessionClearingKey(sessionClearScope);
+    const panel = embedded || inPanel ? getPanel() : undefined;
     try {
       const { clearTerminalSession } = await import("../../lib/session-clear");
       return await clearTerminalSession(mid, sid, {
         confirm,
-        embedded,
-        inPanel,
+        panel,
         onInPlaceReset: () => live.reload?.(),
       });
     } finally {
