@@ -96,7 +96,7 @@ import { heldSidesOf, useHeldVersion } from "../lib/use-child-sessions";
 import { NoComputers, useAddComputer } from "./machines/AddComputerEntry";
 import { BADGE_CLASS, DOT_CLASS, type GoFn, GroupCount, HISTORY_ICON, holdsRow, morePagesLabel, morePagesMenu, type NavPage, type NodeMenuFn, pageIconStyle, pageLabel, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup, useActiveKey, useGo, useGroupFoldItem, useNavPages } from "./SidebarParts";
 import { NavPageIcon } from "./extensions/NavPageIcon";
-import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, SubHeading, unreadShown } from "./SidebarRows";
+import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, SidebarFooterLink, SubHeading, unreadShown } from "./SidebarRows";
 import { SnapshotMenu, SnapshotNote } from "./SidebarSnapshot";
 import { GROUP_FILL, groupFill } from "./SidebarTree";
 import { GroupBranch, LooseSection, MachineSection, RepoMachineSection, SessionTally, ShellSpaceSection, type SpaceMenuFn, type WorkspaceTreeActions, SpaceSection, TodoTreeView } from "./SidebarTree";
@@ -504,9 +504,10 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       || pinnedTagGroups.some((g) => g.items.some((c) => activeKey === `j:${c.session_id}`))
       || recent.some((c) => activeKey === `j:${c.session_id}`),
   });
-  // 最近 folds on its own too (#6228): the choice is kept in this browser, and it opens by itself while it holds the
-  // open conversation, so folding never hides where a message lands. The Agents block's Recent uses another key.
-  const [recentFolded, toggleRecent] = useFolded("recent-chats", false, { holds: recent.some((c) => activeKey === `j:${c.session_id}`) });
+  // Recent reveals the current conversation or history without replacing the user's saved fold preference.
+  const [recentFolded, toggleRecent] = useFolded("recent-chats", false, {
+    holds: activeKey === "history" || recent.some((c) => activeKey === `j:${c.session_id}`),
+  });
   // Folded, the Persona chats heading and Recent's still say how many of the chats they hide are Unread (#13425), with
   // the folded tally the Agents list's groups use (StateTally); open, each row marks its own. The rows are the store's,
   // which the seen outbox already holds seen (lib/store.ts holdSeen), so a chat just opened is not counted
@@ -521,7 +522,9 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   ];
   const leaderTotal = visibleSectionCounts(counts, directions.map((d) => d.id), visibleChatIds);
   const hasSubgroups = directions.length > 0 || hasPinnedTags;
+  if (allChats && (personaFolded || (hasSubgroups && recentFolded))) setAllChats(null);
   const { nav, track, reg, hover, hoverOver, highlight } = useGlide(activeKey);
+  const historyRef = useMemo(() => reg("history"), [reg]);
   const go = useGo(onNavigate);
 
   // A conversation-backed lead's row is unchanged. An external one reuses that row, but opens only its actual outside
@@ -553,15 +556,27 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={conversationPage(c.session_id, c.machine_id, c.manager)} go={go} label={conversationTitle(c)} arrangeId={c.session_id} hint={hint} hintFull keepTrailing={Boolean(hint)} showState={false} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} />;
   };
 
-  // All Persona chats: the last row of the recent chats' fill, or a row of its own beside the 常驻 groups
-  const allChatsRow = assistant ? (
-    <NavRow k="history" reg={reg} hover={hover} active={activeKey === "history" || allChats !== null} to={{ name: "history" }} go={openAllChats} icon="list"
-        label={t("sidebar.all_chats")}
-        hintCount={unarchived > 0 ? {
-          n: unarchived,
-          label: t("sidebar.unarchived_chat_count", { count: unarchived }),
-        } : undefined} />
-  ) : null;
+  const historyRoute: Route = { name: "history" };
+  const allChatsCount = unarchived > 0 && <GroupCount n={unarchived} label={t("sidebar.unarchived_chat_count", { count: unarchived })} className="ml-auto shrink-0" />;
+  const recentContent = (
+    <>
+      {recent.map(recentRow)}
+      <SidebarFooterLink
+        ref={historyRef}
+        label={t("sidebar.view_all_chats")}
+        href={href(historyRoute)}
+        onClick={openAllChats(historyRoute)}
+        onMouseEnter={() => hover("history")}
+        onFocus={() => hover("history")}
+        onBlur={() => hover(null)}
+        aria-current={activeKey === "history" || allChats !== null ? "page" : undefined}
+        aria-haspopup={narrow ? undefined : "dialog"}
+      >
+        {allChatsCount}
+      </SidebarFooterLink>
+    </>
+  );
+  const arrangeRecent = hasPinnedTags ? {} : { onPointerDown: arrangeDown, onPointerEnter: preloadHoldArrange };
 
   const mainChat = { active: activeKey === "persona", go, main: assistant?.main ? (conversationOf(assistant.main) ?? mainConversation) : mainConversation, chord: bindings.persona, waiting: mainWaiting.count, onMenu: onMainMenu };
   return (
@@ -656,7 +671,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               </>
             }
           >
-            {/* one list of chats starts at the title's edge; with 常驻 chats or pinned tag groups the subgroups sit a level in */}
+            {/* A flat list starts at the title's edge. Pinned directions, tags and Recent sit a level in. */}
             <div className={hasSubgroups ? "sidebar-indent" : undefined}>
               <SidebarDirectionsSection directions={directions} nameOf={directionName} renderRow={directionRow} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
               {editingTagGroups && tagFiltersSupported && (
@@ -668,40 +683,35 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                 <Suspense fallback={null}>
                   <SidebarTagGroups
                     groups={pinnedTagGroups}
-                    recent={recent}
                     isGroupFolded={isTagGroupFolded}
                     onToggleGroup={toggleTagGroup}
-                    recentFolded={recentFolded}
-                    onToggleRecent={toggleRecent}
                     counts={counts}
                     renderRow={recentRow}
-                    allChatsRow={allChatsRow}
                   />
                 </Suspense>
-              ) : (
+              ) : null}
+              {hasSubgroups ? (
                 <>
-                  {recent.length > 0 && (directions.length === 0 ? (
-                    // with no 常驻 chats there is one list, on a group's fill as the Agents' groups are; All Persona chats is its
-                    // last row
-                    <InGroupFill.Provider value>
-                      <div className={GROUP_FILL} onPointerDown={arrangeDown} onPointerEnter={preloadHoldArrange}>
-                        {recent.map(recentRow)}
-                        {allChatsRow}
-                      </div>
-                    </InGroupFill.Provider>
-                  ) : (
-                    <>
-                      <SubHeading label={t("sidebar.recent_chats")} folded={recentFolded} onToggle={toggleRecent} help={t("sidebar.recent_chats_help")} tally={recentFolded && <UnreadTally n={unreadRecent} />} />
-                      <Collapse open={!recentFolded} sidebarFold>
-                        <div className="sidebar-indent" inert={recentFolded || undefined} onPointerDown={arrangeDown} onPointerEnter={preloadHoldArrange}>
-                          {recent.map(recentRow)}
-                        </div>
-                      </Collapse>
-                    </>
-                  ))}
-                  {(directions.length > 0 || recent.length === 0) && allChatsRow}
+                  <SubHeading
+                    label={t("sidebar.recent_chats")}
+                    folded={recentFolded}
+                    onToggle={toggleRecent}
+                    description={t("sidebar.recent_chats_help")}
+                    tally={recentFolded && <><UnreadTally n={unreadRecent} />{allChatsCount}</>}
+                  />
+                  <Collapse open={!recentFolded} sidebarFold>
+                    <div className="sidebar-indent" inert={recentFolded || undefined} {...arrangeRecent}>
+                      {recentContent}
+                    </div>
+                  </Collapse>
                 </>
-              )}
+              ) : recent.length > 0 ? (
+                <InGroupFill.Provider value>
+                  <div className={GROUP_FILL} {...arrangeRecent}>
+                    {recentContent}
+                  </div>
+                </InGroupFill.Provider>
+              ) : recentContent}
             </div>
           </Section>
           </div>
