@@ -37,15 +37,13 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 			p.Title = row.Title
 		}
 	}
-	if p.Title == "" {
-		// Codex reports native titles without manual provenance. The manager can have a newer title than the hub's list.
-		ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		result, err := callAssistant(ctx, h.asstOf(h.sessionOwner(ref.MachineID, ref.SessionID)), assistantwire.AgentManualTitleMethod, ref)
-		cancel()
-		if err == nil {
-			p.Title = result.Title
-		}
+	// The manager can have a newer manual title even when the hub's cached row is also marked manual.
+	ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	result, err := callAssistant(ctx, h.asstOf(h.sessionOwner(ref.MachineID, ref.SessionID)), assistantwire.AgentManualTitleMethod, ref)
+	cancel()
+	if err == nil && result.Title != "" {
+		p.Title = result.Title
 	}
 	out, ok := h.callNode(w, r, m, nodeproto.MethodSessionClear, p, 7*time.Minute, "rpc-errors.node_outdated", nil)
 	if ok {

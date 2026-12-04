@@ -119,4 +119,10 @@ func TestSessionClearKeepsCodexTitleFromNamingLedger(t *testing.T) {
 		editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{raw} })
 		checkClear(t, customTitle)
 	})
+	t.Run("rename wins over a cached manual title", func(t *testing.T) {
+		raw.Title, raw.TitleManual, raw.TitleSource = customTitle, true, proto.TitleSourceManual
+		editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{raw} })
+		userRenamed(t, h, machine, session, "Second title")
+		checkClear(t, "Second title")
+	})
 }

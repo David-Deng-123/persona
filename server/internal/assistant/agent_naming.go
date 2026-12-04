@@ -48,6 +48,8 @@ type agentNameRecord struct {
 	Failures        int       `json:"failures,omitempty"`
 	LastFailure     string    `json:"last_failure,omitempty"`
 	NextAttempt     time.Time `json:"next_attempt,omitempty"`
+	// ReplacesManualTitle says RawTitle was a manual title when the rename in the app succeeded.
+	ReplacesManualTitle bool `json:"replaces_manual_title,omitempty"`
 	// NoDialogue* record the session activity observed when naming found no dialogue yet, so background naming
 	// waits for new transcript activity instead of burning permanent Failures or repeating logs (#22224).
 	NoDialogueRev       int64     `json:"no_dialogue_rev,omitempty"`
@@ -667,7 +669,9 @@ func (s *Service) agentDisplay(machine string, c proto.Session) (string, proto.T
 		}
 		return r.Title, proto.TitleSourceAuto
 	}
-	if c.TitleManual || c.TitleSource.String() == "manual" {
+	// Use the successful app rename while the node still reports the manual title it replaced.
+	if (c.TitleManual || c.TitleSource == proto.TitleSourceManual) &&
+		(!r.Manual || !r.ReplacesManualTitle || r.RawTitle != c.Title) {
 		return "", proto.TitleSourceUnknown
 	}
 	if r.Title == "" && r.InitialTitle != "" {
@@ -729,6 +733,13 @@ func (s *Service) renameAgent(ctx context.Context, p RenameParams, c proto.Sessi
 	tab, _ := p.Params["tab_name"].(string)
 	manualTitle := strings.TrimSpace(title) != ""
 	manualTab := strings.TrimSpace(tab) != "" && c.HerdrTabName() != ""
+	raw := c
+	if manualTitle && s.fleetOn() {
+		// The app's row can already show an earlier ledger rename while the node still reports the old title.
+		if row, ok := s.rawAgentForNaming(ctx, p.MachineID, p.SessionID); ok {
+			raw = row
+		}
+	}
 	key := agentNameKey(p.MachineID, p.SessionID)
 	b := &s.agentNames
 	if manualTitle || manualTab {
@@ -761,7 +772,8 @@ func (s *Service) renameAgent(ctx context.Context, p RenameParams, c proto.Sessi
 		b.mu.Lock()
 		r := b.records[key]
 		r.Title = title
-		r.RawTitle = c.Title
+		r.RawTitle = raw.Title
+		r.ReplacesManualTitle = raw.TitleManual || raw.TitleSource == proto.TitleSourceManual
 		r.Manual, r.Requested = true, false // also when a requested name landed while the node was renaming
 		err := s.putAgentNameLocked(ctx, key, r)
 		b.mu.Unlock()

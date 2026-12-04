@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,6 +72,7 @@ func TestSessionClearClaude(t *testing.T) {
 	if !strings.Contains(resume, "--resume "+id) || n.transcriptPath(sidA) == "" || n.transcriptPath(id) != "" {
 		t.Fatalf("resume report or transcript continuity is incorrect: %s", resume)
 	}
+	checkRenamedClearTitle(t, n, id)
 }
 
 func clearCodexNode(t *testing.T) (*Node, *fakeHerdr, string, string) {
@@ -110,6 +112,55 @@ func TestSessionClearCodex(t *testing.T) {
 	if strings.Contains(args, " resume ") {
 		t.Errorf("fresh Codex resumed a thread: %s", args)
 	}
+}
+
+func TestSessionClearCodexCanBeRenamed(t *testing.T) {
+	n, f, home, cwd := clearCodexNode(t)
+	codexHome := filepath.Join(home, ".codex")
+	index := filepath.Join(codexHome, "session_index.jsonl")
+	oldNames := `{"id":"` + sidB + `","thread_name":"My agent"}` + "\n" +
+		`{"id":"` + switchedThread + `","thread_name":"Automatic title"}` + "\n"
+	writeFile(t, index, oldNames)
+	codexComesUp(t, f, home, clearPaneID, true)
+	id := checkClearResult(t, n, f, sidB, cwd, switchedThread)
+	checkTitle := func(want string) {
+		t.Helper()
+		if row := paneRow(t, n, id); row.Title != want || !row.TitleManual || row.TitleSource != proto.TitleSourceManual {
+			t.Fatalf("title = %q (%v, manual=%v), want manual title %q", row.Title, row.TitleSource, row.TitleManual, want)
+		}
+	}
+	checkTitle("My agent")
+
+	n.codices = newCodexRegistry()
+	n.codices.scan = func() []codexProcess { return nil }
+	remote, _ := connectRemoteFixture(t, n, codexHome, "rename", id)
+	remote.mu.Lock()
+	remote.response = func(method string, params map[string]any) (any, bool) {
+		if method != "thread/name/set" {
+			return nil, false
+		}
+		entry, _ := json.Marshal(map[string]any{"id": params["threadId"], "thread_name": params["name"]})
+		if err := os.WriteFile(index, append(append([]byte(oldNames), entry...), '\n'), 0o600); err != nil {
+			return &codexError{Code: -32603, Message: err.Error()}, true
+		}
+		return map[string]any{}, true
+	}
+	remote.mu.Unlock()
+	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "New custom title"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := threadTitle(codexHome, id); got != "New custom title" {
+		t.Fatalf("Codex index title = %q", got)
+	}
+	checkTitle("New custom title")
+
+	remote.mu.Lock()
+	remote.reject = "thread/name/set"
+	remote.mu.Unlock()
+	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "Rejected title"}); err == nil {
+		t.Fatal("refused rename was accepted")
+	}
+	checkTitle("New custom title")
 }
 
 func TestSessionClearCodexLazyThread(t *testing.T) {
@@ -185,6 +236,20 @@ func TestSessionClearAgy(t *testing.T) {
 		}
 		return false
 	})
+	checkRenamedClearTitle(t, n, id)
+}
+
+func checkRenamedClearTitle(t *testing.T, n *Node, id string) {
+	t.Helper()
+	if row := paneRow(t, n, id); row.Title != "My agent" || row.TitleSource != proto.TitleSourceManual {
+		t.Fatalf("clear title = %q (%v)", row.Title, row.TitleSource)
+	}
+	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "New custom title"}); err != nil {
+		t.Fatal(err)
+	}
+	if row := paneRow(t, n, id); row.Title != "New custom title" || row.TitleSource != proto.TitleSourceManual {
+		t.Fatalf("renamed title = %q (%v)", row.Title, row.TitleSource)
+	}
 }
 
 func TestSessionClearRefusals(t *testing.T) {
