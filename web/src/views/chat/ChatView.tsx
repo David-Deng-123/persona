@@ -421,7 +421,7 @@ export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
   return <ApprovalHostChat.Provider value={props}><ActiveChatView {...props} /></ApprovalHostChat.Provider>;
 }
 
-function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, panel: chrome, terminalAvailable, banner, offline, mainCache, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
+function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, embeddedPanel, panel: chrome, terminalAvailable, banner, offline, mainCache, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
   mid: string;
   sid: string;
   assistant?: boolean;
@@ -439,6 +439,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   embedded?: boolean;
   /** A task's or an Agent's side panel (TaskPanel, AgentPanel): the header is the panel's (PanelChrome). */
   panel?: PanelChrome;
+  /** The SidePanel that owns an embedded chat with its own header. */
+  embeddedPanel?: "team" | "sides" | "subagent";
   /** The work browser has verified that this session has an interactive pane. Standalone chats use their existing policy. */
   terminalAvailable?: boolean;
   /** Under the header: the assistant page's manager switcher (docs/assistant/managers.md "Clients"). */
@@ -598,11 +600,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [sessionClearingKey, setSessionClearingKey] = useState<string>();
   const sessionClearing = sessionClearingKey === sessionClearScope;
   const sessionClearInFlight = useRef<string | undefined>(undefined);
+  const clearPanelKind = chrome?.kind ?? embeddedPanel;
   const runSessionClear = useCallback(async (confirm: boolean): Promise<boolean> => {
     if (sessionClearInFlight.current === sessionClearScope) return true;
     sessionClearInFlight.current = sessionClearScope;
     setSessionClearingKey(sessionClearScope);
-    const panel = embedded || inPanel ? getPanel() : undefined;
+    const activePanel = clearPanelKind ? getPanel() : undefined;
+    const panel = clearPanelKind && activePanel?.kind !== clearPanelKind ? null : activePanel;
     try {
       const { clearTerminalSession } = await import("../../lib/session-clear");
       return await clearTerminalSession(mid, sid, {
@@ -614,7 +618,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (sessionClearInFlight.current === sessionClearScope) sessionClearInFlight.current = undefined;
       setSessionClearingKey((cur) => (cur === sessionClearScope ? undefined : cur));
     }
-  }, [mid, sid, sessionClearScope, embedded, inPanel, live]);
+  }, [mid, sid, sessionClearScope, clearPanelKind, live]);
   const isDirectionLeader = Boolean(assistant && !isMain && assistantInfo?.leaders?.includes(sid));
   const directionClearEligible = useStore((s) => Boolean(isDirectionLeader && !embedded && !chrome && session &&
     !s.readOnlySession && hubHas(s.features, DIRECTION_CLEAR_FEATURE)));

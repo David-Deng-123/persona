@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closePanel, getPanel, getPanelHistory, openPanel, panelOpener, type Panel } from "./panel";
 import { navigate } from "./router";
-import { navigateClearedSession } from "./session-clear";
+import { clearedSessionRoute, navigateClearedSession } from "./session-clear";
 
 vi.mock("./router", async (importOriginal) => ({
   ...await importOriginal<typeof import("./router")>(),
@@ -15,6 +15,11 @@ afterEach(() => {
 });
 
 describe("following the replacement after Clear Context", () => {
+  it("keeps the Agent open in Messages when it is on the page instead of in the side panel", () => {
+    expect(clearedSessionRoute("box", "old", "fresh", { name: "messages", path: ["coding", "box", "old"] }))
+      .toEqual({ name: "messages", path: ["coding", "box", "fresh"] });
+  });
+
   it("keeps the to-do panel and selects the new Agent before its task link arrives", () => {
     const previous: Panel = { kind: "link", url: "https://example.com" };
     openPanel(previous);

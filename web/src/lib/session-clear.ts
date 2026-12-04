@@ -36,6 +36,9 @@ export function clearedSessionRoute(mid: string, oldSid: string, nextSid: string
     const { at: _at, ...rest } = current;
     return { ...rest, sid: nextSid };
   }
+  if (current?.name === "messages" && current.path?.[0] === "coding" && current.path[1] === mid && current.path[2] === oldSid) {
+    return { ...current, path: ["coding", mid, nextSid] };
+  }
   return { name: "session", mid, sid: nextSid };
 }
 
