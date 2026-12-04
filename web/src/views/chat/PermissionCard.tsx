@@ -319,10 +319,12 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
   const command = typeof input.command === "string" ? input.command : "";
   const parameters = command ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== "command")) : input;
   const hasParameters = Object.keys(parameters).length > 0;
+  const risk = summary.risk;
+  const trustedSummary = !summary.script && (risk === "read" || risk === "write") ? ix.summary?.trim() ?? "" : "";
+  const showTrustedSummary = Boolean(trustedSummary && (!command || trustedSummary !== command.trim()));
   const exactLines = command ? command.split("\n") : [];
   const previewPool = command ? command.replace(/\n+$/, "").split("\n") : [];
   const lineCount = summary.line_count || previewPool.length;
-  const expandable = previewPool.length > 2 || hasParameters;
   const firstPrimary = previewPool.findIndex((line) => isPrimaryScriptLine(line, summary.references));
   const firstMeaningful = firstPrimary >= 0
     ? firstPrimary
@@ -332,15 +334,18 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
     });
   const previewStart = firstMeaningful >= 0 ? Math.min(firstMeaningful, Math.max(0, previewPool.length - 2)) : 0;
   const previewLines = previewPool.slice(previewStart, previewStart + 2);
-  const fadePreview = !open && previewPool.length > 2;
-  const risk = summary.risk;
+  const previewDiffers = command !== "" && previewLines.join("\n") !== command;
+  const shortExact = command !== "" && exactLines.length <= 2 && previewPool.length <= 2 && previewStart === 0 && !hasParameters;
+  const expandable = hasParameters || (!shortExact && (previewPool.length > 2 || previewDiffers));
+  const showExactCommand = Boolean(command && (open || shortExact));
+  const fadePreview = !showExactCommand && previewPool.length > 2;
   const riskTone = risk === "read" ? "text-ink-3" : risk === "write" ? "text-ink-2" : "text-attention";
   const refsLabel = summary.references?.length
     ? summary.references.join(" · ")
     : summary.interpreters?.length
       ? formatList(summary.interpreters)
       : "";
-  const hasBody = Boolean(command || ix.summary || (open && hasParameters));
+  const hasBody = Boolean(command || showTrustedSummary || (open && hasParameters));
 
   return (
     <div ref={disclosure} className="min-w-0 scroll-mb-12 overflow-hidden rounded-[10px] bg-inset shadow-hairline">
@@ -379,14 +384,27 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
       </div>
       {hasBody && (
         <div id={detailsID} className="px-3 pb-2.5">
+          {showTrustedSummary && (
+            <p
+              data-gated-trusted-summary
+              className={cx("text-label leading-relaxed whitespace-pre-wrap text-ink", command && "mb-1.5")}
+            >
+              {trustedSummary}
+            </p>
+          )}
           {command ? (
-            open ? (
+            showExactCommand ? (
               <pre
                 data-gated-command
-                className="max-h-56 overflow-auto font-mono text-label leading-[1.6] whitespace-pre"
+                className={cx(
+                  "overflow-x-auto font-mono text-label leading-[1.6] whitespace-pre",
+                  open && "max-h-56 overflow-y-auto",
+                )}
               >
                 {exactLines.map((line, i) => {
-                  const primary = firstPrimary >= 0 && isPrimaryScriptLine(line, summary.references);
+                  const primary = firstPrimary >= 0
+                    ? isPrimaryScriptLine(line, summary.references)
+                    : !open && i === 0;
                   return (
                     <span key={i} className={primary ? "text-ink" : "text-ink-2"}>
                       {line}
@@ -414,8 +432,6 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
                 })}
               </pre>
             )
-          ) : ix.summary ? (
-            <pre className="max-h-48 overflow-auto font-mono text-label leading-[1.6] whitespace-pre-wrap text-ink-2">{ix.summary}</pre>
           ) : null}
           {open && hasParameters && (
             <div className="mt-2 border-t border-line pt-2">

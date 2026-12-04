@@ -113,4 +113,48 @@ describe("gated command permission card", () => {
     act(() => allow.click());
     expect(host.textContent).toContain(t("approval-impact.confirm"));
   });
+
+  it("shows a trusted node-generated summary alongside an ID-only classified command, without promoting unknown summaries", () => {
+    const trusted = 'Reply to Alex in #release-notes: "Shipped v2"';
+    const command = "lark-cli im +messages-reply --message-id om_123 --text 'Shipped v2'";
+    act(() => root.render(<PermissionBody ix={{
+      ...base,
+      summary: trusted,
+      tool_input: { command },
+      gated_command: { risk: "write", references: ["lark-cli im +messages-reply"], line_count: 1 },
+    }} />));
+    expect(host.querySelector("[data-gated-trusted-summary]")?.textContent).toBe(trusted);
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(command);
+
+    act(() => root.render(<PermissionBody ix={{
+      ...base,
+      summary: claim,
+      tool_input: { command },
+      gated_command: { risk: "unknown", references: ["lark-cli im +messages-reply"], line_count: 1 },
+    }} />));
+    expect(host.querySelector("[data-gated-trusted-summary]")).toBeNull();
+    expect(host.textContent).not.toContain(claim);
+  });
+
+  it("preserves exact trailing newlines for short raw commands directly or via expand", () => {
+    const oneLineWithNewline = "lark-cli auth status\n";
+    act(() => root.render(<PermissionBody ix={{
+      ...base,
+      tool_input: { command: oneLineWithNewline },
+      gated_command: { risk: "read", references: ["lark-cli auth status"], line_count: 1 },
+    }} />));
+    expect(host.querySelector("button[aria-controls]")).toBeNull();
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(oneLineWithNewline);
+
+    const twoLinesWithNewline = "lark-cli docs +update --doc d1\necho done\n";
+    act(() => root.render(<PermissionBody ix={{
+      ...base,
+      tool_input: { command: twoLinesWithNewline },
+      gated_command: { risk: "write", references: ["lark-cli docs +update"], line_count: 2 },
+    }} />));
+    const toggle = host.querySelector<HTMLButtonElement>("button[aria-controls]")!;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    expect(host.querySelector("[data-gated-command]")?.textContent).toBe(twoLinesWithNewline);
+  });
 });
