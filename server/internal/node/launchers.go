@@ -338,7 +338,7 @@ func launcherRCStamp() string {
 // they are on the PATH, then pi, the Cursor CLI, the Antigravity CLI and its aliases (workagent.go).
 // settings holds the Claude aliases' and scripts' own --settings by name (launcher_settings.go).
 // The shell runs an alias even when the helper lists that name too.
-// scripts: where each PATH launcher is, including Claude wrappers the helper lists.
+// scripts: where each standalone PATH launcher is. The probe resolves helper names through the shell.
 func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]string, settings, scripts map[string]string) {
 	body, _ := launcherOutput(out)
 	helper, rest, _ := strings.Cut(body, "\x1d")
@@ -384,18 +384,14 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 	}
 	pathList, pathSettings, scripts := pathLaunchers(pathVar, taken)
 	for _, l := range pathList {
-		l.Path = scriptShown(scripts[l.Name], userHome())
 		if i, listed := helperRows[l.Name]; listed {
-			// A name printed by the helper can still resolve to the file on PATH.
+			// Keep the helper's public identity for saved opt-ins. The PATH file can still supply its settings.
 			list[i].ConfigDir = l.ConfigDir
 			list[i].QuotaScope = l.QuotaScope
-			if l.Agent == "" { // Claude wrapper: keep the helper's gateway and model metadata.
-				list[i].Source, list[i].Path, list[i].ShellKind = l.Source, l.Path, ""
-			} else {
-				delete(scripts, l.Name)
-			}
+			delete(scripts, l.Name)
 			continue
 		}
+		l.Path = scriptShown(scripts[l.Name], userHome())
 		list = append(list, l)
 	}
 	maps.Copy(settings, pathSettings)
