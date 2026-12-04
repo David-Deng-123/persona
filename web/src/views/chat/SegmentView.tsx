@@ -694,7 +694,7 @@ export const SegmentView = memo(function SegmentView({
               type="button"
               aria-expanded={reviewOpen}
               onClick={() => setReviewOpen((v) => !v)}
-              className="flex w-full items-center gap-2 text-left text-[12px] text-ink-2 transition-colors hover:text-ink"
+              className="flex w-full items-center gap-2 text-left text-label text-ink-2 transition-colors hover:text-ink"
             >
               <Icon name="eye" size={13} stroke={2} className="shrink-0 text-ink-3" />
               <span className="min-w-0 flex-1 truncate">
