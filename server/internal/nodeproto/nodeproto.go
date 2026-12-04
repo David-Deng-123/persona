@@ -396,19 +396,6 @@ const OwnerLines = "owner_lines_v1"
 // MarkdownCloseout means the node recognizes the terminal-readable work report as well as archived XML.
 const MarkdownCloseout = "closeout.markdown.v1"
 
-// SessionClearParams identifies the terminal Agent. Title is the hub's current custom title, when known.
-type SessionClearParams struct {
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-}
-
-// SessionClearResult identifies the fresh conversation and the row it replaced.
-type SessionClearResult struct {
-	OK                bool   `json:"ok"`
-	SessionID         string `json:"session_id"`
-	PreviousSessionID string `json:"previous_session_id"`
-}
-
 // Announced is what a node built from this code announces.
 var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, CreationReceipt, PersonaContracts, ManagerUpdateInventory, MCPWait, Sessions, SessionExists, SessionEchoStatus, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, OwnerLines}
 

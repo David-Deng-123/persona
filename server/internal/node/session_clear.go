@@ -8,11 +8,12 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type sessionClearLaunch struct {
@@ -35,8 +36,8 @@ func clearUnsupported(reason string) error {
 
 // clearSession replaces an idle terminal conversation in its own pane. The previous transcript stays available
 // under its original identity. Once the quit starts, the restart and recovery have their own deadline.
-func (n *Node) clearSession(ctx context.Context, id, title string) (nodeproto.SessionClearResult, error) {
-	result := nodeproto.SessionClearResult{}
+func (n *Node) clearSession(ctx context.Context, id, title string) (devicewire.SessionClearResult, error) {
+	result := devicewire.SessionClearResult{}
 	if id == "" {
 		return result, clearUnsupported("a terminal Agent session is required")
 	}
@@ -118,7 +119,7 @@ func (n *Node) clearSession(ctx context.Context, id, title string) (nodeproto.Se
 	if err != nil {
 		return result, err
 	}
-	return nodeproto.SessionClearResult{OK: true, SessionID: newID, PreviousSessionID: id}, nil
+	return devicewire.SessionClearResult{OK: true, SessionID: wireids.SessionID(newID), PreviousSessionID: wireids.SessionID(id)}, nil
 }
 
 func (n *Node) checkClearIdle(ctx context.Context, id string, a host.Agent, h host.Host) error {

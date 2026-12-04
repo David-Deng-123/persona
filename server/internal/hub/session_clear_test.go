@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -31,7 +32,7 @@ func TestSessionClearRoute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHub(t)
 			calls := make(chan map[string]any, 1)
-			want := nodeproto.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: "original"}
+			want := devicewire.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: "original"}
 			modelsNode(t, h, MachineConfig{ID: "box"}, func(method string, p map[string]any) (any, error) {
 				if method == nodeproto.MethodSessionClear {
 					calls <- p
@@ -60,7 +61,7 @@ func TestSessionClearRoute(t *testing.T) {
 				}
 			}
 			if w.Code == http.StatusOK {
-				var got nodeproto.SessionClearResult
+				var got devicewire.SessionClearResult
 				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got != want {
 					t.Fatalf("got %+v, want %+v (decode: %v)", got, want, err)
 				}
@@ -86,7 +87,7 @@ func TestSessionClearKeepsCodexTitleFromNamingLedger(t *testing.T) {
 			return map[string]bool{"ok": true}, nil
 		case nodeproto.MethodSessionClear:
 			calls <- params
-			return nodeproto.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: session}, nil
+			return devicewire.SessionClearResult{OK: true, SessionID: "fresh", PreviousSessionID: session}, nil
 		}
 		return nil, nil
 	})

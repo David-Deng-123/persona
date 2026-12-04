@@ -41,6 +41,7 @@ import (
 	"github.com/nwverse/persona/server/internal/streams"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type Node struct {
@@ -1361,7 +1362,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			p.Text, params = noted, withParam(params, "text", noted)
 		}
 	}
-	clearPreviousID := p.SessionID
+	clearPreviousID := wireids.SessionID(p.SessionID)
 	if isCodexWaitID(p.SessionID) && (strings.HasPrefix(method, "session.") || strings.HasPrefix(method, "terminal.")) {
 		// A Codex opened with no first message (codex_waiting.go): the thread it became since the client looked, or
 		// what its row answers while it waits.
@@ -1486,7 +1487,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ctx = withSessionRoute(ctx, route)
 	}
 	if method == nodeproto.MethodSessionClear {
-		var clear nodeproto.SessionClearParams
+		var clear devicewire.SessionClearParams
 		if err := json.Unmarshal(params, &clear); err != nil {
 			return nil, err
 		}

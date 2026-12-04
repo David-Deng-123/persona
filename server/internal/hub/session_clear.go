@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
@@ -24,8 +26,9 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusBadRequest, i18n.Err("rpc-errors.clear_bad_request"))
 		return
 	}
-	p := nodeproto.SessionClearParams{SessionID: r.PathValue("sid")}
-	if row, ok := m.session(p.SessionID); ok {
+	sid := r.PathValue("sid")
+	p := devicewire.SessionClearParams{SessionID: wireids.SessionID(sid)}
+	if row, ok := m.session(sid); ok {
 		if row.Assistant || row.Archived || m.isAssistant(row) || row.ReadOnlyReason != "" {
 			writeErrCode(w, http.StatusConflict, proto.CodeClearUnsupported, i18n.Err("rpc-errors.clear_unsupported"))
 			return
@@ -36,7 +39,7 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	if p.Title == "" {
 		// Codex reports native titles without manual provenance. The manager can have a newer title than the hub's list.
-		ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: p.SessionID}
+		ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		result, err := callAssistant(ctx, h.asstOf(h.sessionOwner(ref.MachineID, ref.SessionID)), assistantwire.AgentManualTitleMethod, ref)
 		cancel()
