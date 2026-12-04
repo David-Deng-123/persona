@@ -216,6 +216,7 @@ export struct AgentListPage {
   @Event onRepositoryOpen: (kind:string,key:string) => void = () => {};
   @Event onRepositoryChanged: (tree:ProjectWorktree,change:WorktreeChange) => void = () => {};
   @Event onSearchMode: (editing: boolean) => void = () => {};
+  @Event onOpenHubUpdate: () => void = () => {};
   @Param dismissSearchRevision: number = 0;
   @Param closeSpaceDismissRevision: number = 0;
   @Event onCloseSpaceOpenChange: (open: boolean) => void = () => {};
@@ -1631,8 +1632,12 @@ export struct AgentListPage {
     } else if (event.type === TouchType.Move && event.touches.length === 1 && this.pullY >= 0) {
       const dy = event.touches[0].windowY - this.pullY, dx = Math.abs(event.touches[0].windowX - this.pullX);
       if (Math.abs(dy) >= 48 && Math.abs(dy) > 1.5 * dx) {
-        if (dy > 0 && !this.searchOpen) { this.revealedDuringPull = true; this.searchOpen = true; }
-        else if (dy < 0 && this.searchOpen) this.searchOpen = false;
+        if (dy > 0 && !this.searchOpen) {
+          this.revealedDuringPull = true;
+          Motion.run(this.getUIContext?.(), Motion.layout(this.environment?.reduceMotion ?? false), () => { this.searchOpen = true; });
+        } else if (dy < 0 && this.searchOpen) {
+          Motion.run(this.getUIContext?.(), Motion.layout(this.environment?.reduceMotion ?? false), () => { this.searchOpen = false; });
+        }
         this.pullY = -1;
       }
     } else this.pullY = -1;
@@ -1755,7 +1760,10 @@ export struct AgentListPage {
     this.searchEditing = editing; this.onSearchMode(editing);
   }
   private activateSearch(): void {
-    this.focusSearch = true; this.searchOpen = true;
+    this.focusSearch = true;
+    Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
+      this.searchOpen = true;
+    });
     this.focusMountedSearch();
   }
   private focusMountedSearch(attempt:number=0): void {
@@ -2081,7 +2089,14 @@ export struct AgentListPage {
           if (this.searchEditing) {
             Button({type:ButtonType.Circle}) { SymbolGlyph($r('sys.symbol.xmark')).fontSize('16vp').fontColor([Colors.ink]) }
               .width(44).height(44).padding(0).backgroundColor(Colors.control).accessibilityText(tr('cancel'))
-              .onClick(() => { Haptics.tap(); this.searchField.stopEditing(); this.workspace.setSearch(''); this.resetSearchReveal(); }).id('agents.search_cancel')
+              .onClick(() => {
+                Haptics.tap();
+                this.searchField.stopEditing();
+                this.workspace.setSearch('');
+                Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
+                  this.resetSearchReveal();
+                });
+              }).id('agents.search_cancel')
           }
         }.width('100%').transition(Motion.slideFade(this.environment.reduceMotion, -8))
         else this.searchControl()
@@ -2105,6 +2120,7 @@ export struct AgentListPage {
                     .fontColor(this.workspace.quickFilter === key ? Colors.link : Colors.secondary)
                 }
                 .backgroundColor(this.workspace.quickFilter === key ? Colors.selection : this.compactRoot ? Colors.surface : Colors.control)
+                .geometryTransition(this.workspace.quickFilter === key ? Motion.geometryId('agents.quick', 'active', this.environment.reduceMotion) : '')
                 .animation(this.workspace.quickFilter === key ? Motion.press(this.environment.reduceMotion) : undefined)
                 .borderRadius(Tokens.capsule)
                 .padding({ left: this.isCompact ? 6 : Tokens.spaceS, right: this.isCompact ? 6 : Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
@@ -2117,7 +2133,9 @@ export struct AgentListPage {
               .responseRegion({x:0,y:0,width:'100%',height:this.quickHeight()})
               .onClick(() => {
                 Haptics.tap();
-                this.workspace.setQuickFilter(key);
+                Motion.run(this.getUIContext(), Motion.state(this.environment.reduceMotion), () => {
+                  this.workspace.setQuickFilter(key);
+                });
                 this.revealQuickFilter(key);
               }).id('agents.quick.' + key)
             }
@@ -2376,9 +2394,58 @@ export struct AgentListPage {
     }
   }
 
+  @Builder hubCompatBanner() {
+    Row({ space: Tokens.spaceS }) {
+      SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
+        .fontSize('15vp')
+        .fontColor([this.model.hubCompat === 'appTooOld' ? Colors.danger : Colors.working])
+        .accessibilityLevel('no')
+      Text(tr(this.model.hubCompat === 'appTooOld' ? 'hub_compat_app_too_old' : 'hub_compat_hub_too_old'))
+        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('secondary'))
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
+        .fontColor(Colors.ink)
+        .layoutWeight(1)
+        .id('agents.hub_compat.message')
+      if (this.model.hubCompat === 'appTooOld') {
+        Button(tr('retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .constraintSize({ minHeight: Tokens.controlBar })
+          .fontSize(Tokens.typeSize('label', this.isCompact))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.link)
+          .onClick(() => { Haptics.tap(); void this.model.foregrounded(); })
+          .id('agents.hub_compat.retry')
+      } else {
+        Button(tr('hub_compat_update_hub'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .constraintSize({ minHeight: Tokens.controlBar })
+          .fontSize(Tokens.typeSize('label', this.isCompact))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.link)
+          .onClick(() => { Haptics.tap(); this.onOpenHubUpdate(); })
+          .id('agents.hub_compat.update')
+        Button(tr('hub_compat_dismiss'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .constraintSize({ minHeight: Tokens.controlBar })
+          .fontSize(Tokens.typeSize('label', this.isCompact))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.secondary)
+          .onClick(() => { Haptics.tap(); this.model.dismissHubCompatNotice(); })
+          .id('agents.hub_compat.dismiss')
+      }
+    }
+    .width('100%')
+    .padding({ left: Tokens.page, right: Tokens.inset, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+    .backgroundColor(this.model.hubCompat === 'appTooOld' ? Colors.dangerWash : Colors.workingWash)
+    .alignItems(VerticalAlign.Center)
+    .id('agents.hub_compat.banner')
+  }
+
   build() {
     Column() {
       if (!this.externalSearchControls) this.filters()
+      if (!this.externalSearchControls && this.model.showHubCompatBanner()) this.hubCompatBanner()
       if (!this.rail && this.model.directoryUnavailable > 0) Text(tr('directory_partly_unavailable')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor($r('sys.color.font_secondary')).padding(Tokens.inset).width('100%')
       if (!this.rail && this.decisions.error) Text(tr(this.decisions.error)).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger).padding(Tokens.inset).width('100%')
       if (!this.rail && this.workspace.error && !this.editorOpen) Text(tr(this.workspace.error)).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))

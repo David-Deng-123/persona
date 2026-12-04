@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -143,6 +145,18 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 		if err := p.Tasks[i].ModelAliases.Validate(); err != nil {
 			return nil, planInvalid{err}
+		}
+		if p.Tasks[i].AgyMode != nil {
+			v := strings.TrimSpace(*p.Tasks[i].AgyMode)
+			if !agentprompt.ValidAgyMode(v) {
+				return nil, planInvalid{fmt.Errorf("agy_mode %q must be empty, %q, %q or %q", *p.Tasks[i].AgyMode, agentprompt.AgyModeBoost, agentprompt.AgyModeGoal, agentprompt.AgyModeTeamwork)}
+			}
+			if v != "" {
+				if origin, guest := s.taskOriginAndGuestFor(ctx, &p.Tasks[i], p.Conversation); guest || origin == OriginInbox {
+					return nil, planInvalid{fmt.Errorf("agy_mode is not allowed in %s conversations", agyRestrictionLabel(origin, guest))}
+				}
+			}
+			p.Tasks[i].AgyMode = &v
 		}
 		params := map[string]any{"speed": p.Tasks[i].Speed}
 		if _, err := validateStartSpeed(params); err != nil {
@@ -1307,7 +1321,7 @@ func (s *Service) releaseTakenTodo(id string) {
 
 // taskStartTimeout bounds one start of a task's agent: a busy machine's shell can take minutes to run claude
 // (node's claudeStartWait, #1396).
-var taskStartTimeout = 5 * time.Minute
+var taskStartTimeout = nodeproto.SessionStartSeconds * time.Second
 
 func (t *PlanTask) planStartTimeout() time.Duration {
 	repositories := 0
@@ -1471,6 +1485,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 	} else if s.planRequestGate(t) != "" {
 		s.logf("task %s: prerequisites changed before dispatch; make a new plan", t.TodoID)
+		s.rejectPlannedHandoff(ctx, &t, i18n.Err("assistant-tasks.request_new_plan"))
 		return
 	}
 	if err := s.queuePlanTodo(ctx, &t); err != nil {
@@ -1703,6 +1718,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	}
 	if t.startWithoutReplay() {
 		if launched || taskStartUnconfirmed(err) {
+			if t.launchAttempted != nil {
+				t.launchAttempted.Store(true)
+			}
 			if t.HandoffID != "" {
 				hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 				_, _ = s.recordTodoHandoffDelivery(hctx, t.HandoffID, t.Machine, "", "", handoffDeliveryUnknown, err.Error())

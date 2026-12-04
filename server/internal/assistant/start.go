@@ -1563,6 +1563,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		// another sent it (secret_handoff.go)
 		s.humanSent.voidSend(p.SessionID, id)
 	case err == nil && p.Human: // a paired device can also vouch for handoffUserTurn
+		s.clearExternalWatchWake(p.SessionID)
 		s.humanSent.note(p.SessionID, id, sent)
 		if said {
 			s.rememberReplyInput(ctx, p.MachineID, p.SessionID, id, received)
@@ -1654,6 +1655,9 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	if originKnown && origin == OriginInbox {
 		ctx = context.WithValue(ctx, inboxAssistantFitKey{}, true)
 	}
+	if !originKnown || origin == OriginInbox {
+		delete(params, "agy_mode")
+	}
 	if origin != "" {
 		// A node reload does not restore the node's in-memory origin field. Re-attest it on every later send so the
 		// first resumed process keeps its Inbox tool policy and its Lark gate cannot fall back to an ordinary conversation.
@@ -1676,7 +1680,7 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	if s.isGuest(ctx, p.MachineID, p.SessionID) {
 		// A guest conversation keeps what it started on: no launcher, model or mode picked for a message (the node
 		// refuses a change too, node/assistant_guest.go).
-		for _, k := range []string{"launcher", "model", "effort", "orchestrator", "model_fingerprint", "proc_fingerprint", "permission_mode"} {
+		for _, k := range []string{"launcher", "model", "effort", "orchestrator", "model_fingerprint", "proc_fingerprint", "permission_mode", "agy_mode"} {
 			delete(params, k)
 		}
 		return params, own, nil
@@ -1892,6 +1896,12 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 					p["model"] = model
 				}
 			}
+			// And the effort it runs, so follow-up turns do not silently clear it to "".
+			if e, _ := p["effort"].(string); strings.TrimSpace(e) == "" {
+				if effort := strings.TrimSpace(c.Effort); effort != "" {
+					p["effort"] = effort
+				}
+			}
 		}
 	}
 	if proto.IsExternalLauncher(l) {
@@ -1965,8 +1975,11 @@ func (s *Service) sendOnPick(ctx context.Context, machine, sid string, p map[str
 		if err != nil {
 			return err
 		}
-	} else if err := s.modelPickRefusal(ctx, machine, pick.Launcher, lang, true); err != nil {
-		return err
+	} else {
+		if err := s.modelPickRefusal(ctx, machine, pick.Launcher, lang, true); err != nil {
+			return err
+		}
+		pick.MachineID = machine
 	}
 	if err := s.otherKindPick(ctx, machine, sid, pick.Launcher); err != nil {
 		return err

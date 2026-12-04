@@ -344,6 +344,11 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.AsksRead = true
 		}
 		if a.Agent == "codex" {
+			if o := n.codexHook(id); o.pane == a.PaneID && pane.Kind != host.Botmux {
+				if _, _, err := n.codexOwner(id); err == errCodexNoOwner {
+					o.apply(&s, rollout)
+				}
+			}
 			n.codexPaneControls(&s, rollout)
 		} else if a.Agent == "claude" {
 			n.claudeTerminalSpeedRow(&s, rollout)
@@ -613,7 +618,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	n.listRows.Store(int32(max(peak, len(out))))
 	// Terminal-owned Codex parents were already seen before history was added: over the whole list, before any row goes.
-	n.linkCodexSides(out)
+	n.linkCodexSidesIn(out, pass)
 	resolveCodexHierarchy(out)
 	// A conversation that moved between Claude Code and Codex is one row, the session running it now: the sessions it
 	// ran in before are left out (engine_switch.go).
