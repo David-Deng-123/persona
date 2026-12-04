@@ -236,19 +236,34 @@ describe("hovering sidebar rows", () => {
     expect(glide.style.transform).toBe(rowTransform);
 
     // Crossing a 1px flex gap (gap-px) between adjacent rows stays smooth without blinking or snapping,
-    // and fades out if the pointer rests on the gap past the brief grace delay.
+    // cancels the grace timer when landing on another row's overlay sibling control, and fades out if the
+    // pointer rests on the gap past the brief grace delay.
+    const nextRowMenuBtn = nextAgentRow.closest(".group\\/row")?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+    expect(nextRowMenuBtn).toBeTruthy();
     const gapList = agentRow.closest<HTMLElement>(".gap-px");
     if (gapList) {
       vi.useFakeTimers();
       try {
+        // Cross 1px gap directly onto the next row's overlay ⋯ button (no onMouseEnter on its <a>):
+        // must cancel the 40ms gap timer and keep [data-glide] visible on the next row.
         act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
         expect(glide.style.opacity).toBe("1");
-        act(() => void nextAgentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+        act(() => void nextRowMenuBtn!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: gapList })));
+        act(() => vi.advanceTimersByTime(45));
         expect(glide.style.opacity).toBe("1");
         expect(glide.style.transform).not.toBe(rowTransform);
         expect(glide.style.transition).toContain("transform");
 
+        // Cross 1px gap back onto agentRow's <a> directly.
         act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: nextAgentRow })));
+        expect(glide.style.opacity).toBe("1");
+        act(() => void agentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+        expect(glide.style.opacity).toBe("1");
+        expect(glide.style.transform).toBe(rowTransform);
+        expect(glide.style.transition).toContain("transform");
+
+        // Resting on the 1px gap past 40ms fades out [data-glide].
+        act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
         expect(glide.style.opacity).toBe("1");
         act(() => vi.advanceTimersByTime(45));
         expect(glide.style.opacity).toBe("0");

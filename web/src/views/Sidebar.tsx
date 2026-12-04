@@ -331,8 +331,16 @@ function useGlide(activeKey: string) {
       return;
     }
     if (target) {
-      for (const r of rows.current.values()) {
-        if ((r.closest<HTMLElement>(".group\\/row") ?? r).contains(target)) return;
+      for (const [rk, r] of rows.current) {
+        if ((r.closest<HTMLElement>(".group\\/row") ?? r).contains(target)) {
+          if (rk !== k) {
+            hover(rk);
+          } else if (gapClear.current) {
+            clearTimeout(gapClear.current);
+            gapClear.current = null;
+          }
+          return;
+        }
       }
     }
     if (own && target && target.classList.contains("gap-px") && target.contains(own)) {
