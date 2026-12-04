@@ -58,6 +58,7 @@ func TestAgentNameRenameAfterClear(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", "agy"} {
 		t.Run(agent, func(t *testing.T) {
 			ft := newFleetTest(t)
+			ft.f.setSessions("mac") // the fake hub relays the native rename while the fleet keeps the raw row
 			row := proto.Session{SessionID: "cleared", Agent: agent, Title: "Inherited title", TitleManual: true, TitleSource: proto.TitleSourceManual}
 			ft.d.setSessions("mac", []proto.Session{row})
 			checkTitle := func(want string) {
