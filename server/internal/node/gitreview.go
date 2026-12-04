@@ -298,21 +298,30 @@ func reviewTurn(ctx context.Context, root string, p proto.GitReviewRequest, res 
 			}
 			targetParent, _ = checkpointParent(ctx, root, targetRef.Hash)
 		}
+		sessionBase := ""
+		if p.Scope == proto.ReviewSession && len(refs) > 0 {
+			sessionBase, _ = checkpointParent(ctx, root, refs[0].Hash)
+		}
 		if p.Base != "" {
 			baseRef, baseIsCheckpoint = resolve(p.Base)
 		}
 		if p.Base != "" && !p.Live && !baseAllowed(p.Base) && !baseIsCheckpoint &&
-			(targetParent == "" || !strings.HasPrefix(targetParent, p.Base)) {
+			(targetParent == "" || !strings.HasPrefix(targetParent, p.Base)) &&
+			(sessionBase == "" || !strings.HasPrefix(sessionBase, p.Base)) {
 			return "", "", reviewErr(proto.CodeBadBase, "not a checkpoint of this session: "+p.Base)
 		}
 		baseHash := p.Base
 		if baseIsCheckpoint {
 			baseHash = baseRef.Hash
+		} else if p.Base != "" && sessionBase != "" && strings.HasPrefix(sessionBase, p.Base) {
+			baseHash = sessionBase
 		} else if p.Base != "" && targetParent != "" && strings.HasPrefix(targetParent, p.Base) {
 			baseHash = targetParent
 		}
 		if baseHash == "" && p.Target != "" {
-			if previous, ok := checkpointBefore(refs, targetRef.Turn); ok {
+			if p.Scope == proto.ReviewSession {
+				baseHash = sessionBase
+			} else if previous, ok := checkpointBefore(refs, targetRef.Turn); ok {
 				baseHash = previous.Hash
 			} else if targetParent != "" {
 				baseHash = targetParent

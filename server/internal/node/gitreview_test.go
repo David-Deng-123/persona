@@ -643,3 +643,74 @@ func TestGitReviewWholeSession(t *testing.T) {
 		t.Fatalf("live session paths = %v, want [a.txt b.txt c.txt]", got)
 	}
 }
+
+func TestGitReviewSessionPinnedReloadAfterLaterCommit(t *testing.T) {
+	r := newReviewRepo(t, map[string]string{"a.txt": "v0\n", "b.txt": "v0\n"})
+	// Record an earlier unrelated commit so we can verify the base guard still rejects arbitrary commits.
+	unrelated := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+	r.write("base.txt", "before-session\n")
+	r.git("add", "base.txt")
+	r.git("commit", "-q", "-m", "before session")
+	sessionBase := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+
+	// Turn 1 edits a.txt and captures checkpoint 1 (parent = sessionBase).
+	r.write("a.txt", "turn1\n")
+	cp1, err := r.node.captureCheckpoint(context.Background(), r.dir, "sess-pin", 1)
+	if err != nil || cp1.Hash == "" {
+		t.Fatalf("checkpoint 1: %+v %v", cp1, err)
+	}
+
+	// A later commit lands on the branch, advancing HEAD past sessionBase.
+	r.git("add", "a.txt")
+	r.git("commit", "-q", "-m", "turn1 landed")
+	// Turn 2 edits b.txt and captures checkpoint 2 (parent = new HEAD, not sessionBase).
+	r.write("b.txt", "turn2\n")
+	cp2, err := r.node.captureCheckpoint(context.Background(), r.dir, "sess-pin", 2)
+	if err != nil || cp2.Hash == "" {
+		t.Fatalf("checkpoint 2: %+v %v", cp2, err)
+	}
+
+	// Initial whole-session review pins base=sessionBase and target=cp2.Hash.
+	res, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+		Cwd:     r.dir,
+		Scope:   proto.ReviewSession,
+		Session: "sess-pin",
+	})
+	if err != nil {
+		t.Fatalf("initial session review: %v", err)
+	}
+	if res.Base.Hash != sessionBase || res.Target == nil || res.Target.Hash != cp2.Hash {
+		t.Fatalf("initial session review base=%q target=%+v, want base=%q target=%q", res.Base.Hash, res.Target, sessionBase, cp2.Hash)
+	}
+
+	// Pinned whole-session reload (e.g. reloading a big file or reopening a comment card) must accept sessionBase.
+	pinned, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+		Cwd:     r.dir,
+		Scope:   proto.ReviewSession,
+		Session: "sess-pin",
+		Base:    res.Base.Hash,
+		Target:  res.Target.Hash,
+	})
+	if err != nil {
+		t.Fatalf("pinned session reload failed: %v", err)
+	}
+	if pinned.Base.Hash != sessionBase || pinned.Target == nil || pinned.Target.Hash != cp2.Hash {
+		t.Fatalf("pinned reload base=%q target=%+v", pinned.Base.Hash, pinned.Target)
+	}
+	if got := pathsOf(pinned); !slices.Equal(got, []string{"a.txt", "b.txt"}) {
+		t.Fatalf("pinned reload paths = %v, want [a.txt b.txt]", got)
+	}
+
+	// Arbitrary unrelated commits must still be rejected with bad_base.
+	_, err = r.node.gitReview(context.Background(), proto.GitReviewRequest{
+		Cwd:     r.dir,
+		Scope:   proto.ReviewSession,
+		Session: "sess-pin",
+		Base:    unrelated,
+		Target:  res.Target.Hash,
+	})
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != proto.CodeBadBase {
+		t.Fatalf("unrelated base err = %v, want code %s", err, proto.CodeBadBase)
+	}
+}

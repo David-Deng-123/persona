@@ -11,10 +11,10 @@ vi.hoisted(() => {
 
 const calls = vi.hoisted(() => ({ targets: [] as { scope: string; session?: string; base?: string; target?: string; live?: boolean }[], fail: false }));
 const apiMock = vi.hoisted(() => vi.fn(async (_path: string) => ({ branches: [
-  { name: "main", short: "a1b2c3d" },
-  { name: "release", short: "b2c3d4e" },
-  { name: "feature", current: true, short: "e5f6a7b" },
-  { name: "origin/main", remote: true, short: "a1b2c3d" },
+  { name: "main", hash: "a1b2c3d" },
+  { name: "release", hash: "b2c3d4e" },
+  { name: "feature", current: true, hash: "e5f6a7b" },
+  { name: "origin/main", remote: true, hash: "a1b2c3d" },
 ] })));
 vi.mock("../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api")>()),
@@ -134,6 +134,7 @@ describe("the review panel opened again", () => {
     expect(apiMock).toHaveBeenCalledWith("/machines/m/git/branches?cwd=%2Fw");
     const releaseItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent?.includes("release"));
     expect(releaseItem).toBeTruthy();
+    expect(releaseItem!.textContent).toContain("b2c3d4e");
     await act(async () => releaseItem!.click());
     await settle();
     expect(calls.targets.at(-1)).toEqual({ scope: "branch", base: "release" });

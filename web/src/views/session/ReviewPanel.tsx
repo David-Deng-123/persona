@@ -710,7 +710,7 @@ function noteOf(f: GitReviewFile | undefined): string | undefined {
   return undefined;
 }
 
-type GitBranchChoice = { name: string; current?: boolean; remote?: boolean; short?: string; subject?: string };
+type GitBranchChoice = { name: string; current?: boolean; remote?: boolean; hash?: string; subject?: string };
 
 /** The scopes, and what the files are compared with: HEAD, a branch pair or default fork point, a commit
  *  (picked from the recent ones), the latest turn checkpoint, or the whole session. */
@@ -791,7 +791,7 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
         onSelect: () => onChange({ scope: "commit", base: c.hash }),
       }))
     : [{ key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} }];
-  const branchHint = (b: GitBranchChoice) => (b.current ? t("review.branch_current") : b.remote ? t("review.branch_remote") : b.short);
+  const branchHint = (b: GitBranchChoice) => (b.current ? t("review.branch_current") : b.remote ? t("review.branch_remote") : b.hash);
   const baseBranchItems: MenuItem[] = branches
     ? [
         {
