@@ -79,12 +79,16 @@ func (n *Node) pollDialog(id, pane string, pid int, report host.OSC7501Status, r
 	}
 	now := time.Now()
 	p := d.m[pane]
-	if p == nil || p.session != id || p.pid != pid || p.report.State != report.State || p.report.Kind != report.Kind {
+	if p == nil || p.session != "" && p.session != id || p.pid != pid ||
+		p.report.State != report.State || p.report.Kind != report.Kind {
 		p = &paneDialog{at: now, session: id, report: report, pid: pid}
 		if blocked {
 			p.at = time.Time{} // the report can arrive before the choices are drawn, so retry on the regular cadence
 		}
 		d.m[pane] = p
+	}
+	if p.session == "" {
+		p.session = id
 	}
 	every := paneDialogEvery
 	if report.Authoritative && !blocked && p.head == "" {
