@@ -2475,6 +2475,10 @@ expand to its open tasks and their Agents, like a pinned direction. Turning it o
 Turning it on immediately gives the main chat's To verify drawer more room, puts the selected task's summary and
 deliverables first, and keeps the review actions in reach. Turning it off restores the original drawer.
 
+**New to-do details** (#24096, `web/src/lib/labs-todo-detail-layout.ts`) is a browser-local experiment, off by default.
+It changes the layout of open and newly opened to-dos immediately. Turning it off restores the previous layout while
+preserving the same saved to-do data. The trial can use the existing task view or the classic to-do list.
+
 See [PRINCIPLES.md](../design/PRINCIPLES.md#reversible-rollout-for-existing-ui-interaction-changes) for which existing UI interaction changes require a reversible switch and which are exempt. Labs is the single source of truth for the **3-stage Labs lifecycle**:
 
 1. **Stage 1 — Opt-in trial**: the trial validates stability or usability for a real feature, or lets the user try a new implementation of the same capability alongside the stable one (the WebGL renderer is an example). The stable path remains the default, opt-in is explicit, and switching back is lossless with no irreversible migration. A linked tracking issue defines how the trial will graduate or be removed and stays open until exit.
