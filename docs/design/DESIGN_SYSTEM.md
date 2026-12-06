@@ -508,6 +508,10 @@ on-demand model panel, not the everyday Assistant home (#6887).
   reply into view and flashes the passage in the displayed language when it can be found, or highlights the whole
   reply with the existing message jump outline. A selection at the edge of a Markdown reply still belongs to that
   reply, and a selection while it streams follows the same reply once it is saved in history.
+  A sent comment on rendered Markdown in Files (#24044) opens the preview at the exact passage and briefly highlights
+  it. After an edit, the position alone proves nothing: only a unique text-and-context match may scroll or highlight.
+  When the passage cannot be located, say so in the viewer and keep the original excerpt in the comment. Older comments
+  without an anchor still open the file. The jump uses the existing comment highlight and scrolls directly under Reduce Motion.
 - Files (iOS `FileAttachmentsBar`, #8361): + › Files never types into the draft. Each file is a card in a row above the
   field that scrolls sideways like the photos' strip, 6 pt apart: `box56` tall and `box160` wide (a new size: a name of
   about 14 characters whole, and the next card showing) on `Fill.well` with the card radius,
@@ -3028,6 +3032,11 @@ Kinds: questions, plan approvals, tool approvals, secret entry, MCP forms, and w
   enough content. They stay in the chat's layout, below the header and transcript, without covering either. The tray
   header keeps its title, **All** and **Close** outside the scrolling list; the approval content scrolls and its
   answer controls remain reachable. There is no separate expand/restore size.
+- **To verify drawer trial** (web, #24095): in the main chat, the browser-local Labs switch is off by default. With it
+  on, the dock can grow to `min(68vh, 620px)` and the selected task opens first with up to two sentences from its
+  review, followed by its deliverables. Images use the shared full-screen viewer. The verification disclosure shows
+  progress using the existing checklist and opens on demand. Pass and Return stay at the bottom of the scrolling
+  drawer wherever the existing round supports them. **Expand side panel** opens the selected task's existing panel.
 - **Put a tray away** (web, #23302): a click outside or a normal composer send closes an idle tray. Neither closes
   an open dialog or menu, or a Needs you card while the user is entering or has entered an answer. Escape in the
   composer closes the idle tray and returns focus to its capsule before it can reach the conversation's stop shortcut.
