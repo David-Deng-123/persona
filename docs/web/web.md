@@ -4251,7 +4251,7 @@ shared display preference. Saving uses the acknowledged server value with local
 pending feedback and recoverable errors. The per-computer switch still controls
 inventory, and hidden rows remain usable for to-do attribution and dispatch.
 
-While it is on, **Show raw BotMux transcripts** switches between decoded
+While it is on, **Show original chat app messages** switches between decoded
 messages (the default) and the original transcript in this browser (#24073).
 Turning the shared visibility off hides the row and keeps the browser's format choice.
 

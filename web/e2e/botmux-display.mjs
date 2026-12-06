@@ -59,7 +59,8 @@ try {
   const page=await context.newPage();page.setDefaultTimeout(10000);page.on("pageerror",e=>errors.push(String(e)));page.on("console",m=>{if(m.type()==="error")console.error(m.text());});
   await page.goto(new URL("/settings?tab=agents",origin).href);
   const toggle=page.getByRole("switch",{name:"Show chat app sessions (BotMux) in Agents",exact:true});await toggle.waitFor();
-  const raw=page.getByRole("switch",{name:"Show raw BotMux transcripts",exact:true});
+  const rawLabelText="Show original chat app messages";
+  const raw=page.getByRole("switch",{name:rawLabelText,exact:true});
   assert.equal(await toggle.getAttribute("aria-checked"),"true");
   assert.equal(await raw.getAttribute("aria-checked"),"false");
   await raw.click();
@@ -75,8 +76,8 @@ try {
   assert.ok(await rawLabel.evaluate(el=>el.scrollWidth<=el.clientWidth),"the raw transcript label fits");
   await page.screenshot({path:`${output}/${name}-settings-on.png`});
   if(width>=500){
-   await page.getByPlaceholder("Search settings").fill("Show raw BotMux transcripts");
-   await page.getByRole("button",{name:/Show raw BotMux transcripts/}).click();
+   await page.getByPlaceholder("Search settings").fill(rawLabelText);
+   await page.getByRole("button",{name:rawLabelText}).click();
    await page.waitForURL(url=>url.hash==="#botmux-transcript-format");
    await raw.waitFor({state:"visible"});
    await toggle.evaluate(el=>el.scrollIntoView({block:"center"}));
