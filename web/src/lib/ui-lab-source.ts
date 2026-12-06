@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { checkUpdate, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
+import { checkUpdate, ConfigurationError, type ConfigurationDocument, type ConfigurationSource, type ConfigurationUpdate } from "./configuration/contract";
 import { localUILabEnabled, type UILabId } from "./labs-catalog";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
 import type { AssistantInfo } from "./types";
@@ -28,7 +28,7 @@ export function uiLabSource(manager: string | undefined, id: UILabId, field: str
   return {
     key: `labs:${id}${manager ? `:${manager}` : ""}`,
     read,
-    async update(update, signal) {
+    async update(update: ConfigurationUpdate, signal?: AbortSignal) {
       const shared = update.revision.startsWith("hub:");
       const expected = update.revision === "hub:null" ? null : update.revision === "hub:true";
       const refused = checkUpdate(form(shared ? expected : undefined), update);
