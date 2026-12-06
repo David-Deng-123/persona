@@ -67,7 +67,7 @@ export function TodoJourneyView({ todoId, manager, updatedAt, personal, compact 
     <>
       {!listShowsAction && (!compactEmpty || needsAction) && <TodoJourneySummary journey={journey} />}
       <VisualCanvas journey={journey} personal={personal} compactEmpty={compact ? compactEmpty : undefined}>
-        <TodoTraceFlowSection graph={journey.graph} todoId={journey.todo_id} manager={manager} />
+        <TodoTraceFlowSection graph={state.data.graph} todoId={journey.todo_id} manager={manager} />
       </VisualCanvas>
       {state.error && <p role="status" className="mt-1 text-submeta text-ink-3">{t("todo-journey.refresh_failed", { error: state.error })}</p>}
     </>
