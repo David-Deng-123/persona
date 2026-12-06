@@ -2,6 +2,9 @@ package prompts
 
 import "slices"
 
+// The supervision digest (RenderSupervise) groups a task's signals and shares their context; its types stay in
+// assistant.go.
+
 // superviseTasks keeps the first occurrence's position in the priority-sorted digest.
 // A signal without a to-do ID always gets its own entry.
 func superviseTasks(entries []SuperviseEntry, dedup bool) [][]SuperviseEntry {
