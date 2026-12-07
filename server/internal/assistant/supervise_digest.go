@@ -1117,15 +1117,6 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 	return s.digestEntryRecheck(ctx, g, web, false)
 }
 
-// staleParkedReport checks the review that still holds the task parked. Questions and delivery-association
-// failures have their own lifetimes and can still require action after a review.
-func staleParkedReport(v *Supervision, g superviseSignal) bool {
-	park := v.parking()
-	at := g.agentReportTime()
-	return park != nil && !park.At.IsZero() && g.Report != upReportQuestion && g.DeliveryAssociationPR == "" &&
-		!at.IsZero() && !at.After(park.At) && (v.Progress == nil || !v.Progress.At.After(park.At))
-}
-
 // digestEntryRecheck is digestEntry, allowing an already-tried queued sigDecisionReply whose queue admission set
 // ToldAt to be rechecked for open-round validity before retrying under its original OnceID (#12567).
 func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web string, triedQueued bool) (prompts.SuperviseEntry, bool) {
@@ -1180,7 +1171,9 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		return prompts.SuperviseEntry{}, false
 	}
 	st := v.state(t)
-	if g.Kind == sigReport && staleParkedReport(v, g) {
+	if park := v.parking(); g.Kind == sigReport && park != nil && supervisequeue.StaleParkedReport(
+		g.Key, g.LatestReportAt, park.At, g.Report == upReportQuestion || g.DeliveryAssociationPR != "",
+		v.Progress != nil && v.Progress.At.After(park.At)) {
 		return prompts.SuperviseEntry{}, false
 	}
 	var replyAsk acceptAsk

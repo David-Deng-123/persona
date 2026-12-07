@@ -239,7 +239,7 @@ func (s *Service) taskCloseInteractionPending(machine, session string) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	for _, p := range s.fleet.interactions {
-		if p.ix.MachineID == machine && p.ix.SessionID == session {
+		if p.ix.SessionID == session && s.physicalSameMachine(p.ix.MachineID, machine) {
 			return true
 		}
 	}

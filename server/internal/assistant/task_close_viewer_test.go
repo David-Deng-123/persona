@@ -189,6 +189,23 @@ func TestBackgroundAcceptWithViewerProtectsOwnerActivity(t *testing.T) {
 	}
 }
 
+func TestBackgroundAcceptHoldsAliasedOfflineInteraction(t *testing.T) {
+	s := &Service{taskActivity: taskActivityBook{loaded: true}}
+	s.devs = &logicalDevices{Devices: &aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-box": "box"}}, s: s}
+	todo := Todo{ID: "todo", Agents: []TodoAgent{{MachineID: "box", SessionID: "worker"}}}
+	ix := proto.Interaction{ID: "question", MachineID: "old-box", SessionID: "worker", Kind: proto.IxQuestion}
+	s.fleet.mu.Lock()
+	s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+	s.fleet.mu.Unlock()
+	if _, ok := s.nodeSessionNoDB("box", "worker"); ok {
+		t.Fatal("the offline worker unexpectedly has live state")
+	}
+	err := s.taskCloseActivitySnapshotErrorExcept(todo, time.Now(), taskCloseExempt{viewers: true, protectInteractions: true})
+	if err == nil || !strings.Contains(err.Error(), "unanswered user interaction") {
+		t.Fatalf("the aliased pending interaction did not hold the close: %v", err)
+	}
+}
+
 // Automatic closes still wait for an open page.
 func TestTaskCloseExemptionDropsOnlyTheOpenPage(t *testing.T) {
 	s, _, todo := workedTask(t)

@@ -8,16 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -1084,48 +1083,12 @@ const (
 	reportWindow = 10 * time.Minute
 )
 
-// reportRate counts each session's recent reports.
-type reportRate struct {
-	mu   sync.Mutex
-	seen map[[2]string][]time.Time
-}
-
-// allow records a report of mid/sid at now, false when it has reportLimit within reportWindow already.
-func (r *reportRate) allow(mid, sid string, now time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.seen == nil {
-		r.seen = map[[2]string][]time.Time{}
-	}
-	k := [2]string{mid, sid}
-	kept := r.seen[k][:0]
-	for _, at := range r.seen[k] {
-		if now.Sub(at) < reportWindow {
-			kept = append(kept, at)
-		}
-	}
-	if len(kept) >= reportLimit {
-		r.seen[k] = kept
-		return false
-	}
-	r.seen[k] = append(kept, now)
-	for other, list := range r.seen { // sessions that reported long ago are forgotten
-		if other != k && (len(list) == 0 || now.Sub(list[len(list)-1]) >= reportWindow) {
-			delete(r.seen, other)
-		}
-	}
-	return true
-}
-
 // joinReports is two reports of the same kind waiting together (cur first, then g): what both said and showed, so
 // a second question does not push the first one out.
 func joinReports(cur, g superviseSignal) superviseSignal {
+	g.LatestReportAt = supervisequeue.FoldReportTime(cur.Key, g.Key, cur.LatestReportAt, g.LatestReportAt)
 	if cur.Key == g.Key {
-		g.LatestReportAt = laterTime(cur.LatestReportAt, g.LatestReportAt)
 		return g
-	}
-	if gAt := g.agentReportTime(); !gAt.IsZero() {
-		g.LatestReportAt = laterTime(cur.agentReportTime(), gAt)
 	}
 	g.At = cur.At
 	// A call's permission observation cannot vouch for a report made by another call.
@@ -1133,27 +1096,11 @@ func joinReports(cur, g superviseSignal) superviseSignal {
 	if cur.Detail != "" && cur.Detail != g.Detail {
 		g.Detail = clipMiddle(cur.Detail+"\n—\n"+g.Detail, 3000)
 	}
-	ev := slices.Clone(cur.Evidence)
-	for _, e := range g.Evidence {
-		if !slices.Contains(ev, e) && len(ev) < 12 {
-			ev = append(ev, e)
-		}
-	}
-	g.Evidence = ev
+	g.Evidence = supervisequeue.JoinReportEvidence(cur.Evidence, g.Evidence)
 	if g.Step == 0 {
 		g.Step, g.Steps = cur.Step, cur.Steps
 	}
 	return g
-}
-
-// agentReportTime is the newest worker report's occurrence time. The key supplies the time for single reports
-// and older queue entries. A synthetic report has a non-time key and returns zero.
-func (g superviseSignal) agentReportTime() time.Time {
-	if !g.LatestReportAt.IsZero() {
-		return g.LatestReportAt
-	}
-	at, _ := time.Parse(time.RFC3339Nano, g.Key)
-	return at
 }
 
 var errNoSupervisor = errors.New("no supervisor")
@@ -1318,7 +1265,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if err != nil {
 		return "", err
 	}
-	if !s.upReports.allow(machine, session, now) {
+	if !s.upReports.Allow(machine, session, now, reportLimit, reportWindow) {
 		return "", fmt.Errorf("too many reports: at most %d in %d minutes; put what is left into one report later", reportLimit, int(reportWindow.Minutes()))
 	}
 	if a.Findings != nil {

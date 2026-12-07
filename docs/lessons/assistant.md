@@ -1147,6 +1147,9 @@ An Agent report can wait behind its turn while an earlier reply already gave the
 When comparing the report with the park review, use the newest report's occurrence time. Folding reports preserves the
 oldest gathering time for scheduling, which can predate new evidence in the same entry.
 
+An offline worker can still have an interaction registered under a former machine ID. A background task close must
+match that interaction by the configured canonical machine ID and the exact session ID, even without a live node row.
+
 An Agent's PR artifact is a claim, not proof of ownership. Deployment reports and
 evidence often name other Agents' PRs, sometimes under the same GitHub account.
 Automatic repository links need a native successful creation record or an
