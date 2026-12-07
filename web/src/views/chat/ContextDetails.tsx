@@ -1,6 +1,6 @@
 // Context bodies (including selected-skill metadata) load only when the existing disclosure opens.
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, contextTextLabel, linkHref } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
 import type { Context } from "../../lib/turns";
 import { cx } from "../../ui/atoms";
@@ -94,7 +94,7 @@ function ContextBodyView({ c, manager, resolveLinkHref, onLinkClick }: {
   return (
     <div className="flex flex-col gap-1.5 px-3 pb-2.5 pt-0.5">
       {c.text ? (
-        <div className="max-h-[320px] overflow-y-auto text-[12.5px] leading-[1.6] whitespace-pre-wrap text-ink-3 [overflow-wrap:anywhere]">{c.text}</div>
+        <div className="max-h-[320px] overflow-y-auto text-[12.5px] leading-[1.6] whitespace-pre-wrap text-ink-3 [overflow-wrap:anywhere]">{contextTextLabel(c.text)}</div>
       ) : (
         <span className="text-[12px] text-ink-3">{t("chat-contextgroup.no_content")}</span>
       )}

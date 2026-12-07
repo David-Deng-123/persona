@@ -2,7 +2,7 @@
 // a wake, a plain line), the compaction divider, pictures and their viewer.
 import { useState } from "react";
 import { imageURL } from "../../lib/api";
-import { compactionLabel } from "../../lib/compaction";
+import { compactionLabel, compactionNoteText } from "../../lib/compaction";
 import { clock } from "../../lib/format";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
 import { getSession, useStore, type State } from "../../lib/store";
@@ -151,7 +151,7 @@ const TASK_ICON: Record<string, IconName> = { shell: "run", monitor: "monitor", 
  *  the notices folded into it show on hover. */
 export function CompactDivider({ item }: { item: Item }) {
   const label = compactionLabel(item.compact);
-  const notes = [...(item.compact?.notes ?? []), item.ts ? clock(item.ts) : ""].filter(Boolean).join("\n");
+  const notes = [...(item.compact?.notes ?? []).map(compactionNoteText), item.ts ? clock(item.ts) : ""].filter(Boolean).join("\n");
   return (
     <div role="separator" aria-label={label} title={notes || undefined} className="flex min-w-0 items-center gap-3 py-1 text-[11.5px] text-ink-3" data-compact-divider>
       <span aria-hidden className="h-px min-w-4 flex-1 bg-line-strong" />

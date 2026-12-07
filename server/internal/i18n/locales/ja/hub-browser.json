@@ -24,5 +24,11 @@
   "rpc_signer": "署名がCitro Labsのものではないため、インストールしませんでした",
   "rpc_notarization": "公証の確認に失敗しました：{detail}",
   "rpc_open_step": "そのMacでego liteを起動中",
-  "rpc_open": "ego liteを開けませんでした：{detail}"
+  "rpc_open": "ego liteを開けませんでした：{detail}",
+  "manifest_name": "ブラウザ（ego lite）",
+  "manifest_description": "アシスタントが Mac 上の ego lite を使ってページを開き、クリック、フォーム入力、スクリーンショットを行えるようにします。ego でサインイン済みのサイトを利用します。その Mac に ego lite をインストールし初回設定を完了する必要があります。",
+  "manifest_machines_title": "利用できるブラウザ",
+  "manifest_machines_description": "オンにした Mac でのみアシスタントが ego lite を使えます。切り替えは即座に反映され、各マシンページの「この Mac のブラウザ使用を許可」と同じスイッチです。",
+  "manifest_confirm_title": "操作前にスマートフォンで確認",
+  "manifest_confirm_description": "オンにすると、ブラウザでスクリプトを実行する（ページを開く、クリック、入力など）たびにスマートフォンで確認します。オフの場合はそのまま実行し、ハブのログに記録します。"
 }

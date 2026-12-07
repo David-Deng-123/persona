@@ -6,5 +6,6 @@
   "collapse": "引用を折りたたむ",
   "expand": "引用を展開",
   "quoting_task": "タスク「{title}」を引用",
-  "task_title": "タスク「{title}」"
+  "task_title": "タスク「{title}」",
+  "task_quote_with_id": "タスク「{title}」（todo id: {id}）"
 }

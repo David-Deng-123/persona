@@ -24,5 +24,11 @@
   "rpc_signer": "The signature is not from Citro Labs. Not installed",
   "rpc_notarization": "Notarization check failed: {detail}",
   "rpc_open_step": "Opening ego lite on that Mac",
-  "rpc_open": "Could not open ego lite: {detail}"
+  "rpc_open": "Could not open ego lite: {detail}",
+  "manifest_name": "Browser (ego lite)",
+  "manifest_description": "Lets the assistant use ego lite on your Mac to open pages, click, fill forms, and take screenshots using websites you are signed in to in ego. Requires ego lite installed and set up on that Mac.",
+  "manifest_machines_title": "Available browsers",
+  "manifest_machines_description": "The assistant can only use ego lite on enabled Macs. Takes effect immediately and shares the same switch as \"Allow the assistant to use this Mac's browser\" on each machine's page.",
+  "manifest_confirm_title": "Confirm on phone before acting",
+  "manifest_confirm_description": "When on, the assistant asks on your phone before running a browser script (opening pages, clicking, filling forms); when off, it acts directly and logs to the hub."
 }

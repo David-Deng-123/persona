@@ -6,5 +6,6 @@
   "collapse": "Hide quote",
   "expand": "Show quote",
   "quoting_task": "Quoting task “{title}”",
-  "task_title": "Task “{title}”"
+  "task_title": "Task “{title}”",
+  "task_quote_with_id": "Task “{title}” (todo id: {id})"
 }

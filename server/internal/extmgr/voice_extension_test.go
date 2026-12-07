@@ -222,7 +222,7 @@ func TestVoiceManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Kind() != "voice" || parsed.Name != "实时语音" || !parsed.Permissions.FullHub() || !slices.Equal(parsed.Activation(), []string{extension.OnStartup}) {
+	if parsed.Kind() != "voice" || parsed.Name != "Realtime Voice" || !parsed.Permissions.FullHub() || !slices.Equal(parsed.Activation(), []string{extension.OnStartup}) {
 		t.Fatalf("%+v", parsed)
 	}
 	if len(parsed.Secrets) != 2 || parsed.Secrets[0].Name != voiceSecretKey || parsed.Secrets[0].Required ||
@@ -252,7 +252,7 @@ func TestVoiceManifest(t *testing.T) {
 			t.Errorf("%s: taken", bad)
 		}
 	}
-	ts := voiceTranslations()
+	ts := voiceTranslations(false)
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
 		if got := ts.Secret(l, parsed.Secrets[1]); got.Title != i18n.T(l, "hub-voice_extension.manifest_tts_key_title") {
 			t.Errorf("%s tts_key title = %q", l, got.Title)
@@ -421,7 +421,7 @@ func TestVoiceWithoutAHubJSONEntry(t *testing.T) {
 	onVoiceStores(t, []string{voiceExtensionID}, func(t *testing.T, store voiceTestStore) {
 		h := voiceHub(t, store)
 		p := h.extensions.reg.Get(voiceExtensionID)
-		if p == nil || p.Record.Source != extension.SourceBuiltin || p.Record.Enabled || p.Full.Name != "实时语音" {
+		if p == nil || p.Record.Source != extension.SourceBuiltin || p.Record.Enabled || p.Full.Name != "Realtime Voice" || p.L10n.Name(i18n.ZhHans, p.Full.Name) != "实时语音" {
 			t.Fatalf("%+v", p)
 		}
 		if v := viewOf(h, voiceExtensionID); v.Status != extensionDisabled || v.Kind != "voice" {

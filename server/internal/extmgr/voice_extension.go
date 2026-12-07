@@ -35,27 +35,71 @@ const voiceSecretKey = "key"
 // voiceTTSSecretKey is the optional secret holding the streaming TTS endpoint's key, sent only to tts_url as Authorization: Bearer.
 const voiceTTSSecretKey = "tts_key"
 
-// voiceBaseProperties are the settings form's upstream and archive fields (kept in order before the TTS fields):
-// one upstream (models custom/<model>) and how the model talks. ssh, key_file, key_command, an explicit tools and more
-// upstreams are hub.json's only: key_command runs a command on the hub's machine. The form's upstream declares the
-// function tools on its own (the extension's Provider.Tools unset, #1420).
-const voiceBaseProperties = `
-    "url": {"type": "string", "title": "服务地址", "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输。换了主机，设置的 Key 会被清掉", "pattern": "^wss?://[^/?#\\s]+"},
-    "name": {"type": "string", "title": "名字", "description": "有几个服务时显示在模型名后面", "default": "GPT-Live"},
-    "dialect": {"type": "string", "title": "协议", "oneOf": [{"const": "live", "title": "GPT-Live"}, {"const": "codex", "title": "Codex（gpt-live-1-codex）"}, {"const": "realtime", "title": "OpenAI Realtime（gpt-realtime）"}], "default": "live"},
-    "models": {"type": "array", "title": "模型", "description": "不填时读服务自己的模型列表", "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}, "uniqueItems": true},
-    "default_model": {"type": "string", "title": "默认模型", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
-    "input_rate": {"type": "integer", "title": "麦克风采样率", "description": "不填时 GPT-Live 用 16000，Codex 用 24000", "enum": [16000, 24000]},
-    "owner": {"type": "string", "title": "语音里怎么称呼你"},
-    "notes": {"type": "string", "title": "给语音助手的补充说明"},
-    "archive_machine": {"type": "string", "format": "machine", "title": "通话存档到哪台电脑", "description": "选一台电脑：每通电话挂断后，两边说的话按先后、带时间写成一份 Markdown 存到那台电脑上；hub 不落盘。不选不存"},
-    "archive_dir": {"type": "string", "title": "存档目录", "description": "那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls", "pattern": "^(~/|/)"}`
-
-// voiceConfigSchema builds the built-in voice extension's settings form schema, appending the localized TTS endpoint
-// properties in fixed order (#17843).
+// voiceConfigSchema builds the built-in voice extension's settings form schema in English, keeping the upstream,
+// archive, and TTS properties in fixed order (#17843).
 func voiceConfigSchema() json.RawMessage {
 	t := func(key string) string { return i18n.T(i18n.En, "hub-voice_extension.manifest_"+key) }
 	type field = map[string]any
+	urlField, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("url_title"),
+		"description": t("url_description"),
+		"pattern":     `^wss?://[^/?#\s]+`,
+	})
+	nameField, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("name_title"),
+		"description": t("name_description"),
+		"default":     "GPT-Live",
+	})
+	dialectField, _ := json.Marshal(field{
+		"type":  "string",
+		"title": t("dialect_title"),
+		"oneOf": []field{
+			{"const": "live", "title": t("dialect_live")},
+			{"const": "codex", "title": t("dialect_codex")},
+			{"const": "realtime", "title": t("dialect_realtime")},
+		},
+		"default": "live",
+	})
+	modelsField, _ := json.Marshal(field{
+		"type":        "array",
+		"title":       t("models_title"),
+		"description": t("models_description"),
+		"items":       field{"type": "string", "pattern": `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`},
+		"uniqueItems": true,
+	})
+	defaultModelField, _ := json.Marshal(field{
+		"type":    "string",
+		"title":   t("default_model_title"),
+		"pattern": `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`,
+	})
+	inputRateField, _ := json.Marshal(field{
+		"type":        "integer",
+		"title":       t("input_rate_title"),
+		"description": t("input_rate_description"),
+		"enum":        []int{16000, 24000},
+	})
+	ownerField, _ := json.Marshal(field{
+		"type":  "string",
+		"title": t("owner_title"),
+	})
+	notesField, _ := json.Marshal(field{
+		"type":  "string",
+		"title": t("notes_title"),
+	})
+	archiveMachineField, _ := json.Marshal(field{
+		"type":        "string",
+		"format":      "machine",
+		"title":       t("archive_machine_title"),
+		"description": t("archive_machine_description"),
+	})
+	archiveDirField, _ := json.Marshal(field{
+		"type":        "string",
+		"title":       t("archive_dir_title"),
+		"description": t("archive_dir_description"),
+		"pattern":     `^(~/|/)`,
+	})
 	ttsURL, _ := json.Marshal(field{
 		"type":        "string",
 		"title":       t("tts_url_title"),
@@ -82,54 +126,78 @@ func voiceConfigSchema() json.RawMessage {
 		"minimum":     8000,
 		"maximum":     48000,
 	})
-	return json.RawMessage(`{"type":"object","properties":{` + voiceBaseProperties +
+	return json.RawMessage(`{"type":"object","properties":{"url":` + string(urlField) +
+		`,"name":` + string(nameField) +
+		`,"dialect":` + string(dialectField) +
+		`,"models":` + string(modelsField) +
+		`,"default_model":` + string(defaultModelField) +
+		`,"input_rate":` + string(inputRateField) +
+		`,"owner":` + string(ownerField) +
+		`,"notes":` + string(notesField) +
+		`,"archive_machine":` + string(archiveMachineField) +
+		`,"archive_dir":` + string(archiveDirField) +
 		`,"tts_url":` + string(ttsURL) +
 		`,"tts_model":` + string(ttsModel) +
 		`,"tts_default_voice":` + string(ttsDefaultVoice) +
 		`,"tts_sample_rate":` + string(ttsSampleRate) + `}}`)
 }
 
-// voiceTranslations translates the localized manifest fields (TTS settings and tts_key) into zh-Hans and ja; English
-// lives in voiceManifest itself.
-func voiceTranslations() extension.Translations {
+// voiceTranslations translates the manifest's text into zh-Hans and ja; English lives in voiceManifest itself.
+// When customName is true (from manager.json), Name is left unset so the configured name is preserved.
+func voiceTranslations(customName bool) extension.Translations {
 	out := extension.Translations{}
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
 		t := func(key string) string { return i18n.T(l, "hub-voice_extension.manifest_"+key) }
-		out[l] = &extension.Translation{
+		tr := &extension.Translation{
+			Description: t("description"),
 			Configuration: map[string]*extension.FieldText{
+				"url":             {Title: t("url_title"), Description: t("url_description")},
+				"name":            {Title: t("name_title"), Description: t("name_description")},
+				"dialect":         {Title: t("dialect_title"), Choices: map[string]string{"live": t("dialect_live"), "codex": t("dialect_codex"), "realtime": t("dialect_realtime")}},
+				"models":          {Title: t("models_title"), Description: t("models_description")},
+				"default_model":   {Title: t("default_model_title")},
+				"input_rate":      {Title: t("input_rate_title"), Description: t("input_rate_description")},
+				"owner":           {Title: t("owner_title")},
+				"notes":           {Title: t("notes_title")},
+				"archive_machine": {Title: t("archive_machine_title"), Description: t("archive_machine_description")},
+				"archive_dir":     {Title: t("archive_dir_title"), Description: t("archive_dir_description")},
 				"tts_url":           {Title: t("tts_url_title"), Description: t("tts_url_description")},
 				"tts_model":         {Title: t("tts_model_title"), Description: t("tts_model_description")},
 				"tts_default_voice": {Title: t("tts_default_voice_title"), Description: t("tts_default_voice_description")},
 				"tts_sample_rate":   {Title: t("tts_sample_rate_title"), Description: t("tts_sample_rate_description")},
 			},
 			Secrets: map[string]*extension.SecretText{
+				voiceSecretKey:    {Title: t("key_title"), Description: t("key_description")},
 				voiceTTSSecretKey: {Title: t("tts_key_title"), Description: t("tts_key_description")},
 			},
 		}
+		if !customName {
+			tr.Name = t("name")
+		}
+		out[l] = tr
 	}
 	return out
 }
 
-// voiceManifest is the built-in voice extension under id, named name (hub.json's entry's, or the Chinese for "Realtime
-// voice").
+// voiceManifest is the built-in voice extension under id, named name (hub.json's entry's, or "Realtime Voice").
 func voiceManifest(h *Manager, voice builtinext.Voice, id, name string) *extension.Manifest {
+	t := func(key string) string { return i18n.T(i18n.En, "hub-voice_extension.manifest_"+key) }
 	if name == "" {
-		name = "实时语音"
+		name = t("name")
 	}
 	items, _ := json.Marshal([]extension.VoiceItem{{ID: id, Name: name}})
 	// Meeting transcription on the hub (docs/assistant/meeting-minutes.md "The built-in adapter"), with the same
 	// upstream and key: the manager dials it, never the apps.
 	transcription, _ := json.Marshal([]extension.TranscriptionItem{{ID: voice.TranscriptionContribution, Name: "GPT-Live"}})
-	t := func(key string) string { return i18n.T(i18n.En, "hub-voice_extension.manifest_"+key) }
 	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: id, Name: name, Version: h.version,
-		Description:      "在 App 里和 Persona 实时语音对话，语音来自 GPT-Live 兼容的实时服务。填服务地址和 Key 后打开；manager.json 里写的上游照常可用。",
+		Description:      t("description"),
 		Engines:          extension.Engines{ExtensionProtocol: extension.Protocol},
 		Runtime:          &extension.Runtime{Command: extension.Command{Path: "personad"}, Args: []string{"voice"}, RPC: "none", HTTP: true},
 		ActivationEvents: []string{extension.OnStartup}, Permissions: extension.Permissions{HubAPI: true},
 		Contributes:   map[string]json.RawMessage{"voice": items, transcriptionPoint: transcription},
 		Configuration: voiceConfigSchema(),
 		Secrets: []extension.SecretSpec{
-			{Name: voiceSecretKey, Title: "API Key", Description: "作为 Authorization: Bearer 发给服务；只发给上面的服务地址，换了主机要重新填"},
+			{Name: voiceSecretKey, Title: t("key_title"), Description: t("key_description")},
 			{Name: voiceTTSSecretKey, Title: t("tts_key_title"), Description: t("tts_key_description")},
 		}}
 }
@@ -175,7 +243,7 @@ func (h *Manager) addVoiceExtension(ctx context.Context, reg *extension.Registry
 				return // the package installed under this id before keeps it (Load)
 			}
 		}
-		if err := reg.AddBuiltinTranslated(voiceManifest(h, voice, voiceExtensionID, ""), "", false, voiceTranslations()); err != nil {
+		if err := reg.AddBuiltinTranslated(voiceManifest(h, voice, voiceExtensionID, ""), "", false, voiceTranslations(false)); err != nil {
 			h.logf("plugin %s: %v", voiceExtensionID, err)
 			return
 		}
@@ -185,7 +253,7 @@ func (h *Manager) addVoiceExtension(ctx context.Context, reg *extension.Registry
 		return
 	}
 	// On without a row (an upgraded hub's entry runs as it did); disabled holds it off without writing that to its row.
-	if err := reg.AddBuiltinTranslated(voiceManifest(h, voice, c.ID, c.Name), "", true, voiceTranslations()); err != nil {
+	if err := reg.AddBuiltinTranslated(voiceManifest(h, voice, c.ID, c.Name), "", true, voiceTranslations(c.Name != "")); err != nil {
 		h.logf("plugin %s: %v", c.ID, err)
 		ps.mu.Lock()
 		delete(ps.byID, c.ID) // its placeholder from newExtensions: nothing will start it

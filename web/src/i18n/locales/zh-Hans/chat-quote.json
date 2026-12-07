@@ -6,5 +6,6 @@
   "collapse": "收起引用",
   "expand": "展开引用",
   "quoting_task": "引用任务「{title}」",
-  "task_title": "任务「{title}」"
+  "task_title": "任务「{title}」",
+  "task_quote_with_id": "任务「{title}」（todo id: {id}）"
 }

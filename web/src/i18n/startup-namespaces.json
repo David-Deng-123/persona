@@ -122,6 +122,7 @@
   "chat-outboxbubbles.undo",
   "chat-quote.collapse",
   "chat-quote.expand",
+  "chat-quote.task_quote_with_id",
   "chat-quote.task_title",
   "chat-runningstatusbar",
   "chat-segmentview",

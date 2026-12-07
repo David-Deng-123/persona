@@ -8,6 +8,7 @@ import { canonicalStorageKey, storedKeyAlias, storedValue, storeValue, removeSto
 // picked words or on lines of code (lib/comments.ts, #2437) is one more entry of that list: the message quote is
 // at most one (a new one replaces it), comments pile up, each its own block after it.
 import { useSyncExternalStore } from "react";
+import { t } from "../i18n";
 import { clampComment, commentBlock, isCommentHead, parseCommentBlock, type QuoteComment } from "./comments";
 import { uuid } from "./format";
 import type { EditedImage } from "./image-edit";
@@ -47,19 +48,25 @@ export interface QuotedTask {
   id?: string;
 }
 
-/** The first line of a task's quote: "task", the title in corner brackets, then "(todo id: <id>)" in full-width parentheses (TASK_LINE). */
-export function taskQuoteLine(t: QuotedTask): string {
-  // i18n-ignore: written into the message and read back by TASK_LINE (and by the apps); not interface text
-  return `任务「${t.title}」${t.id ? `（todo id: ${t.id}）` : ""}`;
+/** The first line of a task's quote in the interface language, parsed back by TASK_LINES. */
+export function taskQuoteLine(task: QuotedTask): string {
+  return task.id
+    ? t("chat-quote.task_quote_with_id", { title: task.title, id: task.id })
+    : t("chat-quote.task_title", { title: task.title });
 }
 
-// i18n-ignore: the shape taskQuoteLine writes
-const TASK_LINE = /^任务「(.*)」(?:（todo id: ([^）\s]+)）)?$/;
+// Match task quote lines across zh-Hans (including historical messages), en, and ja.
+const TASK_LINES = [
+  /^任务「(.*)」(?:（todo id: ([^）\s]+)）)?$/, // i18n-ignore: matches historical Chinese task quotes
+  /^Task [“"](.*)[”"](?: \(todo id: ([^)\s]+)\))?$/,
+  /^タスク「(.*)」(?:（todo id: ([^）\s]+)）)?$/, // i18n-ignore: matches Japanese task quotes
+];
 
 /** A quote's words as sent (splitQuote's `quote`) back to what was quoted: a task's first line becomes its task. */
 export function parseQuote(text: string): DraftQuote {
   const [first, ...rest] = text.split("\n");
-  const m = TASK_LINE.exec(first.trim());
+  const head = first.trim();
+  const m = TASK_LINES.map((re) => re.exec(head)).find(Boolean);
   if (!m) return { text };
   return { text: rest.join("\n").trim(), task: { title: m[1], ...(m[2] ? { id: m[2] } : {}) } };
 }

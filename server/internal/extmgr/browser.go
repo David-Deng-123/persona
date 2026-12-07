@@ -26,20 +26,44 @@ import (
 
 const egoExtensionID = "ego"
 
-const egoConfig = `{
-  "type": "object",
-  "properties": {
-    "machines": {"type": "array", "title": "能用的浏览器", "description": "打开的 Mac 上，助手才能用 ego lite。开关即时生效，和它机器页上的「允许助手用这台的浏览器」是同一个", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true},
-    "confirm": {"type": "boolean", "title": "操作前在手机上确认", "description": "打开后，助手每次在浏览器里跑脚本（打开网页、点按、填表）之前先在手机上问你；关着时直接做，记进 hub 的日志", "default": false}
-  }
-}`
+func egoConfig(l i18n.Lang) json.RawMessage {
+	t := func(key string) string { return i18n.T(l, "hub-browser.manifest_"+key) }
+	type field = map[string]any
+	machines, _ := json.Marshal(field{
+		"type": "array", "title": t("machines_title"), "description": t("machines_description"),
+		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true,
+	})
+	confirm, _ := json.Marshal(field{
+		"type": "boolean", "title": t("confirm_title"), "description": t("confirm_description"), "default": false,
+	})
+	return json.RawMessage(`{"type":"object","properties":{"machines":` + string(machines) + `,"confirm":` + string(confirm) + `}}`)
+}
 
+// egoManifest is the extension's manifest in English, with egoTranslations for the other languages.
 func egoManifest(h *Manager) *extension.Manifest {
 	items, _ := json.Marshal([]extension.ComputerItem{{ID: egoExtensionID, Name: "ego lite"}})
-	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: egoExtensionID, Name: "浏览器（ego lite）", Version: h.version,
-		Description: "让助手在你的 Mac 上用 ego lite 打开网页、点按、填表、截图，用的是你在 ego 里登录过的网站。要在那台 Mac 上装好 ego lite 并做完它的首次设置。",
+	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: egoExtensionID,
+		Name: i18n.T(i18n.En, "hub-browser.manifest_name"), Version: h.version,
+		Description: i18n.T(i18n.En, "hub-browser.manifest_description"),
 		Homepage:    "https://lite.ego.app", Contributes: map[string]json.RawMessage{"browser": items},
-		Configuration: json.RawMessage(egoConfig), Node: builtinNode("machines")}
+		Configuration: egoConfig(i18n.En), Node: builtinNode("machines")}
+}
+
+// egoTranslations are the manifest's name, description and settings in every language but English.
+func egoTranslations() extension.Translations {
+	out := extension.Translations{}
+	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+		t := func(key string) string { return i18n.T(l, "hub-browser.manifest_"+key) }
+		out[l] = &extension.Translation{
+			Name:        t("name"),
+			Description: t("description"),
+			Configuration: map[string]*extension.FieldText{
+				"machines": {Title: t("machines_title"), Description: t("machines_description")},
+				"confirm":  {Title: t("confirm_title"), Description: t("confirm_description")},
+			},
+		}
+	}
+	return out
 }
 
 // browserOf is m's proto.Machine.Browser: nil unless the plugin is on and m is a Mac; else the last status its node

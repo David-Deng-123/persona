@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // x264 for the live screen (#8859): per Mac and off by default, turned on from its page into the plugin's screen_x264,
@@ -52,7 +54,7 @@ func TestScreenX264IsAPerMacListThatAsksFirst(t *testing.T) {
 			} `json:"items"`
 		} `json:"properties"`
 	}
-	if err := json.Unmarshal([]byte(cuaConfig), &schema); err != nil {
+	if err := json.Unmarshal(cuaConfig(i18n.En), &schema); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := schema.Properties["screen_x264"]

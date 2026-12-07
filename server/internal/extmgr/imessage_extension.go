@@ -31,15 +31,18 @@ const imessageExtensionID = "imessage"
 // imessageMigratedKey marks manager.json's imessage.machine moved into the extension (or found nothing to move).
 const imessageMigratedKey = "imessage.migrated_to_extension"
 
-const imessageConfig = `{
-  "type": "object",
-  "properties": {
-    "machines": {"type": "array", "title": "读哪台 Mac", "description": "打开的那台 Mac 上的「信息」由 hub 只读读取（只能开一台：同一个 Apple ID 的 Mac 里是同一份）。开关即时生效。请先在该 Mac 上为 personad 开启「完全磁盘访问权限」，详细步骤见本页或对应连接器的状态说明。", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true, "maxItems": 1}
-  }
-}`
+func imessageConfig(l i18n.Lang) json.RawMessage {
+	t := func(key string) string { return i18n.T(l, "hub-imessage_extension.manifest_"+key) }
+	type field = map[string]any
+	machines, _ := json.Marshal(field{
+		"type": "array", "title": t("machines_title"), "description": t("machines_description"),
+		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true, "maxItems": 1,
+	})
+	return json.RawMessage(`{"type":"object","properties":{"machines":` + string(machines) + `}}`)
+}
 
-// imessageManifest is the built-in Messages extension's manifest; nil in a build without the iMessage module, which
-// has no such extension.
+// imessageManifest is the built-in Messages extension's manifest in English (with imessageTranslations for the other
+// languages); nil in a build without the iMessage module, which has no such extension.
 func imessageManifest(h *Manager) *extension.Manifest {
 	newRemote := imessageport.Factory(h.opts.Modules)
 	if newRemote == nil {
@@ -47,9 +50,26 @@ func imessageManifest(h *Manager) *extension.Manifest {
 	}
 	connector, _ := json.Marshal([]extension.ConnectorItem{{ID: imessagewire.ID, Name: newRemote(imessagewire.Config{}, "", nil).Name(),
 		Capabilities: []string{"status", "tools", "events", "inbox", "archive", "machines"}}})
-	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: imessageExtensionID, Name: "信息（iMessage）", Version: h.version,
-		Description: "读你一台 Mac 上「信息」App 的短信和 iMessage（只读，不发送），交给收件箱、知识库和助手。读哪台 Mac 在这里选；「交给 Persona」和删除已存的数据可在本页的收件箱与连接器设置中管理。",
-		Contributes: map[string]json.RawMessage{"connectors": connector}, Configuration: json.RawMessage(imessageConfig), Node: builtinNode("machines")}
+	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: imessageExtensionID,
+		Name: i18n.T(i18n.En, "hub-imessage_extension.manifest_name"), Version: h.version,
+		Description: i18n.T(i18n.En, "hub-imessage_extension.manifest_description"),
+		Contributes: map[string]json.RawMessage{"connectors": connector}, Configuration: imessageConfig(i18n.En), Node: builtinNode("machines")}
+}
+
+// imessageTranslations are the manifest's name, description and settings in every language but English.
+func imessageTranslations() extension.Translations {
+	out := extension.Translations{}
+	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+		t := func(key string) string { return i18n.T(l, "hub-imessage_extension.manifest_"+key) }
+		out[l] = &extension.Translation{
+			Name:        t("name"),
+			Description: t("description"),
+			Configuration: map[string]*extension.FieldText{
+				"machines": {Title: t("machines_title"), Description: t("machines_description")},
+			},
+		}
+	}
+	return out
 }
 
 // imessageExtensionMachines is the Macs picked in the extension's settings, and whether it is on.

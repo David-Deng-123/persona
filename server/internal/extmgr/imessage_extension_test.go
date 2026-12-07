@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -159,10 +160,10 @@ func TestIMessageManifestAvoidsLegacyConnectorPath(t *testing.T) {
 	if m == nil {
 		t.Fatal("expected imessage manifest")
 	}
-	if strings.Contains(m.Description, "设置 › 连接器 › 信息") {
+	if strings.Contains(m.Description, "Settings › Connectors › Messages") {
 		t.Fatalf("manifest description still hardcodes legacy path: %q", m.Description)
 	}
-	if !strings.Contains(m.Description, "交给 Persona") {
+	if !strings.Contains(m.Description, "Hand to Persona") {
 		t.Fatalf("manifest description missing expected guidance: %q", m.Description)
 	}
 	var schema struct {
@@ -176,10 +177,19 @@ func TestIMessageManifestAvoidsLegacyConnectorPath(t *testing.T) {
 		t.Fatalf("unmarshal imessage config schema: %v", err)
 	}
 	desc := schema.Properties.Machines.Description
-	if strings.Contains(desc, "设置 › 连接器 › 信息") {
+	if strings.Contains(desc, "Settings › Connectors › Messages") {
 		t.Fatalf("machines description still hardcodes legacy path: %q", desc)
 	}
-	if !strings.Contains(desc, "完全磁盘访问权限") {
+	if !strings.Contains(desc, "Full Disk Access") {
 		t.Fatalf("machines description missing Full Disk Access guidance: %q", desc)
+	}
+	ts := imessageTranslations()
+	zhDesc := ts.Description(i18n.ZhHans, m.Description)
+	if strings.Contains(zhDesc, "设置 › 连接器 › 信息") || !strings.Contains(zhDesc, "交给 Persona") {
+		t.Fatalf("zh-Hans manifest description invalid: %q", zhDesc)
+	}
+	zhFieldDesc := ts[i18n.ZhHans].Configuration["machines"].Description
+	if strings.Contains(zhFieldDesc, "设置 › 连接器 › 信息") || !strings.Contains(zhFieldDesc, "完全磁盘访问权限") {
+		t.Fatalf("zh-Hans machines description invalid: %q", zhFieldDesc)
 	}
 }
