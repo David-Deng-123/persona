@@ -112,7 +112,7 @@ func (p modelGroupProviderPreparation) card(l i18n.Lang) string {
 		"after":   after,
 	})
 	if p.apiWarning != "" {
-		text += "\n\n" + i18n.T(l, "assistant-claude_api_warning")
+		text += "\n\n" + i18n.T(l, "assistant-models.claude_api_warning")
 	}
 	return text
 }
@@ -138,7 +138,7 @@ func ModelGroupCardBinding(l i18n.Lang, b assistantwire.ModelBinding) string {
 func (c *Component) prepareModelGroupProviderLocked(ctx context.Context, id, providerID string) (modelGroupProviderPreparation, error) {
 	var out modelGroupProviderPreparation
 	if c.host.Store() == nil {
-		return out, i18n.Err("assistant-err_no_database")
+		return out, i18n.Err("assistant-models.err_no_database")
 	}
 	providers := c.ModelProviders(ctx)
 	p, err := c.ModelPurpose(ctx, id, providers)
