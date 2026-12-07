@@ -26,7 +26,7 @@ func (d ExecDecl) launchFacts() (launch.LaunchFacts, bool) {
 }
 
 func (d ExecDecl) factsSnapshot() assistantwire.LaunchFactsSnapshot {
-	var snap assistantwire.LaunchFactsSnapshot
+	snap := assistantwire.LaunchFactsSnapshot{ReadonlyUnsupported: d.readonlyUnsupported}
 	for _, name := range slices.Sorted(maps.Keys(d.Runtimes)) {
 		snap.Runtimes = append(snap.Runtimes, d.Runtimes[name])
 	}
@@ -124,9 +124,25 @@ func FormatLaunchFailure(f launch.Fail, lang i18n.Lang, reqArgs ...string) error
 	if len(reqArgs) > 1 {
 		rawModel = reqArgs[1]
 	}
+	return formatLaunchFailure(f, lang, asked, rawModel, nil)
+}
+
+func formatLaunchFailure(f launch.Fail, lang i18n.Lang, asked, rawModel string, decl *ExecDecl) error {
 	d := launchadapt.InspectFailure(f)
+	var launchers []string
+	if decl != nil && d.BlockReason == "readonly_unsupported" && d.Runtime == "codex" {
+		launchers = []string{}
+		blocked := decl.readonlyUnsupported[string(d.Machine)]
+		for _, alias := range decl.Aliases {
+			if alias.Spec.Runtime == d.Runtime && !slices.Contains(blocked, alias.Name) && slices.ContainsFunc(d.Alternatives, func(a assistantwire.LaunchAlternative) bool {
+				return a.Runtime == alias.Spec.Runtime && a.Channel == alias.Spec.Channel
+			}) {
+				launchers = append(launchers, alias.Name)
+			}
+		}
+	}
 	err := launchadapt.FormatFailureWithContext(f, assistantwire.LaunchFailureContext{
-		Lang: string(lang), Asked: asked, RawModel: rawModel, AgentLabel: KindName(d.Runtime),
+		Lang: string(lang), Asked: asked, RawModel: rawModel, AgentLabel: KindName(d.Runtime), ReadonlyLaunchers: launchers,
 	})
 	if d.Code == assistantwire.LaunchFailMachineUnavailable && d.BlockReason == "offline" {
 		return fmt.Errorf("%w: %s", apierr.ErrOffline, err.Error())
@@ -136,6 +152,20 @@ func FormatLaunchFailure(f launch.Fail, lang i18n.Lang, reqArgs ...string) error
 
 func FormatLaunchNotices(r assistantwire.ResolvedLaunchWire, lang i18n.Lang) string {
 	return launchadapt.FormatNoticesForReceipt(r, string(lang)).Text
+}
+
+// PreflightUnplacedTask validates the draft and refuses a known read-only conflict before the task is queued.
+func (c *Component) PreflightUnplacedTask(ctx context.Context, in assistantwire.LaunchDraftInput, lang i18n.Lang) error {
+	if _, df := kitoutcome.Unpack(launchadapt.DraftFromTaskPlan(in)); df != nil {
+		return FormatLaunchFailure(df, lang)
+	}
+	if strings.TrimSpace(in.Launcher) != "" {
+		_, _, err := c.ResolveLaunch(ctx, LaunchResolveReq{Draft: in, DraftFn: launchadapt.DraftFromTaskPlan, Lang: lang})
+		if apierr.NodeCode(err) == "readonly_unsupported" {
+			return err
+		}
+	}
+	return nil
 }
 
 type LaunchResolveReq struct {
@@ -281,8 +311,12 @@ func (c *Component) hydrateExecDeclTarget(
 				d.machineChannels[machine] = map[string]proto.ChannelSupply{}
 			}
 			items := make([]assistantwire.LiveLauncherInput, 0, len(list))
+			delete(d.readonlyUnsupported, machine)
 			for _, l := range list {
 				rt := snapshotRuntime(l)
+				if rt == "codex" && l.ReadonlyUnsupported {
+					d.readonlyUnsupported[machine] = append(d.readonlyUnsupported[machine], l.Name)
+				}
 				ch, kind := snapshotChannel(l, rt)
 				if existing, ok := d.Alias(l.Name); l.Source == "persona" && ok {
 					ch, kind = existing.Spec.Channel, proto.ChannelManaged
@@ -478,7 +512,9 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 	}
 	d := c.ExecDeclOf(ctx, true, "", preloaded)
 	wantModel := cmp.Or(selModel, spaceDefs.Model, modelDefs.Model)
-	wantRO := draftIn.ReadonlyWork || draftIn.Capability == "readonly" || draftIn.LegacyPermissionMode == "plan" || modelDefs.Capability == "plan"
+	wantRO := draftIn.ReadonlyWork || draftIn.Capability == "readonly" || draftIn.LegacyPermissionMode == "plan" ||
+		presetPerm == "plan" || presetPerm == "readonly" || spaceDefs.Capability == "plan" || spaceDefs.Capability == "readonly" ||
+		modelDefs.Capability == "plan" || modelDefs.Capability == "readonly" || req.Caller.Ceiling == "readonly"
 	aliases := []string{draftIn.Launcher, presetLauncher, spaceDefs.Launcher, modelDefs.Launcher}
 	if strings.TrimSpace(draftIn.Runtime) != "" && selLauncher == "" {
 		aliases = append(aliases, draftIn.Runtime)
@@ -629,7 +665,7 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 		Draft: draftIn, Facts: snap, SwapNotes: swapNotes, PresetPerm: presetPerm,
 	}))
 	if rf != nil {
-		return assistantwire.ResolvedLaunchWire{}, pick, FormatLaunchFailure(rf, lang, draftIn.Launcher, draftIn.Model)
+		return assistantwire.ResolvedLaunchWire{}, pick, formatLaunchFailure(rf, lang, draftIn.Launcher, draftIn.Model, &d)
 	}
 	if !personStart(ctx) && !shellChannel && wire.Runtime == "agy" && wire.Host == "" {
 		name := cmp.Or(wire.LegacyLauncher, wire.Runtime)

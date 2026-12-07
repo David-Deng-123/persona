@@ -5,13 +5,46 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/launch"
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/domaintest"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestReadonlyCodexLauncherPreflight(t *testing.T) {
+	d := testDecl()
+	native := proto.NativeChannel("codex")
+	d.Channels[native] = proto.ChannelSupply{Name: native, Kind: proto.ChannelNative, Runtime: "codex"}
+	d.Aliases = append(d.Aliases, ExecAlias{Name: "codex", Spec: proto.ExecutionSpec{Runtime: "codex", Channel: native}})
+	machine := d.Machines["m1"]
+	machine.Channels = append(machine.Channels, native)
+	d.Machines["m1"] = machine
+	d.readonlyUnsupported = map[string][]string{"m1": {"gw-codex"}}
+	facts := d.factsSnapshot()
+	facts.ModelDefaults = assistantwire.LaunchDefaultsInput{Launcher: "gw-codex"}
+	facts.Caller = assistantwire.LaunchCallerInput{Ceiling: "full"}
+	in := assistantwire.LaunchResolveInput{Draft: assistantwire.LaunchDraftInput{Machine: "m1", Launcher: "gw-codex", ReadonlyWork: true}, Facts: facts}
+	_, fail := kitoutcome.Unpack(launchadapt.ResolveDraft(launchadapt.DraftFromTaskPlan, in))
+	err := formatLaunchFailure(fail, i18n.En, in.Draft.Launcher, "", &d)
+	if apierr.NodeCode(err) != "readonly_unsupported" || !strings.Contains(err.Error(), "launchers: codex") || strings.Contains(err.Error(), "launchers: claude") {
+		t.Fatalf("unexpected preflight refusal: %v", err)
+	}
+	in.Draft.Launcher = ""
+	wire, fail := kitoutcome.Unpack(launchadapt.ResolveDraft(launchadapt.DraftFromTaskPlan, in))
+	if fail != nil || wire.LegacyLauncher != "codex" {
+		t.Fatalf("read-only default selected %+v, %v", wire, fail)
+	}
+	in.Draft.Launcher, in.Draft.ReadonlyWork = "gw-codex", false
+	wire, fail = kitoutcome.Unpack(launchadapt.ResolveDraft(launchadapt.DraftFromTaskPlan, in))
+	if fail != nil || wire.LegacyLauncher != "gw-codex" {
+		t.Fatalf("writable request selected %+v, %v", wire, fail)
+	}
+}
 
 // A runtime's own agy launcher starts on that runtime, which holds plan, so a read-only A2A or dispatch start may use it
 // (#24499). A pane or PATH launcher, a Persona entry without a managed provider, and a shell definition that shadows the
