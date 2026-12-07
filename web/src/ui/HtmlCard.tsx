@@ -584,6 +584,7 @@ export default function HtmlCard({
   const live = phase.kind === "loading" || phase.kind === "running";
   const dark = theme.dark;
   const displayTitle = item.title || cardTitle || "";
+  const portalTitle = displayTitle || t("ui-htmlcard.frame");
   const label = displayTitle ? t("ui-htmlcard.frame_titled", { title: displayTitle }) : t("ui-htmlcard.frame");
   const note = phase.kind === "stopped" ? t(REASON[phase.reason]) : phase.kind === "queued" ? t("ui-htmlcard.queued") : "";
 
@@ -633,7 +634,7 @@ export default function HtmlCard({
       <p className="overflow-auto px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-ink-2 select-text" style={{ maxHeight: most }}>
         {fallback}
       </p>
-      {(phase.kind === "stopped" || phase.kind === "queued") && (
+      {displayMode === "inline" && (phase.kind === "stopped" || phase.kind === "queued") && (
         <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2 text-submeta text-ink-3" role="status" data-html-recovery="">
           <span className="min-w-0 flex-1 truncate">{note}</span>
           <Button tone="quiet" icon={phase.kind === "queued" ? "play" : "retry"} onClick={() => begin(true)} className="shrink-0">
@@ -733,14 +734,14 @@ export default function HtmlCard({
       ) : (
         <>
           <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-tree-row text-ink-3">
-            <span className="truncate">{displayTitle || t("ui-htmlcard.mode_fullscreen")}</span>
+            <span className="truncate">{portalTitle}</span>
             <button type="button" onClick={() => switchDisplayMode("inline")} className="p-v14-mode-btn shrink-0">
               {t("ui-htmlcard.mode_inline")}
             </button>
           </div>
           <CardDisplayPortal
             mode={displayMode}
-            title={displayTitle || t("ui-htmlcard.mode_fullscreen")}
+            title={portalTitle}
             onModeChange={switchDisplayMode}
             actions={
               failed && live ? (
