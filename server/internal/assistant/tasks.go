@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -351,10 +352,7 @@ func (t *PlanTask) normalizeReadonlyPermission(mode string) {
 		t.Capability = "readonly"
 	}
 	if t.Readonly && !t.preservePermission {
-		t.Permission = "plan"
-		if mode == readonlyPrompt {
-			t.Permission = "default"
-		}
+		t.Permission = taskapp.ReadonlyPermission(mode == readonlyPrompt, t.CallerPermission)
 	}
 }
 

@@ -14,9 +14,18 @@ func IsReadonlyTask(readonly bool, permission, capability string) bool {
 	return readonly || strings.TrimSpace(permission) == "plan" || strings.TrimSpace(capability) == "readonly"
 }
 
+// ReadonlyPermission preserves an explicitly requested plan sandbox in Instructions only mode.
+func ReadonlyPermission(promptOnly bool, callerMode *string) string {
+	if promptOnly && (callerMode == nil || *callerMode != "plan") {
+		return "default"
+	}
+	return "plan"
+}
+
 // CheckReadonlyReuse requires a named writable mode and a continuation reason before asking the owner to widen scope.
 func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability string) (bool, error) {
-	explicit := strings.TrimSpace(continuesWhy) != "" && (askedMode != nil && strings.TrimSpace(*askedMode) != "" || strings.TrimSpace(capability) != "")
+	why := strings.TrimSpace(continuesWhy)
+	explicit := why != "" && why != "continuation" && (askedMode != nil && strings.TrimSpace(*askedMode) != "" || strings.TrimSpace(capability) != "")
 	if !explicit {
 		return false, i18n.Err("assistant-tasks.readonly_reuse", i18n.Args{"todo": id})
 	}

@@ -3,6 +3,7 @@ package models
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -161,7 +163,8 @@ func (c *Component) PreflightUnplacedTask(ctx context.Context, in assistantwire.
 	}
 	if strings.TrimSpace(in.Launcher) != "" {
 		_, _, err := c.ResolveLaunch(ctx, LaunchResolveReq{Draft: in, DraftFn: launchadapt.DraftFromTaskPlan, Lang: lang})
-		if apierr.NodeCode(err) == "readonly_unsupported" {
+		var refusal *rpc.Error
+		if errors.As(err, &refusal) && refusal.Code == "readonly_unsupported" {
 			return err
 		}
 	}

@@ -270,7 +270,7 @@ func (u UnhealthyPair) matches(r RuntimeName, c ChannelName) bool {
 	return unwrapRuntimeName(u.runtime) == r
 }
 
-// LauncherAliasList holds launcher aliases. Its zero value is empty.
+// LauncherAliasList holds launcher aliases. The zero LauncherAliasList is empty.
 type LauncherAliasList struct{ launcherAliasList []LauncherAlias }
 
 // NewLauncherAliasList makes an independent copy of the launcher aliases.

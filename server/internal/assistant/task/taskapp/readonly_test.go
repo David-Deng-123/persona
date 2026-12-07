@@ -14,6 +14,7 @@ func TestReadonlyReuseNeedsExplicitScopeChange(t *testing.T) {
 	}{
 		{name: "omitted readonly and permission", why: "continue the work"},
 		{name: "reuse without continuation", mode: &writable},
+		{name: "generated continuation reason", why: "continuation", mode: &writable},
 		{name: "explicit continuation", why: "implement the diagnosed fix", mode: &writable, approval: true},
 		{name: "explicit capability", why: "implement the diagnosed fix", capability: "workspace", approval: true},
 	} {
@@ -30,5 +31,13 @@ func TestPersistedReadonlyTaskModes(t *testing.T) {
 	if !IsReadonlyTask(true, "bypassPermissions", "") || !IsReadonlyTask(false, "plan", "") || !IsReadonlyTask(false, "", "readonly") ||
 		IsReadonlyTask(false, "default", "workspace") {
 		t.Fatal("persisted read-only task markers were interpreted incorrectly")
+	}
+}
+
+func TestReadonlyPermissionKeepsExplicitPlan(t *testing.T) {
+	plan, defaultMode := "plan", "default"
+	if ReadonlyPermission(true, &plan) != "plan" || ReadonlyPermission(true, &defaultMode) != "default" ||
+		ReadonlyPermission(true, nil) != "default" || ReadonlyPermission(false, nil) != "plan" {
+		t.Fatal("read-only permission did not retain the requested sandbox")
 	}
 }

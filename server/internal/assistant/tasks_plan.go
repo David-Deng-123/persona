@@ -144,17 +144,12 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.WorkspaceError = nil
 		requestedPermission := strings.TrimSpace(t.Permission)
 		asked := requestedPermission // the caller's own, before read-only replaces it
-		if t.Readonly {
+		if t.Readonly && (requestedPermission != "plan" || t.Continues == "" && t.ReuseTodo == "") {
 			asked = ""
 		}
 		callerPermission := asked
 		t.CallerPermission = &callerPermission
 		t.Continues, t.ContinuesWhy = strings.TrimSpace(t.Continues), clip(oneLine(t.ContinuesWhy), 300)
-		if scope == nil {
-			if err := s.takeOver(ctx, sessionID, t, true); err != nil {
-				return "", fmt.Errorf("task %d: %w", i+1, err)
-			}
-		}
 		t.LauncherDefaultModel = false // the hub's: a tool call cannot import another start's native-default choice
 		t.StartPermission = ""
 		t.RetryFromAgent, t.RetryFromAllowAll = "", false // a new plan cannot import another retry's provenance
@@ -288,6 +283,11 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			return "", fmt.Errorf("task %d (%s): %w", i+1, t.Title, err)
 		} else if advisory != "" {
 			policyWarnings = append(policyWarnings, advisory)
+		}
+		if scope == nil {
+			if err := s.takeOver(ctx, sessionID, t, true); err != nil {
+				return "", fmt.Errorf("task %d: %w", i+1, err)
+			}
 		}
 		t.InboxOptOut = false
 		t.InboxHandoff = ""
