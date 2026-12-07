@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -292,7 +293,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if t.Supervision != nil {
 		doneWhen = t.Supervision.DoneWhen
 	}
-	selectorsResolved, err := resolveReviewChecks(doneWhen, a.Checks)
+	selectorsResolved, err := taskapp.ResolveReviewChecks(doneWhen, a.Checks)
 	if err != nil {
 		return "", err
 	}
@@ -356,34 +357,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if returned && a.Verdict == reviewAccepted && !a.UserCheck {
 		return "", fmt.Errorf("owner-returned criteria require owner verification; use user_check")
 	}
-	checks := make([]ReviewCheck, 0, len(a.Checks))
-	hasDeployArtifact := false
-	for i, c := range a.Checks {
-		retained := false
-		if returned {
-			for _, prior := range t.Supervision.Criteria {
-				if sameCriterion(prior.Criterion, c.Criterion) && !prior.ReturnPending {
-					c.Met = prior.State == "met" && !slices.ContainsFunc(prior.Artifacts, func(a assistantwire.CriterionArtifact) bool { return a.Stale })
-					c.Evidence = prior.Evidence
-					c.Artifacts = prior.Artifacts
-					retained = true
-					break
-				}
-			}
-		}
-		var err error
-		c.Artifacts, err = cleanCriterionArtifacts(t, c.Artifacts)
-		if err != nil {
-			return "", err
-		}
-		a.Checks[i] = c
-		c.Criterion, c.Evidence = clip(oneLine(c.Criterion), 200), clip(strings.TrimSpace(c.Evidence), 600)
-		if c.Criterion != "" {
-			checks = append(checks, c)
-			hasDeployArtifact = hasDeployArtifact || !retained && slices.ContainsFunc(c.Artifacts, func(a assistantwire.CriterionArtifact) bool {
-				return a.Kind == assistantwire.CriterionArtifactKindDeploy
-			})
-		}
+	var returnedCriteria []db.TodoCriterion
+	if returned {
+		returnedCriteria = t.Supervision.Criteria
+	}
+	checks, hasDeployArtifact, err := taskapp.PrepareReviewChecks(a.Checks, returnedCriteria, func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
+		return cleanCriterionArtifacts(t, artifacts)
+	})
+	if err != nil {
+		return "", err
 	}
 	verdict, note := a.Verdict, clip(a.Note, 2000)
 	if a.UserCheck && verdict != reviewAccepted {
@@ -429,9 +411,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if a.Outcome != outcomeCannot && t.Supervision != nil {
 			var err error
 			if modelLed {
-				err = modelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
+				err = taskapp.ModelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
 			} else {
-				err = completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
+				err = taskapp.CompleteReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
 			}
 			if err != nil {
 				return "", err
@@ -458,9 +440,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if t.Supervision != nil && a.Outcome != outcomeCannot {
 			var err error
 			if modelLed {
-				err = modelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
+				err = taskapp.ModelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
 			} else {
-				err = completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
+				err = taskapp.CompleteReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
 			}
 			if err != nil {
 				return "", err
@@ -681,9 +663,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			if verdict == reviewAccepted && a.Outcome != outcomeCannot {
 				if modelLed {
-					criteriaErr = modelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
+					criteriaErr = taskapp.ModelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
 				} else {
-					criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks)
+					criteriaErr = taskapp.CompleteReviewCriteriaError(v.DoneWhen, a.Checks)
 				}
 				if criteriaErr != nil {
 					return false
@@ -1466,7 +1448,6 @@ func (s *Service) afterReviewClose(ctx context.Context, before Todo, row db.Todo
 		s.onTodoWorkspaceReleased(ctx, before, accepted)
 		if accepted && row.DoneAt != nil {
 			s.evaluateTodoAfterDependents(ctx, id)
-			s.evaluateParentCloseoutForChild(ctx, id)
 		}
 		if s.supervisedTaskRecoveryEnabled(ctx) {
 			if recErr := s.ResetSupervisedTaskRecovery(ctx, id); recErr != nil {
@@ -1477,6 +1458,9 @@ func (s *Service) afterReviewClose(ctx context.Context, before Todo, row db.Todo
 			// A side conversation's task the main conversation supervised: the planning conversation hears it ended (#4669).
 			go s.taskEndedNotice(context.WithoutCancel(ctx), t, accepted, reason)
 		}
+	}
+	if row.DoneAt != nil && (before.DoneAt == nil || before.failedStart()) {
+		s.evaluateParentCloseoutForChild(ctx, id)
 	}
 }
 

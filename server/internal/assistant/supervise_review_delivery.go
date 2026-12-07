@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -99,8 +100,7 @@ func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outco
 	if err != nil {
 		return "", nil, err
 	}
-	// A local deployment can cite a related PR without making it the task's delivery.
-	if hasDeployArtifact && t.PRURL == "" && len(repoPRs) == 0 && len(repoIssues) == 0 {
+	if taskapp.ReviewLinkIsDisplayOnly(hasDeployArtifact, t.PRURL, len(repoPRs) != 0 || len(repoIssues) != 0) {
 		link, pr, explicitLinkPR = "", "", false
 	}
 	// Older tasks can recover a missing delivery binding from a verified legacy artifact.

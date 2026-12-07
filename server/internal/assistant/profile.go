@@ -210,6 +210,9 @@ type Settings struct {
 	WorkGuide *bool `json:"work_guide,omitempty"`
 	// PromptRuntimeSlim selects runtime-specific Assistant instructions. An unset preference is off.
 	PromptRuntimeSlim *bool `json:"prompt_runtime_slim,omitempty"`
+	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
+	// (#24589). The topic board itself does not depend on it. An unset preference is off.
+	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
 	// TasksKernel opts this assistant into the Task Kernel experiment (#19908). The default is off.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
 	// SettingsV2 opts this assistant into the Settings v2 experiment (#23334). The default is off.
@@ -347,6 +350,10 @@ type Settings struct {
 	// rules an extension granted assistant.entries.write curates and every owner conversation reads with
 	// rulebook_read. Empty (the default): none, and the extensions' rulebook writes are refused.
 	Rulebooks []assistantwire.RulebookConfig `json:"rulebooks,omitempty"`
+	// Factbooks are the managed factbooks the owner set up (docs/assistant/factbooks.md, factbooks/): named ledger
+	// scopes of type fact entries an extension granted assistant.entries.write mirrors when the book's
+	// extension_self_write is on. Empty (the default): none, and fact writes are refused.
+	Factbooks []assistantwire.FactbookConfig `json:"factbooks,omitempty"`
 	// Leaders are the side conversations the user made leaders (#3133, supervise_leader.go): a task one hands out with
 	// task_plan is supervised by it instead of the main conversation. Empty (the default): only the main one supervises.
 	Leaders []string `json:"leaders,omitempty"`
@@ -1221,6 +1228,7 @@ type assistantView struct {
 	RecentTaskChats              bool     `json:"recent_task_chats"`
 	WorkGuide                    bool     `json:"work_guide"`
 	PromptRuntimeSlim            bool     `json:"prompt_runtime_slim"`
+	ConversationTopicsContext    bool     `json:"conversation_topics_context"`
 	TasksKernel                  bool     `json:"tasks_kernel"`
 	SettingsV2                   bool     `json:"settings_v2"`
 	TodosV2                      bool     `json:"todos_v2"`
@@ -1366,6 +1374,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		FoldRoutineRelayReplies:         v.foldRoutineRelayReplies(),
 		WorkGuide:                       v.workGuideOn(),
 		PromptRuntimeSlim:               settings.BoolOn(v.PromptRuntimeSlim),
+		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
 		TasksKernel:                     v.tasksKernelOn(),
 		SettingsV2:                      v.SettingsV2.enabled(),
 		TodosV2:                         v.todosV2On(),

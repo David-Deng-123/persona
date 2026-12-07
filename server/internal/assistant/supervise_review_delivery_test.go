@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -170,8 +171,7 @@ func TestAcceptedNeedsTheTasksPRLive(t *testing.T) {
 }
 
 func TestAcceptedLocalDeployWithDisplayPR(t *testing.T) {
-	const pr = "https://github.com/o/r/pull/9"
-	const issue = "https://github.com/o/r/issues/42"
+	const pr, issue = "https://github.com/o/r/pull/9", "https://github.com/o/r/issues/42"
 	for _, tc := range []struct {
 		name, binding, role, refusal string
 		deploy, stagePR, merged      bool
@@ -184,21 +184,15 @@ func TestAcceptedLocalDeployWithDisplayPR(t *testing.T) {
 		{name: "delivery issue", deploy: true, binding: issue, role: repository.LinkRoleDelivery, refusal: "the PR is not merged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
 			st := newMemRepoStore()
 			s, _ := newQuietServiceOn(t, st)
-			const criterion = "Local deployment verified"
-			todo := startPlanTask(t, s, planTaskArgs(false, "Deploy locally", "Verify the local build", criterion))
-			if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{
-				"todo_id": todo.ID, "change": "Require a deployed build", "why": "Verify the running result", "completion_mode": "verified",
-			}); err != nil {
-				t.Fatal(err)
-			}
+			todo := startPlanTask(t, s, planTaskArgs(false, "Deploy locally", "Verify the local build", "Local deployment verified"))
+			setDeliveryGate(t, s, deliveryGateLive)
 			if tc.stagePR {
-				s.setTaskStage(ctx, todo.ID, "review", pr)
+				s.setTaskStage(t.Context(), todo.ID, "review", pr)
 			}
 			if tc.binding != "" {
-				if _, err := st.SetTodoRepositoryLinks(ctx, todo.ID, "repo_o_r", repository.LinksInput{
+				if _, err := st.SetTodoRepositoryLinks(t.Context(), todo.ID, "repo_o_r", repository.LinksInput{
 					Links: []repository.LinkInput{{URL: tc.binding, Role: tc.role}},
 				}); err != nil {
 					t.Fatal(err)
@@ -207,11 +201,11 @@ func TestAcceptedLocalDeployWithDisplayPR(t *testing.T) {
 			s.deploy.forge = &fakeForge{merged: tc.merged, sha: mergeSHA, contains: map[string]bool{oldHub: false}}
 			s.deploy.hubBuild = (&runningHub{commit: oldHub}).build
 			s.deploy.listPaths = []string{}
-			check := map[string]any{"criterion": criterion, "met": true, "evidence": "Checked the running build"}
+			checks := completeReviewChecks(todo)
 			if tc.deploy {
-				check["artifacts"] = []map[string]string{{"kind": "deploy", "build": "local-build"}}
+				checks[0].Artifacts = []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "local-build"}}
 			}
-			_, err := acceptReview(s, todo.ID, map[string]any{"link": pr, "checks": []map[string]any{check}})
+			_, err := acceptReview(s, todo.ID, map[string]any{"link": pr, "checks": checks})
 			got := todoNow(s, todo.ID)
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || got.DoneAt != nil {
