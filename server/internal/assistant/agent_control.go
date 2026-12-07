@@ -1087,7 +1087,7 @@ const (
 // a second question does not push the first one out.
 func joinReports(cur, g superviseSignal) superviseSignal {
 	g.LatestReportAt = supervisequeue.FoldReportTime(cur.Key, g.Key, cur.LatestReportAt, g.LatestReportAt)
-	if cur.Key == g.Key {
+	if g.Key != "" && cur.Key == g.Key {
 		return g
 	}
 	g.At = cur.At
