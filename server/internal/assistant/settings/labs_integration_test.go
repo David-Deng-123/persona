@@ -59,8 +59,11 @@ func TestLabsProfileOptionalValuesAndConflict(t *testing.T) {
 	}
 	request(http.MethodPut, "read", manager, `{"auto_approve_reversible_settings":true}`, http.StatusForbidden)
 	request(http.MethodPut, "full", "", `{"auto_approve_reversible_settings":true}`, http.StatusBadRequest)
-	if got := request(http.MethodPut, "full", manager, `{"auto_approve_reversible_settings":true}`, http.StatusOK)["auto_approve_reversible_settings"]; string(got) != "true" {
-		t.Fatalf("owner setting was not saved: %s", got)
+	view = request(http.MethodPut, "full", manager, `{"auto_approve_reversible_settings":true,"conversation_topics_context":true}`, http.StatusOK)
+	for _, key := range []string{"auto_approve_reversible_settings", "conversation_topics_context"} {
+		if got := view[key]; string(got) != "true" {
+			t.Fatalf("%s was not saved: %s", key, got)
+		}
 	}
 	if !slices.Contains(hub.settingsEvents(), string(assistantwire.SettingsChangedEventType)) {
 		t.Fatal("settings changes were not broadcast")
@@ -270,6 +273,10 @@ type labsTestStore struct {
 	auditMu                                   sync.Mutex
 	records                                   []db.InteractionRecord
 	resolvedInsertStarted, resolvedInsertGate chan struct{}
+}
+
+func (*labsTestStore) AlwaysAllowed(context.Context, string, string, []string) (bool, error) {
+	return false, nil
 }
 
 func (st *labsTestStore) InsertResolvedInteraction(ctx context.Context, ix proto.Interaction, resolution *proto.Resolution) error {

@@ -213,7 +213,7 @@ type Settings struct {
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
-	settings.UILabs
+	assistantwire.UILabs
 	AutoApproveReversibleSettings *bool `json:"auto_approve_reversible_settings,omitempty"`
 	// TasksKernel opts this assistant into the Task Kernel experiment (#19908). The default is off.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
@@ -1270,7 +1270,7 @@ type assistantView struct {
 	WorkGuide                 bool `json:"work_guide"`
 	PromptRuntimeSlim         bool `json:"prompt_runtime_slim"`
 	ConversationTopicsContext bool `json:"conversation_topics_context"`
-	settings.UILabs
+	assistantwire.UILabs
 	AutoApproveReversibleSettings bool     `json:"auto_approve_reversible_settings"`
 	TasksKernel                   bool     `json:"tasks_kernel"`
 	SettingsV2                    bool     `json:"settings_v2"`

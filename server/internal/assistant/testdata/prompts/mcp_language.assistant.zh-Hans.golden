@@ -2145,7 +2145,7 @@
   },
   {
     "name": "persona_settings",
-    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets entered there, never in chat). Batch multiple managed changes (including `tasks.trust` adds/removes) via `changes` (or `action: \"batch\"`) in one atomic card; omit single-item fields. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.",
+    "description": "`list` shows keys; `get` reads values. The phone handles approval and secrets for `set`/`add`/`remove`. Batch managed edits (including `tasks.trust`) with `changes`; omit single-item fields. Change only what was asked.\n\n`model_config.{kb,inbox.triage,agent.delegate,translate}`: `get` shows binding, revision and `purpose.provider_ids`. `set`/`test` take a listed ID. Provider changes clear model, effort and permission mode; `test` saves nothing.\n\n`assistant.standing_authorizations`: main chat, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions`, `conditions`, exact user `quote`, `source`, `reversible`. Keep IDs; replace via remove+add without ID. Revoke in Settings. Never invent quotes, expand scope or auto-approve tool permissions. Auto-answers require verifiable conditions.\n\n共享实验用 list 和 `category: \"labs\"`。授权后可直接更改可撤销项，历史保留原值。二级实验和授权变更始终须确认。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2165,6 +2165,13 @@
         "key": {
           "type": "string",
           "description": "key from list"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "labs"
+          ],
+          "description": "用 list 查看跨设备同步的实验室设置。"
         },
         "value": {
           "type": [

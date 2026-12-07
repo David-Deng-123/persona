@@ -484,7 +484,7 @@ func (s *Service) allOwnSettings() []ownSetting {
 
 func (s *Service) labsOwnSettings() []ownSetting {
 	catalog := settings.NewLabCatalog(s.settingsLastGood, s.savedSettings, s.autoApproveReversibleSettings, s.prepareLabsChange, errAssistantSettingsUnread)
-	entries := catalog.UI(func(v *Settings) *settings.UILabs { return &v.UILabs })
+	entries := catalog.UI(func(v *Settings) *assistantwire.UILabs { return &v.UILabs })
 	entries = append(entries,
 		catalog.Bool("todos_v2", func(v *Settings) **bool { return &v.TodosV2 }, true),
 		catalog.Bool("timeline_highlights", func(v *Settings) **bool { return &v.TimelineHighlights }, false),

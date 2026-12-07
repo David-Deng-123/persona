@@ -2145,7 +2145,7 @@
   },
   {
     "name": "persona_settings",
-    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets entered there, never in chat). Batch multiple managed changes (including `tasks.trust` adds/removes) via `changes` (or `action: \"batch\"`) in one atomic card; omit single-item fields. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "`list` shows keys; `get` reads values. The phone handles approval and secrets for `set`/`add`/`remove`. Batch managed edits (including `tasks.trust`) with `changes`; omit single-item fields. Change only what was asked.\n\n`model_config.{kb,inbox.triage,agent.delegate,translate}`: `get` shows binding, revision and `purpose.provider_ids`. `set`/`test` take a listed ID. Provider changes clear model, effort and permission mode; `test` saves nothing.\n\n`assistant.standing_authorizations`: main chat, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions`, `conditions`, exact user `quote`, `source`, `reversible`. Keep IDs; replace via remove+add without ID. Revoke in Settings. Never invent quotes, expand scope or auto-approve tool permissions. Auto-answers require verifiable conditions.\n\n共有実験は `category: \"labs\"` で一覧表示。許可時は復元履歴付きで変更できます。上位区分と許可の変更は常に確認が必要です。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2165,6 +2165,13 @@
         "key": {
           "type": "string",
           "description": "key from list"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "labs"
+          ],
+          "description": "list で共有の Labs 設定を表示します。"
         },
         "value": {
           "type": [

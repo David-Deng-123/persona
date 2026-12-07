@@ -1,31 +1,25 @@
 package settings
 
-import "fmt"
+import (
+	"fmt"
 
-// UILabs uses null for an unset preference. Older hubs omit the fields entirely.
-type UILabs struct {
-	TodoDetailLayout *bool `json:"todo_detail_layout"`
-	VerifyDrawer     *bool `json:"verify_drawer"`
-	ReviewReport     *bool `json:"review_report"`
-	SidebarKeepPlace *bool `json:"sidebar_keep_place"`
-	CodeProjects     *bool `json:"code_projects"`
-	SidebarMainTasks *bool `json:"sidebar_main_tasks"`
-}
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
 
 var uiLabFields = []struct {
 	id    string
-	field func(*UILabs) **bool
+	field func(*assistantwire.UILabs) **bool
 }{
-	{"todo_detail_layout", func(v *UILabs) **bool { return &v.TodoDetailLayout }},
-	{"verify_drawer", func(v *UILabs) **bool { return &v.VerifyDrawer }},
-	{"review_report", func(v *UILabs) **bool { return &v.ReviewReport }},
-	{"sidebar_keep_place", func(v *UILabs) **bool { return &v.SidebarKeepPlace }},
-	{"code_projects", func(v *UILabs) **bool { return &v.CodeProjects }},
-	{"sidebar_main_tasks", func(v *UILabs) **bool { return &v.SidebarMainTasks }},
+	{"todo_detail_layout", func(v *assistantwire.UILabs) **bool { return &v.TodoDetailLayout }},
+	{"verify_drawer", func(v *assistantwire.UILabs) **bool { return &v.VerifyDrawer }},
+	{"review_report", func(v *assistantwire.UILabs) **bool { return &v.ReviewReport }},
+	{"sidebar_keep_place", func(v *assistantwire.UILabs) **bool { return &v.SidebarKeepPlace }},
+	{"code_projects", func(v *assistantwire.UILabs) **bool { return &v.CodeProjects }},
+	{"sidebar_main_tasks", func(v *assistantwire.UILabs) **bool { return &v.SidebarMainTasks }},
 }
 
 // PatchUILabs applies explicit choices whose stored values still match the patch expectations.
-func PatchUILabs(current *UILabs, patch UILabs, expected map[string]*bool) error {
+func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool) error {
 	for _, lab := range uiLabFields {
 		next := *lab.field(&patch)
 		if next == nil {
@@ -46,7 +40,7 @@ func SameOptionalBool(a, b *bool) bool {
 }
 
 // UILabsChanged reports whether any stored preference has changed.
-func UILabsChanged(before, after UILabs) bool {
+func UILabsChanged(before, after assistantwire.UILabs) bool {
 	for _, lab := range uiLabFields {
 		if !SameOptionalBool(*lab.field(&before), *lab.field(&after)) {
 			return true

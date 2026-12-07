@@ -43,7 +43,7 @@ func BindLab[P, C, T any](lab Lab[P, C], bind func(assistantwire.Setting, func(i
 }
 
 // UI builds the settings entries for the six shared Web Labs.
-func (c LabCatalog[P, C]) UI(field func(*P) *UILabs) []Lab[P, C] {
+func (c LabCatalog[P, C]) UI(field func(*P) *assistantwire.UILabs) []Lab[P, C] {
 	entries := make([]Lab[P, C], 0, len(uiLabFields))
 	for _, lab := range uiLabFields {
 		entries = append(entries, c.Bool(lab.id, func(v *P) **bool { return lab.field(field(v)) }, false))
