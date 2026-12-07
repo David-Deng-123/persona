@@ -172,4 +172,116 @@ describe("HtmlCard portal recovery actions and untitled fallback title", () => {
     const inlinePlaceholderTitle = host.querySelector('[data-assistant-card="html"] .truncate');
     expect(inlinePlaceholderTitle?.textContent).toBe(expectedTitle);
   });
+
+  it("applies height shrink immediately when the scroll container is not scrollable", async () => {
+    let pushHeight: ((h: number) => void) | undefined;
+    hostMocks.claimSlot.mockReturnValue({ id: "slot-1" });
+    hostMocks.runCard.mockImplementation(
+      (opts: { onState: (s: { kind: string }) => void; onHeight: (h: number) => void }) => {
+        pushHeight = opts.onHeight;
+        queueMicrotask(() => opts.onState({ kind: "running" }));
+        return { stop: vi.fn() };
+      },
+    );
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, value: 500 });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(sc, "scrollTop", { configurable: true, writable: true, value: 0 });
+    host.append(sc);
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <HtmlCard
+            {...baseProps}
+            item={{ kind: "html", html: "<p>hello</p>" } as never}
+            displayMode="inline"
+          />,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pushHeight).toBeDefined();
+
+      await act(async () => {
+        pushHeight!(320);
+      });
+      const frameBox = sc.querySelector<HTMLElement>("[data-html-frame-height]");
+      expect(frameBox?.getAttribute("data-html-frame-height")).toBe("320");
+
+      await act(async () => {
+        pushHeight!(180);
+      });
+      expect(frameBox?.getAttribute("data-html-frame-height")).toBe("180");
+    } finally {
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
+
+  it("defers height shrink at the bottom of a scrollable container until scrolled away", async () => {
+    let pushHeight: ((h: number) => void) | undefined;
+    hostMocks.claimSlot.mockReturnValue({ id: "slot-1" });
+    hostMocks.runCard.mockImplementation(
+      (opts: { onState: (s: { kind: string }) => void; onHeight: (h: number) => void }) => {
+        pushHeight = opts.onHeight;
+        queueMicrotask(() => opts.onState({ kind: "running" }));
+        return { stop: vi.fn() };
+      },
+    );
+
+    const sc = document.createElement("div");
+    sc.setAttribute("data-chat-scroll", "");
+    Object.defineProperty(sc, "scrollHeight", { configurable: true, value: 800 });
+    Object.defineProperty(sc, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(sc, "scrollTop", { configurable: true, writable: true, value: 300 });
+    host.append(sc);
+
+    const localRoot = createRoot(sc);
+    try {
+      await act(async () => {
+        localRoot.render(
+          <HtmlCard
+            {...baseProps}
+            item={{ kind: "html", html: "<p>hello</p>" } as never}
+            displayMode="inline"
+          />,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pushHeight).toBeDefined();
+
+      await act(async () => {
+        pushHeight!(320);
+      });
+      const frameBox = sc.querySelector<HTMLElement>("[data-html-frame-height]");
+      expect(frameBox?.getAttribute("data-html-frame-height")).toBe("320");
+
+      // At the bottom of a scrollable container (belowSpace = 0), shrink is deferred.
+      await act(async () => {
+        pushHeight!(180);
+      });
+      expect(frameBox?.getAttribute("data-html-frame-height")).toBe("320");
+
+      // Once scrolled up away from the bottom edge, deferred shrink releases.
+      sc.scrollTop = 0;
+      await act(async () => {
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      expect(frameBox?.getAttribute("data-html-frame-height")).toBe("180");
+    } finally {
+      await act(async () => {
+        localRoot.unmount();
+      });
+    }
+  });
 });

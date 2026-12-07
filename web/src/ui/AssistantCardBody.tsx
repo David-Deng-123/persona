@@ -433,12 +433,18 @@ export function CardBody({
   const hint = !keyed || !replies || answered || onLocalReply ? undefined : !registered ? "waiting" : !takesAnswers ? "unsupported" : undefined;
 
   const displayedView = shown ?? view;
-  const singleHtmlCard = useMemo(() => {
+  const singleHtmlCard = (() => {
     if (!htmlRuns || !displayedView || stack.length > 0) return false;
     if (density === "compact" && compactExpanded && !exportMode) return false;
-    const allItems = displayedView.sections.flatMap((s) => s.items);
-    return allItems.length === 1 && allItems[0]?.type === "html" && Boolean(allItems[0]?.key);
-  }, [htmlRuns, displayedView, stack.length, density, compactExpanded, exportMode]);
+    let onlyItem: UIItem | undefined;
+    for (const s of displayedView.sections) {
+      for (const it of s.items) {
+        if (onlyItem) return false;
+        onlyItem = it;
+      }
+    }
+    return onlyItem?.type === "html" && Boolean(onlyItem.key);
+  })();
 
   // the pinned card draws its sections as a card without chrome does, in its own look (pinned-look.ts)
   const sectionsNode = (

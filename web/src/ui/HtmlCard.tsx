@@ -242,9 +242,11 @@ export default function HtmlCard({
         boxEl.dispatchEvent(new CustomEvent("persona:html-card-resize", { bubbles: true }));
       }
       let appliedH = targetH;
-      if (sc && targetH < currH) {
-        // Avoid browser scrollTop clamping when shrinking near the bottom of the scroll container:
+      if (sc && targetH < currH && sc.scrollHeight > sc.clientHeight) {
+        // Avoid browser scrollTop clamping when shrinking near the bottom of a scrollable container:
         // only shrink by the available space below the viewport, deferring any excess until the user scrolls.
+        // Skip deferral when the container is not scrollable (scrollHeight <= clientHeight), because
+        // shrinking cannot clamp scrollTop and no scroll event will ever fire to release a deferred shrink.
         const belowSpace = Math.max(0, sc.scrollHeight - (sc.scrollTop + sc.clientHeight));
         const maxShrink = Math.floor(belowSpace);
         if (currH - targetH > maxShrink) {
