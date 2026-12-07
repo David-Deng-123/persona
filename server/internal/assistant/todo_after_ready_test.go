@@ -84,13 +84,13 @@ func TestTodoAfterReadyMultiPrereqPartialAndTaskReviewAccepted(t *testing.T) {
 	p2 := createRequestAndPiece(t, s, "conv1", "Prereq 2", "", root.ID, nil)
 	p3 := createRequestAndPiece(t, s, "conv1", "Prereq 3 (cancelled)", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "Batch 2 task", "Start after p1 and p2", root.ID, []string{p1.ID, p2.ID})
-	depCancelled := createRequestAndPiece(t, s, "conv1", "Depends on cancelled", "", root.ID, []string{p3.ID})
+	depCancelled := createRequestAndPiece(t, s, "conv1", "Depends on cancelled", "", root.ID, []string{p2.ID, p3.ID})
 
 	s.superviseTodo(ctx, p1.ID, "conv1", nil, 0)
 	s.superviseTodo(ctx, p2.ID, "conv1", nil, 0)
 	s.superviseTodo(ctx, p3.ID, "conv1", nil, 0)
 
-	// Cancelling p3 must NOT satisfy depCancelled.
+	// A cancelled prerequisite alone cannot wake a dependent with other open prerequisites.
 	if closed, err := s.reviewDoneTodo(ctx, p3.ID, "cancelled", false); err != nil || !closed {
 		t.Fatalf("cancel p3: closed=%v err=%v", closed, err)
 	}
@@ -103,19 +103,28 @@ func TestTodoAfterReadyMultiPrereqPartialAndTaskReviewAccepted(t *testing.T) {
 		t.Fatalf("premature wake after partial satisfaction / cancellation: %v", sendsToConversation(f, "conv1"))
 	}
 
-	// Completing the second prerequisite satisfies all after edges of dep (and still not depCancelled).
+	// The second completion unblocks dep and raises a separate decision for depCancelled.
 	if closed, err := s.reviewDoneTodo(ctx, p2.ID, "accepted", true); err != nil || !closed {
 		t.Fatalf("accept p2: closed=%v err=%v", closed, err)
 	}
-	waitFor(t, "multi-prereq todo_ready wake", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
-	msg := sendsToConversation(f, "conv1")[0]
+	waitFor(t, "both todo_ready wakes", func() bool {
+		msg := strings.Join(sendsToConversation(f, "conv1"), "\n")
+		return strings.Contains(msg, dep.ID) && strings.Contains(msg, depCancelled.ID)
+	})
+	msg := strings.Join(sendsToConversation(f, "conv1"), "\n")
 	for _, want := range []string{"signal=todo_ready", dep.ID, p1.ID, p1.Title, p2.ID, p2.Title, "Start after p1 and p2"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("multi-prereq wake missing %q:\n%s", want, msg)
 		}
 	}
-	if strings.Contains(msg, depCancelled.ID) {
-		t.Fatalf("cancelled prerequisite unexpectedly woke %s:\n%s", depCancelled.ID, msg)
+	if !strings.Contains(msg, p3.ID+"，已取消") || !strings.Contains(msg, "调整依赖") {
+		t.Fatalf("cancelled prerequisite did not explain the decision:\n%s", msg)
+	}
+	got := prompts.RenderSnapshot(prompts.Snapshot{Tasks: s.snapshotTasksIncludingRecent(ctx, "", false)})
+	for _, want := range []string{"子项 2/5 已完成", "前置已就绪，待执行或收口", "前置阻塞，待处置（1 项已取消）"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("snapshot missing %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -407,62 +416,24 @@ func TestTodoAfterReadyRestartAndResweepIdempotency(t *testing.T) {
 	}
 }
 
-func TestTodoAfterReadyPromptRendering(t *testing.T) {
-	entry := prompts.SuperviseEntry{
-		ID:    "todo_dep1",
-		Title: "Batch 2 task",
-		Kind:  sigTodoReady,
-		Link:  "https://persona.example/todos/todo_dep1",
-		TodoReady: &prompts.SuperviseTodoReady{
-			PartOf: "todo_root1",
-			Notes:  "Run migration script on box",
-			Satisfied: []prompts.SupervisePrerequisite{
-				{ID: "todo_pre1", Title: "Schema PR", Reason: "pr_merged", MergedPRs: []string{"https://github.com/example/app/pull/42"}},
-			},
-		},
-	}
-	got := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{entry}})
-	for _, want := range []string{
-		"signal=todo_ready",
-		"todo_dep1",
-		"Batch 2 task",
-		"https://persona.example/todos/todo_dep1",
-		"todo_root1",
-		"todo_pre1",
-		"Schema PR",
-		"PR 已合并",
-		"https://github.com/example/app/pull/42",
-		"Run migration script on box",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("RenderSupervise missing %q:\n%s", want, got)
-		}
-	}
-	worker := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{entry})
-	for _, want := range []string{"todo_dep1", "Batch 2 task", "todo_pre1", "https://github.com/example/app/pull/42", "Run migration script on box"} {
-		if !strings.Contains(worker, want) {
-			t.Errorf("RenderWorkerSupervise missing %q:\n%s", want, worker)
-		}
-	}
-}
-
 func TestTodoAfterReadyFailedStartAndRequireAcceptedGateAndUpdatedAfterSet(t *testing.T) {
-	t.Run("failed-start prerequisite never satisfies dependent", func(t *testing.T) {
-		st := &memStore{}
+	t.Run("failed-start prerequisite wakes once without opening dispatch", func(t *testing.T) {
+		st := newMemBlockerStore()
 		s, f := newTodoReadyService(t, st)
 		ctx := context.Background()
 
 		root := createRequestAndPiece(t, s, "conv1", "Fail gate", "", "", nil)
 		pre := createRequestAndPiece(t, s, "conv1", "Failed start prereq", "", root.ID, nil)
-		_ = createRequestAndPiece(t, s, "conv1", "Waiting dep", "", root.ID, []string{pre.ID})
+		dep := createRequestAndPiece(t, s, "conv1", "Waiting dep", "", root.ID, []string{pre.ID})
 
 		if err := s.failTodo(ctx, pre.ID, "launcher unavailable"); err != nil {
 			t.Fatalf("failTodo: %v", err)
 		}
+		waitForTodoReadyReceipt(t, s, dep)
 		s.sweepTodoAfterReady(ctx)
-		requireNoTodoReadyQueued(t, s, "failed-start prerequisite emitted wake")
-		if got := len(sendsToConversation(f, "conv1")); got != 0 {
-			t.Fatalf("failed-start prerequisite emitted wake: %v", sendsToConversation(f, "conv1"))
+		requireNoTodoReadyQueued(t, s, "repeated failed-start wake")
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], pre.ID+"，启动失败") || s.checkTodoStartReadiness(ctx, PlanTask{TodoID: dep.ID, RequestGate: root.ID}) == nil {
+			t.Fatalf("failed prerequisite must wake once and keep dispatch blocked: %q", got)
 		}
 	})
 

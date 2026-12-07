@@ -1105,7 +1105,7 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		TodoReady: &prompts.SuperviseTodoReady{
 			PartOf:    t.PartOf,
 			Notes:     clip(strings.TrimSpace(t.Notes), 2000),
-			Satisfied: prereqs,
+			Satisfied: prereqs, NeedsAttention: slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention),
 		},
 	}
 	s.setEntryOrigin(ctx, t, web, &e)

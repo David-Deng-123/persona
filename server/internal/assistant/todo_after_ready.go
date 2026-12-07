@@ -10,18 +10,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// Deterministic todo.after dependency auto-advance (#12606).
-//
-// When a prerequisite to-do completes (todo_complete / task_review accepted / autoDoneTodo) or its bound delivery PRs
-// transition to MERGED (applyPRStatus), the hub deterministically checks open, unstarted dependent to-dos whose after
-// list names that prerequisite. When every prerequisite in a dependent's after list is satisfied, the hub emits one
-// durable, idempotent todo_ready supervision signal to the dependent's owning supervisor conversation (Main chat or
-// Leader). It never auto-starts unapproved work silently.
+// todo_ready tells the owning supervisor when all after prerequisites are satisfied or a settled round needs a decision.
 
 const todoReadyWakesKey = "assistant.todo_ready_wakes"
 
@@ -265,11 +260,22 @@ func todoPrerequisiteAccepted(t Todo) bool {
 	return t.DoneAt != nil && t.DoneBy == db.DoneByReview && t.Supervision != nil && t.Supervision.state(t) == reviewAccepted
 }
 
+func (s *Service) todoAfterOutcomes(candidate Todo, satisfied []prompts.SupervisePrerequisite) []prompts.SupervisePrerequisite {
+	return taskapp.AfterOutcomes(cleanIDs(candidate.After), satisfied, func(id string) prompts.SupervisePrerequisite {
+		dep, _ := s.todoNow(id)
+		p := prompts.SupervisePrerequisite{ID: id, Title: dep.Title}
+		if dep.DoneAt != nil || dep.Cancelled() || dep.StartError != "" {
+			p.Reason, _ = parentCloseoutChildOutcome(dep)
+		}
+		return p
+	})
+}
+
 // checkTodoAfterReady checks whether candidate is an open, unstarted dependent to-do whose after prerequisites are
 // all satisfied, distinguishing a transient store read failure (err != nil) from a genuinely unready/ineligible to-do.
 func (s *Service) checkTodoAfterReady(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, bool, error) {
 	prereqs, key, err := s.checkTodoAfterReadyRound(ctx, candidate)
-	return prereqs, key != "", err
+	return prereqs, key != "" && !slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention), err
 }
 
 func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, string, error) {
@@ -281,12 +287,22 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 		return nil, "", nil
 	}
 	task, err := s.readinessPlan(ctx, candidate)
-	if err != nil || task.Queue != nil && (task.RequestGate != "" || task.Queue.Workspace != nil) {
+	if err != nil {
 		return nil, "", err
 	}
 	result, err := s.readTodoReadiness(ctx, candidate, task, false)
-	if err != nil || !result.ready() || len(result.prerequisites) == 0 {
+	if err != nil {
 		return nil, "", err
+	}
+	if !result.ready() || len(result.prerequisites) == 0 {
+		outcomes := s.todoAfterOutcomes(candidate, result.prerequisites)
+		if suffix := taskapp.AfterAttentionKey(outcomes); suffix != "" {
+			return outcomes, s.todoReadyRound(candidate, "") + suffix, nil
+		}
+		return nil, "", nil
+	}
+	if task.Queue != nil && (task.RequestGate != "" || task.Queue.Workspace != nil) {
+		return nil, "", nil
 	}
 	if s.todoBlockerDB() != nil {
 		candidate.After = make([]string, 0, len(result.prerequisites))
@@ -642,11 +658,11 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 	if prereqID == "" {
 		return
 	}
-	if s.todoBlockerDB() != nil {
+	persisted := s.todoBlockerDB() != nil
+	if persisted {
 		if _, err := s.ReconcileTodoBlockers(ctx, prereqID); err != nil {
 			s.logf("todo %s: observe upstream completion: %v", prereqID, err)
 		}
-		return
 	}
 	s.todos.mu.RLock()
 	var prereq Todo
@@ -656,7 +672,7 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 	}
 	var candidates []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && slices.Contains(t.After, prereqID) {
+		if t.DoneAt == nil && slices.Contains(t.After, prereqID) && (!persisted || s.hasFailedAfterLocked(*t)) {
 			candidates = append(candidates, copyTodoLocked(t))
 		}
 	}
@@ -667,7 +683,7 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
 	for _, c := range candidates {
 		s.maybeEmitTodoReady(ctx, c)
-		if hasPrereq && needsUserWakeEligible(c) {
+		if !persisted && hasPrereq && needsUserWakeEligible(c) {
 			s.todos.mu.RLock()
 			requireAccepted := c.PartOf != "" && s.hasRequestGateLocked(c.PartOf)
 			s.todos.mu.RUnlock()
@@ -689,13 +705,11 @@ func (s *Service) sweepTodoAfterReady(ctx context.Context) {
 		return
 	}
 	s.pruneTodoReadyWakes(ctx)
-	if s.todoBlockerDB() != nil {
-		return
-	}
+	persisted := s.todoBlockerDB() != nil
 	s.todos.mu.RLock()
 	var candidates []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && len(t.After) > 0 {
+		if t.DoneAt == nil && len(t.After) > 0 && (!persisted || s.hasFailedAfterLocked(*t)) {
 			candidates = append(candidates, copyTodoLocked(t))
 		}
 	}
@@ -707,4 +721,12 @@ func (s *Service) sweepTodoAfterReady(ctx context.Context) {
 	for _, c := range candidates {
 		s.maybeEmitTodoReady(ctx, c)
 	}
+}
+
+// Persisted healthy rounds use blocker receipts. Failed after edges stay active and have no resolution receipt.
+func (s *Service) hasFailedAfterLocked(t Todo) bool {
+	return slices.ContainsFunc(t.After, func(id string) bool {
+		dep := s.todos.todos[id]
+		return dep != nil && (dep.Cancelled() || dep.StartError != "")
+	})
 }
