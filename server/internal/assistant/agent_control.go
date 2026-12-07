@@ -1299,9 +1299,12 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	signalText := fullReport
 	if a.Kind == upReportDone && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil &&
-		a.Wait.WaitingOn == assistantwire.WaitExternal && !isObservedRuntimeWait(t, a.Wait, false) && !sameReplyPR(a.PR, a.Wait.Target.Ref) {
-		signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
-		phase, a.Wait = assistantwire.TaskPhaseDone, nil
+		a.Wait.WaitingOn == assistantwire.WaitExternal {
+		ref, _ := runtimeWaitPR(a.Wait.Target.Ref)
+		if !sameReplyPR(a.PR, ref) && !isObservedRuntimeWait(t, a.Wait, false) {
+			signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
+			phase, a.Wait = assistantwire.TaskPhaseDone, nil
+		}
 	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) {
 		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
 	}

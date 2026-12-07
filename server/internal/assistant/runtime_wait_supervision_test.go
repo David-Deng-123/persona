@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -156,6 +157,35 @@ func TestDoneWithUnobservedExternalWaitCannotBackfillPark(t *testing.T) {
 	}
 	if _, changed := s.backfillCloseout(t.Context(), got, machineSessions{c.MachineID: {list: []proto.Session{c}}}, now); changed {
 		t.Fatal("backfill admitted a legacy done report with a timer-only wait")
+	}
+}
+
+func TestDoneWithObservedExternalWaitBindsDeliveryPRChecks(t *testing.T) {
+	st := newMemRepoStore()
+	s, _, task := newSupervisedServiceOn(t, st)
+	holdDigest(s)
+	ctx := t.Context()
+	const pr = "https://github.com/example/app/pull/12"
+	if _, err := st.SetTodoRepositoryLinks(ctx, task.ID, "repo_example_app", repository.LinksInput{
+		Links: []repository.LinkInput{{URL: pr, Role: repository.LinkRoleDelivery}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const checks = pr + "/checks?check_run_id=42"
+	now := time.Now()
+	wait := assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Until: now.Add(time.Hour),
+		Target: assistantwire.TaskWaitTarget{Ref: checks}, Reason: "Wait for the checks to finish"}
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "done", "phase": "waiting", "text": "My part is done.", "delivery_pr": pr, "wait_state": wait,
+	})
+	a := task.Agents[0]
+	if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, raw, now); err != nil {
+		t.Fatal(err)
+	}
+	got := todoNow(s, task.ID)
+	if got.PRURL != pr || got.Phase != assistantwire.TaskPhaseWaiting ||
+		got.WaitState == nil || got.WaitState.Target.Ref != checks || !got.WaitState.Until.Equal(wait.Until) {
+		t.Fatalf("delivery PR or checks wait was lost: pr=%q phase=%s wait=%+v", got.PRURL, got.Phase, got.WaitState)
 	}
 }
 
