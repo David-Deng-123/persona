@@ -95,10 +95,10 @@ func (s *Service) prepareOrphanTaskClear(ctx context.Context, id string) (*ownCh
 		return nil, err
 	}
 	revision := record.Revision
-	before := modelGroupCardBinding(s.lang(ctx), record.Binding)
+	before := models.ModelGroupCardBinding(s.lang(ctx), record.Binding)
 	return &ownChange{applyChecksProposal: true, revision: &revision, cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool.change_orphan_task", i18n.Args{
-			"task": id, "before": modelGroupCardBinding(l, record.Binding),
+			"task": id, "before": models.ModelGroupCardBinding(l, record.Binding),
 			"after": i18n.T(l, "assistant-settings_tool.orphan_task_inherit")})
 	}, apply: func(ctx context.Context) (string, error) {
 		s.models().LockModels()

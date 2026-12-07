@@ -55,6 +55,12 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "off by default; enable shorter Assistant instructions tailored to the active runtime. Applies when the conversation loads its instructions again",
 			Value: "true or false",
 		},
+		"assistant.conversation_topics_context": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),
+			About: "off by default; when on, each turn's context and compaction recovery list the conversation's open topics. " +
+				"The topics bar and topic organization work either way. Applies from the next turn",
+			Value: "true or false",
+		},
 		"assistant.main_tasks_quiet": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_main_tasks_quiet"),
 			About: "on (the default): tasks the main conversation opens (task_plan, agent_start) send no pushes, stay off the Live Activity and " +
@@ -583,6 +589,17 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"edits on the extension's screen be stored as theirs. Never a file path",
 			Value: "the whole JSON list, at most 16; [] turns them off",
 		},
+		"assistant.factbooks": {
+			Title: "Managed factbooks",
+			About: "[] (the default): none. A JSON list of managed factbooks (docs/assistant/factbooks.md), each {slug, title, " +
+				"description, scope {executor, machine, project, personal}, extension_self_write, allowed_extensions}: named " +
+				"ledger scopes of type fact entries carrying a structured fact part {book, slot, kind, value, qual, vt {f,t,p,b}, " +
+				"ch, fp, schema} and the tag factbook:<slug>. An extension granted assistant.entries.write may mirror and withdraw " +
+				"a book's facts only when extension_self_write is true and, when allowed_extensions is set, its extension id is " +
+				"listed; the hub stamps by with the authenticated extension id and trust agent. The hub stores the mirror only; " +
+				"it interprets no fact semantics. Never a file path",
+			Value: "the whole JSON list, at most 16; [] turns them off",
+		},
 		"assistant.machine_fallbacks": {
 			Title: "Backup computers when offline",
 			About: "[] (the default): automatic cross-machine failover is off; the main chat, direction leaders and default " +
@@ -614,7 +631,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		"assistant.admission": {
 			Title: "Execution Agent admission gate",
-			About: "the lines an execution Agent's start is checked against on every computer: enabled, load_per_core, min_memory_bytes, " +
+			About: "the lines an execution Agent's start is checked against on every computer: enabled, load_per_core (hard gate skipped on macOS, where load per core stays a selection tie-breaker), min_memory_bytes (defaults to 4 GiB on macOS, 2.5 GiB on a non-macOS hub, 2 GiB elsewhere; explicit overrides always win), " +
 				"max_claude_procs, max_swap_percent (and the hub machine's own hub_* lines, per-machine overrides), and the per-direction cap. " +
 				"direction_cap_by_direction keys are a supervisor conversation id or a direction's displayed name and win over " +
 				"direction_cap_by_project, which wins over direction_cap. The global direction_cap defaults to 0 (unlimited); " +
@@ -675,8 +692,9 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 // directionPromptSettingPrefix exposes the existing direction notes through persona_settings. "prompt" is the
 // assistant-facing name; the stored value and its delivery remain direction_notes.go's single source of truth.
 const (
-	directionPromptSettingPrefix = "direction."
-	directionPromptSettingSuffix = ".prompt"
+	directionPromptSettingPrefix           = "direction."
+	directionPromptSettingSuffix           = ".prompt"
+	directionAutoReviewPolicySettingSuffix = ".auto_review_policy"
 )
 
 // DirectionPromptKey names a direction note in the catalog.
@@ -690,5 +708,19 @@ func DirectionPromptID(key string) (string, bool) {
 		return "", false
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(key, directionPromptSettingPrefix), directionPromptSettingSuffix)
+	return id, id != ""
+}
+
+// DirectionAutoReviewPolicyKey names a direction's automatic code-review policy in the catalog.
+func DirectionAutoReviewPolicyKey(id string) string {
+	return directionPromptSettingPrefix + id + directionAutoReviewPolicySettingSuffix
+}
+
+// DirectionAutoReviewPolicyID recognizes keys owned by direction automatic code-review policies.
+func DirectionAutoReviewPolicyID(key string) (string, bool) {
+	if !strings.HasPrefix(key, directionPromptSettingPrefix) || !strings.HasSuffix(key, directionAutoReviewPolicySettingSuffix) {
+		return "", false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(key, directionPromptSettingPrefix), directionAutoReviewPolicySettingSuffix)
 	return id, id != ""
 }

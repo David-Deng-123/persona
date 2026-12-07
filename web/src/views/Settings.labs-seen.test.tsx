@@ -35,7 +35,14 @@ const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
   todos_v2: false, tasks_kernel: false, integrations_v2: true, timeline_highlights: false, agents_highlights: false, settings_v2: false, labs_seen: [],
+  todo_detail_layout: null, verify_drawer: null, review_report: null,
+  sidebar_keep_place: null, code_projects: null, sidebar_main_tasks: null,
 };
+const newLabCards = [
+  "assistant-todos-v2", "assistant-tasks-kernel", "assistant-timeline-highlights", "assistant-agents-highlights",
+  "assistant-settings-v2", "todo-detail-layout", "terminal", "sidebar-keep-place", "code-projects",
+  "sidebar-main-tasks", "verify-drawer", "review-report",
+];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const noop = () => {};
 let view: AssistantInfo;
@@ -116,7 +123,7 @@ describe("the Labs read receipt", () => {
     expect(labs().getAttribute("aria-label")).toBe(`${TAB_INFO.labs.label}, New Labs experiments`);
 
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["assistant-todos-v2", "assistant-tasks-kernel", "assistant-timeline-highlights", "assistant-agents-highlights", "assistant-settings-v2", "terminal"]));
+    await vi.waitFor(() => expect(newCards()).toEqual(newLabCards));
     await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
     expect(writes()).toHaveLength(1);
@@ -131,7 +138,7 @@ describe("the Labs read receipt", () => {
     });
     expect(getState().assistant).toBe(assistant);
     expect(readAssistantSnapshot("")?.assistant.labs_seen).toEqual(LABS_CATALOG);
-    expect(newCards()).toEqual(["assistant-todos-v2", "assistant-tasks-kernel", "assistant-timeline-highlights", "assistant-agents-highlights", "assistant-settings-v2", "terminal"]);
+    expect(newCards()).toEqual(newLabCards);
     await act(async () => general().click());
     await act(async () => labs().click());
     await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());

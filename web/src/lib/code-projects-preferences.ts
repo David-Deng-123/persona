@@ -40,7 +40,7 @@ export function writeCodeProjectsEnabled(on: boolean): boolean {
   // Leaving the lab on older hubs also leaves the local lens.
   if (!on && readCodeProjectsView() && !write(CODE_PROJECTS_VIEW_KEY, false)) return false;
   if (!codeProjectsPreference.writeLocal(on)) return false;
-  if (!on) emit();
+  emit();
   return true;
 }
 

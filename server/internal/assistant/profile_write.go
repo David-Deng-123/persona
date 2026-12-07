@@ -107,8 +107,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-schedule.bad_permission_mode", i18n.Args{"mode": strconv.Quote(in.DefaultPermissionMode)}))
 		return
 	}
-	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.TodosV2 != nil || in.RestartAutoResume != nil ||
-		in.TasksKernel.isSet() || in.SettingsV2.isSet() || in.uiLabs != (uiLabs{}) || in.AutoApproveReversibleSettings != nil ||
+	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.TodosV2 != nil || in.RestartAutoResume != nil ||
+		in.TasksKernel.isSet() || in.SettingsV2.isSet() || in.UILabs != (settings.UILabs{}) || in.AutoApproveReversibleSettings != nil ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
@@ -413,7 +413,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 		beforeTodoSettings = *v
-		if err := patchUILabs(&v.uiLabs, in.uiLabs, in.ExpectedUILabs); err != nil {
+		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs); err != nil {
 			return err
 		}
 		if in.AutoApproveReversibleSettings != nil {
@@ -597,6 +597,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.PromptRuntimeSlim != nil {
 			v.PromptRuntimeSlim = in.PromptRuntimeSlim
+		}
+		if in.ConversationTopicsContext != nil {
+			v.ConversationTopicsContext = in.ConversationTopicsContext
 		}
 		if in.TasksKernel.isSet() {
 			v.TasksKernel = in.TasksKernel

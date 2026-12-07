@@ -210,7 +210,10 @@ type Settings struct {
 	WorkGuide *bool `json:"work_guide,omitempty"`
 	// PromptRuntimeSlim selects runtime-specific Assistant instructions. An unset preference is off.
 	PromptRuntimeSlim *bool `json:"prompt_runtime_slim,omitempty"`
-	uiLabs
+	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
+	// (#24589). The topic board itself does not depend on it. An unset preference is off.
+	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
+	settings.UILabs
 	AutoApproveReversibleSettings *bool `json:"auto_approve_reversible_settings,omitempty"`
 	// TasksKernel opts this assistant into the Task Kernel experiment (#19908). The default is off.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
@@ -349,6 +352,10 @@ type Settings struct {
 	// rules an extension granted assistant.entries.write curates and every owner conversation reads with
 	// rulebook_read. Empty (the default): none, and the extensions' rulebook writes are refused.
 	Rulebooks []assistantwire.RulebookConfig `json:"rulebooks,omitempty"`
+	// Factbooks are the managed factbooks the owner set up (docs/assistant/factbooks.md, factbooks/): named ledger
+	// scopes of type fact entries an extension granted assistant.entries.write mirrors when the book's
+	// extension_self_write is on. Empty (the default): none, and fact writes are refused.
+	Factbooks []assistantwire.FactbookConfig `json:"factbooks,omitempty"`
 	// Leaders are the side conversations the user made leaders (#3133, supervise_leader.go): a task one hands out with
 	// task_plan is supervised by it instead of the main conversation. Empty (the default): only the main one supervises.
 	Leaders []string `json:"leaders,omitempty"`
@@ -648,6 +655,45 @@ func (v labsPreference) MarshalJSON() ([]byte, error) {
 
 func (v *labsPreference) UnmarshalJSON(data []byte) error {
 	return settings.UnmarshalLabsPreference(data, &v.state)
+}
+
+func (s *Service) reversibleSettingsEnabled(ctx context.Context) bool {
+	v, ok := s.settingsLastGood(ctx)
+	return ok && s.autoApproveReversibleSettings(ctx, v)
+}
+
+func (s *Service) autoApproveReversibleSettings(ctx context.Context, v Settings) bool {
+	if v.AutoApproveReversibleSettings != nil {
+		return *v.AutoApproveReversibleSettings
+	}
+	return s.hello(ctx).Assistant.AutoApproveReversibleSettings
+}
+
+// publishLabsSettingsChange keeps profile writes and tool writes on the same live update path.
+func (s *Service) publishLabsSettingsChange(ctx context.Context, before, after Settings) {
+	settingsV2Changed := before.SettingsV2.enabled() != after.SettingsV2.enabled()
+	kernelChanged := before.tasksKernelOn() != after.tasksKernelOn()
+	if settingsV2Changed || kernelChanged {
+		s.mcpChanges.Notify()
+	}
+	todoProjectionChanged := todoRevisionPrefsOf(after) != todoRevisionPrefsOf(before)
+	if todoProjectionChanged {
+		s.todoRevisionChanged()
+	}
+	if todoProjectionChanged || after.todosV2AutoSeenMode() != before.todosV2AutoSeenMode() ||
+		after.todosV2QuietHours() != before.todosV2QuietHours() ||
+		after.todosV2DigestWindowMinutes() != before.todosV2DigestWindowMinutes() ||
+		kernelChanged || settingsV2Changed ||
+		after.agentsHighlightsOn() != before.agentsHighlightsOn() ||
+		after.timelineHighlightsOn() != before.timelineHighlightsOn() ||
+		settings.VisualAnswersChanged(before.VisualAnswersDensity, after.VisualAnswersDensity, before.IntelligentUIV1, after.IntelligentUIV1, before.VisualAnswersLane2B, after.VisualAnswersLane2B) ||
+		after.supervisedTasksQuietUnreadOn() != before.supervisedTasksQuietUnreadOn() ||
+		settings.UILabsChanged(before.UILabs, after.UILabs) ||
+		!settings.SameOptionalBool(before.AutoApproveReversibleSettings, after.AutoApproveReversibleSettings) {
+		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
+			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
+		})
+	}
 }
 
 func (v Settings) todosV2AutoSeenMode() string {
@@ -1220,10 +1266,11 @@ type assistantView struct {
 	MainBackgroundFolded    bool `json:"main_background_folded"`
 	FoldRoutineRelayReplies bool `json:"fold_routine_relay_replies"`
 	// RecentTaskChats is in effect, like DoneNeedsDelivery.
-	RecentTaskChats   bool `json:"recent_task_chats"`
-	WorkGuide         bool `json:"work_guide"`
-	PromptRuntimeSlim bool `json:"prompt_runtime_slim"`
-	uiLabs
+	RecentTaskChats           bool `json:"recent_task_chats"`
+	WorkGuide                 bool `json:"work_guide"`
+	PromptRuntimeSlim         bool `json:"prompt_runtime_slim"`
+	ConversationTopicsContext bool `json:"conversation_topics_context"`
+	settings.UILabs
 	AutoApproveReversibleSettings bool     `json:"auto_approve_reversible_settings"`
 	TasksKernel                   bool     `json:"tasks_kernel"`
 	SettingsV2                    bool     `json:"settings_v2"`
@@ -1370,7 +1417,8 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		FoldRoutineRelayReplies:         v.foldRoutineRelayReplies(),
 		WorkGuide:                       v.workGuideOn(),
 		PromptRuntimeSlim:               settings.BoolOn(v.PromptRuntimeSlim),
-		uiLabs:                          v.uiLabs,
+		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
+		UILabs:                          v.UILabs,
 		AutoApproveReversibleSettings:   s.autoApproveReversibleSettings(ctx, v),
 		TasksKernel:                     v.tasksKernelOn(),
 		SettingsV2:                      v.SettingsV2.enabled(),
@@ -1422,9 +1470,6 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	if d, ok := s.device(ctx, v.MachineID); ok {
 		out.Cwd = s.spaceCwd(ctx, d, sp)
 		list := s.viewMachineConversations(ctx, d)
-		if s.fleetOn() && len(list) > 0 {
-			out.Conversations = make([]proto.Session, 0, len(list))
-		}
 		if len(list) > 0 {
 			out.Conversations = make([]proto.Session, 0, len(list))
 		}
@@ -1470,7 +1515,6 @@ func (s *Service) viewMachineConversations(ctx context.Context, d Device) []prot
 }
 
 func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, withArchived bool, convs []proto.Session) []proto.Session {
-	var seen map[[2]string]bool
 	appendConv := func(machine string, c proto.Session) {
 		if !c.Assistant || c.IsDeleted() || !(withArchived || !c.Archived) {
 			return
@@ -1479,19 +1523,7 @@ func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, 
 		if !known || rowSpace != "" {
 			return
 		}
-		mid := cmp.Or(c.MachineID, machine)
-		if seen == nil {
-			seen = make(map[[2]string]bool, len(convs)+4)
-			for _, prev := range convs {
-				seen[[2]string{s.canonical(cmp.Or(prev.MachineID, v.MachineID)), prev.SessionID}] = true
-			}
-		}
-		key := [2]string{s.canonical(mid), c.SessionID}
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		c.MachineID = mid
+		c.MachineID = cmp.Or(c.MachineID, machine)
 		c.Space = rowSpace
 		convs = append(convs, c)
 	}
@@ -1511,7 +1543,7 @@ func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, 
 			}
 		}
 	}
-	return convs
+	return s.dedupeAssistantConversations(v, convs)
 }
 
 func (s *Service) profileRoutes() {
