@@ -89,7 +89,7 @@ func renderOutboundCard(raw string, meta []string) (string, bool) {
 		return "", false
 	}
 	elements = append(elements, buildOutboundCardFooter(mentions, meta)...)
-	if len(elements) > maxOutboundCardElements {
+	if countOutboundCardComponents(elements) > maxOutboundCardElements {
 		return "", false
 	}
 
@@ -128,6 +128,23 @@ func marshalCardJSON(card outboundCardV2) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+// countOutboundCardComponents counts Feishu Card JSON 2.0 components across
+// body elements, including table header and body cells (1 + (rows+1)*cols per
+// table) so cards stay within Feishu's 200-component cap.
+func countOutboundCardComponents(elements []map[string]any) int {
+	total := 0
+	for _, el := range elements {
+		if el["tag"] == "table" {
+			cols, _ := el["columns"].([]map[string]any)
+			rows, _ := el["rows"].([]map[string]any)
+			total += 1 + (len(rows)+1)*len(cols)
+			continue
+		}
+		total++
+	}
+	return total
 }
 
 // --- Code range discovery (fenced blocks, indented code blocks, inline code) ---

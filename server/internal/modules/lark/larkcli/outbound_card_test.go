@@ -438,6 +438,58 @@ func TestRenderOutboundCard30KBBudgetFallback(t *testing.T) {
 	}
 }
 
+func TestRenderOutboundCardTableComponentLimitFallback(t *testing.T) {
+	buildTableMD := func(cols, rows int) string {
+		var b strings.Builder
+		b.WriteString("|")
+		for c := 0; c < cols; c++ {
+			b.WriteString(" C")
+			b.WriteByte(byte('0' + c))
+			b.WriteString(" |")
+		}
+		b.WriteString("\n|")
+		for c := 0; c < cols; c++ {
+			b.WriteString(" --- |")
+		}
+		for r := 0; r < rows; r++ {
+			b.WriteString("\n|")
+			for c := 0; c < cols; c++ {
+				b.WriteString(" x |")
+			}
+		}
+		return b.String()
+	}
+
+	// 10 columns x 18 rows = 1 + 19*10 = 191 components (<= 200) -> interactive card.
+	smallTable := buildTableMD(10, 18)
+	msgType, _, err := marshalOutboundMessage("bot", smallTable)
+	if err != nil {
+		t.Fatalf("small table err = %v", err)
+	}
+	if msgType != "interactive" {
+		t.Fatalf("191-component table msgType = %q, want interactive", msgType)
+	}
+
+	// 10 columns x 20 rows = 1 + 21*10 = 211 components (> 200) even though well under 30 KB -> plain text fallback.
+	largeTable := buildTableMD(10, 20)
+	if len(largeTable) >= maxOutboundCardBytes {
+		t.Fatalf("test fixture unexpectedly exceeded byte budget: %d", len(largeTable))
+	}
+	msgType, content, err := marshalOutboundMessage("bot", largeTable)
+	if err != nil {
+		t.Fatalf("large table err = %v", err)
+	}
+	if msgType != "text" {
+		t.Fatalf("211-component table msgType = %q, want text fallback", msgType)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(content), &payload); err != nil || payload.Text != largeTable {
+		t.Fatalf("large table fallback corrupted text: err=%v len=%d want=%d", err, len(payload.Text), len(largeTable))
+	}
+}
+
 func TestRunnerSendAndReplyStructuredMarkdownCardAndFallback(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fake lark-cli script requires /bin/sh")
