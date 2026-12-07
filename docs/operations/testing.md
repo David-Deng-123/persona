@@ -282,6 +282,8 @@ Nor does `internal/node` reach the developer's herdr or herdr-core: its `TestMai
 
 Server packages with database tests call `dbtest.Main` in their `TestMain`: the binary gets a database of its own next to `PERSONA_TEST_DATABASE_URL` and drops it at the end (`docs/lessons/workflow.md`). The databases `dbtest` makes commit asynchronously (`synchronous_commit = off`): a commit is visible to other sessions at once, and only a crash of that Postgres could lose the last ones, so a migration does not wait for a WAL flush per transaction. In `internal/db`, a test that needs a new database with the current schema calls `migratedDatabase(t, sets)`, which copies a template the binary migrated once per set (`dbtest.Template`, `dbtest.Clone`); a test that starts from an older state uses `freshDatabase` and migrates. `open(t)` and `db.TruncateForTest` empty everything their `TRUNCATE ... CASCADE` reaches, but truncate only the tables that have a row (`docs/lessons/testing.md`, "Test database setup"). The CI Postgres and hub databases keep their own settings.
 
+A hung test stops at a limit of its own, not at the binary's `-timeout`: `internal/assistant`'s `TestMain` calls `testkit.LimitEachTest` (`server/internal/testkit/limit.go`), which reads every goroutine's stack every few seconds and, once a top-level test has run past the limit, panics as `-timeout` does, with the test's name and every goroutine's stack (#24464). Before it, one test that deadlocked on its own fake held the whole run for 40 minutes and no test after it ran (#24233). A test paused in `t.Parallel` is timed from when it resumes. The package's limit is five minutes, against 31 seconds for its slowest test on 2026-12-06 (11,921 tests): a test that needs longer is split, not given a larger limit.
+
 ## Affected checks
 
 A PR does not need every lane: `scripts/ci/affected.sh` runs only what its diff against the merge base with
@@ -1123,6 +1125,9 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
   (`macbook/a1f3c2d4-0000-4000-8000-000000000006`) idle on Opus 5.5 with a 320k context whose hour's cache expired
   twenty minutes ago, so its chat shows the line with the extra cost; `=noprice` puts it on a model the catalog has no
   price for (tokens only), `=five` and `=unreported` change the lifetime (`scripts/mock/prompt_cache_mock.py`).
+  `=soon` keeps the cache warm until `MOCK_PROMPT_CACHE_IN` seconds (default 120) after the mock starts: the open chat
+  shows no line first and the line by itself at that time. `PersonaTests/PromptCacheNoteTests` hosts the note and checks
+  the same timing (nothing before the expiry, the line at it, a newer reply hiding it until the new expiry).
 - Dark: `xcrun simctl ui $SIM appearance dark`.
 - A background task that reports back after a newer answer (#9140): `MOCK_WAKE_AFTER_ANSWER=1` makes Persona's main conversation one where three background checks were started, another question was asked and answered in full, and each check's notification then woke the assistant (three `wake` notices with no message of the user's). The answer to the second question stays on screen and each woken turn follows under its notice, with its own work line.
 - `MOCK_TOPBAR=1|3|long`: sub-Agents of the weather-widget session for the chat header's status line (`docs/archive/apple/plan-chat-topbar.md`): `1` one running and one ended (`-openAgent tb1` reads it, with a conversation); `3` three running (`tb3` newest); `long` a sub-Agent title of about 40 characters and a very long tab name (truncation). Add `-holdChromeOpen YES` so the header does not fold before the screenshot.
@@ -1420,14 +1425,17 @@ legacy 404 intact. `python3 -I scripts/mock/test_direction_tree_mock.py` checks 
 `OutsideDirectionsUITests` uses it through `PERSONA_OUTSIDE_DIRECTIONS_HUB` for the mixed sidebar's interactions and for
 sidebar / To-dos / Agents captures in light and dark, at default and AX5 text (`PERSONA_SHOTS` saves them).
 
-`MOCK_DASHBOARDS=1|off|empty|removed|pinned` (`scripts/mock/dashboards_mock.py`, #15017) plays the default manager's
+`MOCK_DASHBOARDS=1|off|empty|removed|pinned|watch` (`scripts/mock/dashboards_mock.py`, #15017, #13020, #24378) plays the default manager's
 Dashboards for the clients: the `assistant_pages` feature, the `dashboards` switch in `GET`/`PUT /api/v1/assistant`, the
 `-pages` places appended to `GET /api/v1/extensions/-/ui` (the index while a page is kept or one waits in Recently
-removed, then up to three pinned pages) and their pages over `POST /api/v1/extensions/-pages/-/ui/{index|pg_…}`. A tap on
+removed, then up to three pinned pages, plus `g_…` Overview cards with `?pages_overview=1`) and their pages over
+`POST /api/v1/extensions/-pages/-/ui/{index|pg_…|g_…}`. A tap on
 the running page's Done today answers the toast and a footer line "Received"; `GET /mock/dashboards?advance=1` moves it
 on to delivered, working and the page's update. Pinning, removing and the switch push `assistant_pages` and
 `extension_ui {invalidate}`. `off` keeps the pages with the switch off and `empty` has the switch on with nothing kept:
-both list nothing, for before / after captures; `removed` lists the index alone; `pinned` three pinned pages. Without
+both list nothing, for before / after captures; `removed` lists the index alone; `pinned` three pinned pages; `watch`
+the four fixture watch pages plus Morning run. **Show on Overview** works for watch and non-watch pages; non-watch
+cards exercise the bounded read-only root projection, fallback and timestamp. Without
 `MOCK_EXTENSIONS=1` it also announces UI slots and lists only its own places. `python3 scripts/mock/test_dashboards_mock.py`
 checks it.
 

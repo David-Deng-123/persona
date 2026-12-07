@@ -1247,9 +1247,14 @@ func (Module) Name() seam.ModuleName { return seam.NewModuleName("saved") }
   single underscores (`owner_messages`), and a nil `fn`; `Kernel.Tool` refuses a name another module registered.
   `Service.runTool` asks `Registry.RunTool` after its own cases and before the feature modules' tools, so a call has
   passed every check `Service.tool` runs first (availability, visibility, guards, the caller in the context). Only
-  the answer moves: the tool's description stays in `internal/prompts` and its place in the assistant's list in
-  `toolNames`. The component holds its state in its registration's closure, so the `Service` keeps no field for it;
-  the first is owner_messages (`server/internal/assistant/owner_agent_words.go`, #22324).
+  the answer moves: the tool's description stays in `internal/prompts`, and package `assistant` still lists the tool
+  itself, since the listing front door `registerTools` (step 5 above) does not exist. The first, owner_messages
+  (`server/internal/assistant/owner_agent_words.go`, #22324), is in `toolNames`, which takes no new name since (the
+  archguard central list `assistant_tool_names`). A newer one is listed per conversation, in the nodes' discovery
+  (`sessionMCPTools`) and the hub's `ToolsFor`, which keeps it out of the default list, and its calls from the nodes
+  are let through beside the other per-conversation tools in `mcpCallWithOrigin` (all in `fleet_tools.go` but
+  `ToolsFor`, in `dispatch_guard.go`): home_terminal_read (`server/internal/assistant/hometerm`, #24424). The
+  component holds its state in its registration's closure, so the `Service` keeps no field for it.
 - **Settled turn.** `Kernel.TurnSettled(func(ctx, agentref.Ref))`: `turnEnded` parses the session once with
   `agentrefadapt.FromWire` and, inside its `!meeting` branch, runs the hooks after the settle delay
   (`server/internal/assistant/seam_slots.go`). Ids that name no session run no hook and are logged as they came: that
@@ -1524,6 +1529,16 @@ packages of their own (#22545); meanwhile the root package only shrinks.
      (above) and its tests build on `platform/platformtest`, so it declares only what it needs of the other parts;
      `assistant/knowledge` is the worked example;
   3. else open an issue for a new component. Never the root.
+
+  **A new feature goes into a component by default**, and one command writes one:
+  `python3 scripts/gen/new_component.py <name> --doc "<one sentence>"` (#24452; `--hooks` also writes the `hooks.go`
+  and the row that counts it). It writes the package doc with its layer line, the `Component` on its `Host` over
+  `platform.Base`, a test on a `platformtest` fake `Host`, the root's `<name>_wire.go` and the `Service` field its
+  accessor reads, and the list entries a new package needs, so the right place is the cheap one too; `--help` says
+  what each flag writes, and `server/internal/archguard/testdata/component` is its output. Three things still go into
+  the root: code the root's own wiring needs (a `<component>_wire.go`, the `Service` field, the registration in
+  `New`), a change inside a cluster that is still in the root (its files and their tests), and the root's half of a
+  component boundary (the methods a `Host` asks for, answered in the wiring file). Everything else is a component.
 
   A test of code that stays in the root goes into the existing test file of what it tests. Wiring a new component
   takes a root file (`<component>_wire.go`) and a `Service` field holding it; the PR that adds them moves at least as
