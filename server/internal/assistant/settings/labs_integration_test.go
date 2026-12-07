@@ -275,7 +275,7 @@ type labsTestStore struct {
 	resolvedInsertStarted, resolvedInsertGate chan struct{}
 }
 
-func (*labsTestStore) AlwaysAllowed(context.Context, string, string, []string) (bool, error) {
+func (*labsTestStore) AlwaysAllowed(context.Context, string, []string) (bool, error) {
 	return false, nil
 }
 
