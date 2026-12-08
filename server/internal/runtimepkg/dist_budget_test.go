@@ -349,12 +349,15 @@ func TestDistBudget(t *testing.T) {
 	// Prioritizing core leader supervision tools under the 26 KB folded-mode budget, validating wrongly nested
 	// top-level envelopes, forwarding `persona_call({query})`, and compacting default query search replies to <= 8 KiB
 	// in `integrations/antigravity/mcp-proxy.mjs` (#26405) adds 1,017 B (464,643 B -> 465,660 B, measured with Go 1.27.1).
+	// Classifying Antigravity HTTP 503 / "No capacity" errors as `turn_error_kind: "transient"` with
+	// `turn_error_code: "capacity_unavailable"` in `integrations/antigravity/lib/errors.js` (#26409) adds 26 B
+	// (465,660 B -> 465,686 B).
 	// Throttling repeated/oscillating `summary_behind` unknown-status log churn, coalescing concurrent
 	// `createColdStartGate()` waits onto a single-flight window with adaptive cooldown backoff and busy-source
 	// reporting, attributing ACP `SIGTERM`/exit logs with explicit teardown reasons, and adding UTC RFC3339
 	// timestamps to `companion.mjs` (`antigravity/{companion.mjs,lib/{acp,runtime,start-gate}.js}`, #26408)
-	// adds 1,335 B (465,660 B -> 466,995 B, measured with Go 1.27.1).
-	const budget = 466_995
+	// adds 1,317 B (465,686 B -> 467,003 B, measured with Go 1.27.1).
+	const budget = 467_003
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
