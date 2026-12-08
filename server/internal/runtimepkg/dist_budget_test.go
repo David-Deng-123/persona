@@ -346,7 +346,10 @@ func TestDistBudget(t *testing.T) {
 	// merge b0a04c81d7 is 464,643 B (over 464,564), and current main ecdaa48ac4 reproduces 464,643 B; the budget
 	// test file itself is unchanged in the interval and no other integrations/ packed file changed. Raise by the
 	// measured 79 B rather than weakening the gate (issue #26412).
-	const budget = 464_643
+	// Classifying Antigravity HTTP 503 / "No capacity" errors as `turn_error_kind: "transient"` with
+	// `turn_error_code: "capacity_unavailable"` in `integrations/antigravity/lib/errors.js` (#26409) adds 23 B
+	// (464,643 B -> 464,666 B).
+	const budget = 464_666
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
