@@ -346,7 +346,12 @@ func TestDistBudget(t *testing.T) {
 	// merge b0a04c81d7 is 464,643 B (over 464,564), and current main ecdaa48ac4 reproduces 464,643 B; the budget
 	// test file itself is unchanged in the interval and no other integrations/ packed file changed. Raise by the
 	// measured 79 B rather than weakening the gate (issue #26412).
-	const budget = 464_643
+	// Throttling repeated/oscillating `summary_behind` unknown-status log churn, coalescing concurrent
+	// `createColdStartGate()` waits onto a single-flight window with adaptive cooldown backoff and busy-source
+	// reporting, attributing ACP `SIGTERM`/exit logs with explicit teardown reasons, and adding UTC RFC3339
+	// timestamps to `companion.mjs` (`antigravity/{companion.mjs,lib/{acp,runtime,start-gate}.js}`, #26408)
+	// adds 1,311 B (464,643 B -> 465,954 B, measured with Go 1.27.1).
+	const budget = 465_954
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
