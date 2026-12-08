@@ -117,7 +117,12 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		}
 		return b.String(), nil
 	case "kb_get":
-		var a struct{ Kind, ID string }
+		var a struct {
+			Kind     string `json:"kind"`
+			ID       string `json:"id"`
+			MaxBytes int    `json:"max_bytes"`
+			Offset   int    `json:"offset"`
+		}
 		_ = json.Unmarshal(args, &a)
 		id := a.ID
 		if a.Kind == kb.KindProject { // a project by its name too
@@ -213,7 +218,7 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		case d.Recent != "":
 			fmt.Fprintf(&b, "\nMessages, last 7 days:\n%s\n", d.Recent)
 		}
-		return knowledge.FitKBGet(b.String(), d.Path), nil
+		return knowledge.FitKBGetBounded(b.String(), d.Path, a.MaxBytes, a.Offset), nil
 	case "kb_update":
 		if e.Store.ReadOnly() {
 			return "", kb.ErrReadOnly
