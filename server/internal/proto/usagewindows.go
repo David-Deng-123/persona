@@ -147,6 +147,9 @@ type UsageNodeAccount struct {
 	UsageAccount
 	AccountKey string `json:"account_key,omitempty"` // digest of the Codex ID from this usage snapshot
 	SourceKey  string `json:"source_key,omitempty"`  // digest of the Codex home, scoped to the reporting machine
+	// Launchers lists the local launcher names on this node whose readings map to this account (e.g. ["agy", "agy-alt"]).
+	// Carried on node usage.windows RPC only; the hub aggregates it into UsageAccount.MachineLaunchers.
+	Launchers []string `json:"launchers,omitempty"`
 	// Details is the persona_account object an opt-in local collector wrote next to the windows it dropped
 	// (docs/server/usage-windows.md "Account details"): the email and plan of the account those windows belong to.
 	Details *UsageAccountDetails `json:"persona_account,omitempty"`

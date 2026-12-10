@@ -278,7 +278,7 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		for n, sample := range a.accounts { // legacy nodes answer in a fixed order, sorted by where they read the data
 			acct := sample.UsageAccount
 			// what a node says of where it came from is not taken: it is this machine, by the name it has now
-			acct.Local, acct.Machines, acct.MachineIDs, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, "", ""
+			acct.Local, acct.Machines, acct.MachineIDs, acct.MachineLaunchers, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, nil, "", ""
 			acct.Origin = id + "/" + strconv.Itoa(n)
 			acct.CodexAccountKey, acct.Details = sample.AccountKey, sample.Details
 			if acct.Provider == "codex" && sample.SourceKey != "" {
@@ -287,6 +287,9 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 			reading := acct
 			if sample.SourceKey != "" {
 				reading.Origin = id + "/source/" + sample.SourceKey
+			}
+			if launchers := normalizeUsageNodeLaunchers(sample.Launchers); len(launchers) > 0 {
+				reading.MachineLaunchers = map[string][]string{id: launchers}
 			}
 			deadline := acct.SampledAt.Add(usageHubStaleAfter)
 			if reading.StaleAt == nil || reading.StaleAt.After(deadline) {
@@ -1577,11 +1580,45 @@ func usageDetailsEmail(a proto.UsageAccount) string {
 	return strings.ToLower(a.Details.Email)
 }
 
+func normalizeUsageNodeLaunchers(raw []string) []string {
+	var out []string
+	for _, name := range raw {
+		name = strings.TrimSpace(name)
+		if name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // usageMachineLaunchers extracts verified (machineID -> sorted launcher names) bindings from a merged account's
 // local readings so clients can match per-launcher Antigravity quota when multiple local accounts exist on one machine.
 func usageMachineLaunchers(readings []proto.UsageAccount) map[string][]string {
 	var byMachine map[string][]string
+	add := func(machineID, launcher string) {
+		machineID = strings.TrimSpace(machineID)
+		launcher = strings.TrimSpace(launcher)
+		if machineID == "" || launcher == "" {
+			return
+		}
+		if byMachine == nil {
+			byMachine = map[string][]string{}
+		}
+		if !slices.Contains(byMachine[machineID], launcher) {
+			byMachine[machineID] = append(byMachine[machineID], launcher)
+		}
+	}
 	for _, r := range readings {
+		if len(r.MachineLaunchers) > 0 {
+			for machineID, launchers := range r.MachineLaunchers {
+				for _, launcher := range launchers {
+					add(machineID, launcher)
+				}
+			}
+			continue
+		}
+		// Fallback for older nodes that do not populate UsageNodeAccount.Launchers yet.
 		machineID, key, ok := strings.Cut(r.Origin, "/source/")
 		if !ok || machineID == "" || key == "" {
 			continue
@@ -1589,21 +1626,8 @@ func usageMachineLaunchers(readings []proto.UsageAccount) map[string][]string {
 		if strings.HasPrefix(key, "runtime:") && r.CodexAccountKey != "" {
 			key = strings.TrimSuffix(key, ":"+r.CodexAccountKey)
 		}
-		var launcher string
-		switch {
-		case key == "runtime:agy":
-			launcher = "agy"
-		case strings.HasPrefix(key, "agy-launcher:"):
-			launcher = strings.TrimSpace(strings.TrimPrefix(key, "agy-launcher:"))
-		}
-		if launcher == "" {
-			continue
-		}
-		if byMachine == nil {
-			byMachine = map[string][]string{}
-		}
-		if !slices.Contains(byMachine[machineID], launcher) {
-			byMachine[machineID] = append(byMachine[machineID], launcher)
+		if key == "runtime:agy" {
+			add(machineID, "agy")
 		}
 	}
 	for machineID := range byMachine {

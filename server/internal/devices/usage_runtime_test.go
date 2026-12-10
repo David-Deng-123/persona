@@ -112,7 +112,7 @@ func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
 			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 35, ResetsAt: &reset, Model: "Gemini Models"}},
 			LocalReadings: []proto.UsageAccount{
 				{Origin: "box1/source/runtime:agy:acct-a", CodexAccountKey: "acct-a"},
-				{Origin: "box1/source/agy-launcher:agy-acct-a"},
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-acct-a"), MachineLaunchers: map[string][]string{"box1": {"agy-acct-a"}}},
 			},
 		},
 		{
@@ -124,7 +124,20 @@ func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
 			SampledAt: now,
 			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 99, ResetsAt: &reset, Model: "Gemini Models"}},
 			LocalReadings: []proto.UsageAccount{
-				{Origin: "box1/source/agy-launcher:agy-acct-b"},
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-acct-b"), MachineLaunchers: map[string][]string{"box1": {"agy-acct-b"}}},
+			},
+		},
+		{
+			ID:        "agy-legacy-hashed",
+			Provider:  "antigravity",
+			Name:      "Legacy Hashed",
+			Local:     true,
+			Machines:  []string{"DevBox"},
+			SampledAt: now,
+			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 50, ResetsAt: &reset, Model: "Gemini Models"}},
+			LocalReadings: []proto.UsageAccount{
+				// Older node without UsageNodeAccount.Launchers must not expose raw SHA-256 digests as launcher names.
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-old")},
 			},
 		},
 		{
@@ -143,8 +156,8 @@ func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
 
 	ans := usageWindowsAnswer(accounts, nil, now)
 	got := ans["accounts"].([]proto.UsageAccount)
-	if len(got) != 3 {
-		t.Fatalf("accounts len = %d, want 3", len(got))
+	if len(got) != 4 {
+		t.Fatalf("accounts len = %d, want 4", len(got))
 	}
 	wantA := map[string][]string{"box1": {"agy", "agy-acct-a"}}
 	if !reflect.DeepEqual(got[0].MachineLaunchers, wantA) {
@@ -155,7 +168,10 @@ func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
 		t.Fatalf("account B machine_launchers = %#v, want %#v", got[1].MachineLaunchers, wantB)
 	}
 	if got[2].MachineLaunchers != nil {
-		t.Fatalf("codex account machine_launchers = %#v, want nil", got[2].MachineLaunchers)
+		t.Fatalf("legacy hashed account machine_launchers = %#v, want nil", got[2].MachineLaunchers)
+	}
+	if got[3].MachineLaunchers != nil {
+		t.Fatalf("codex account machine_launchers = %#v, want nil", got[3].MachineLaunchers)
 	}
 	// Cached input slice must not be mutated in place.
 	if accounts[0].MachineLaunchers != nil {
