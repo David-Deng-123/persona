@@ -117,7 +117,9 @@ tap or type while a task runs. It is off by default and needs the app's accessib
   control and "Verification codes from notifications" (on by default) are both on; turning either off clears them.
   `fill_verification_code` types a code into a field on the phone without returning it; `read_verification_code` and
   `otp_consume` hand one code to the caller, once. `observe` only reports that a code is available (`otp_meta`, with
-  the code masked in its preview), and masks a code already handed out where it shows on screen again. Nothing logs
-  the notification text or a code. With verification codes off, these actions return as gated
-  (`login_verification`) and the task waits for the person.
+  the code masked in its preview), and masks a code already handed out where it shows on screen again, in the
+  screenshot too: covered over the bounds of the elements that show it (`screenshot_redacted`), or the screenshot is
+  left out (`screenshot_omitted_reason` `verification_code_on_screen`) when the code cannot be located there or
+  covering fails. Nothing logs the notification text or a code. With verification codes off, these actions return as
+  gated (`login_verification`) and the task waits for the person.
 - Not here yet: a virtual display (tasks run on the screen in front of the person).
