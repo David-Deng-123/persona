@@ -33,6 +33,13 @@ describe("Persona is the front door (#1239)", () => {
     expect(parse("/machines/mac")).toEqual({ name: "machine", mid: "mac" });
   });
 
+  it("lights Personal To-dos' row on its address while its module is not up, and no row for any other unknown address (#24893)", () => {
+    expect(sidebarActiveKey({ name: "not-found", path: "/personal-todos" })).toBe("personal-todos");
+    expect(sidebarActiveKey({ name: "not-found", path: "/personal-todos/items/todo_1" })).toBe("personal-todos");
+    expect(sidebarActiveKey({ name: "not-found", path: "/personal-todos-old" })).toBe("not-found");
+    expect(sidebarActiveKey({ name: "not-found", path: "/nowhere" })).toBe("not-found");
+  });
+
   it("lights the Persona row for the main conversation however it is reached", () => {
     expect(sidebarActiveKey({ name: "persona" }, "main")).toBe("persona");
     expect(sidebarActiveKey({ name: "persona", sid: "main" }, "main")).toBe("persona");
@@ -87,7 +94,7 @@ describe("Persona is the front door (#1239)", () => {
 
   it("orders the pages under Persona like the app", () => {
     // the feature modules' pages (the health module's after Inbox) are placed by the sidebar (SidebarParts.tsx)
-    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "starred", "workspace-board", "todos", "tasks", "routines", "kb", "machines", "published", "terminal", "settings"]);
+    expect(NAV_PAGES).toEqual(["home", "inbox", "messages", "starred", "workspace-board", "todos", "review-center", "tasks", "routines", "kb", "machines", "published", "terminal", "settings"]);
   });
 });
 

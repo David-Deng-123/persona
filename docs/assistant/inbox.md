@@ -292,7 +292,9 @@ Handled by the Lark plugin (formerly hub `inbox_docs.go`). Mentions / comments t
 (Lark gateway `GET /documents/notifications`). Each document has one card with only its latest activity (`summary`, such as "A colleague mentioned you"), `atMe`, `url`, `type`
 (drive object types: 3 sheet, 8 base, 22 docx, 2 legacy document, 16 wiki). Read once per Lark collection.
 
-- Included: `atMe` or kind mention / comment / reply, within 7 days, not muted. Shares and likes do not count. `kind = "doc"`, fallback Needs you, included in the Mentions filter.
+- Included: `atMe` or kind mention / comment / reply, within 7 days, not muted. Shares and likes do not count. `kind = "doc"`,
+  fallback Needs you only when the notice is `mention` (comment / reply / share fall back to FYI: a comment thread or a
+  share may never be about the user), included in the Mentions filter.
 - Cards do not identify the row mentioning me, so hub reads the document to find it (wiki links first use `documents/header` to resolve the underlying sheet / base / docx):
   - **Sheets**: on each tab (at most 6), the first nonempty row is the header. A row containing "@<my name>" in any cell is a mentioning row.
     Columns with state-like headers (状态 / 进度 / 进展 / 阶段—status / progress / progress / stage—or status / stage, etc.) are **status columns**. Allowed values come from the cell's dropdown (data validation), or existing column values if no dropdown exists.
@@ -361,13 +363,17 @@ a summary up to 40 characters, and a short reason:
   else or a bot / on-call assistant / agent, group discussions that neither @ nor name the owner, automated alerts, monitoring
   and capacity reports, on-call and ticket notices (unless one assigns the owner to act now), @all notices, small talk, threads
   already answered or closed (or answered by the owner), and Persona's own Lark bot pushes and cards ("要你批准", "在问你",
-  "请验收", "任务进展" and the like, which the app handles). When unsure, the question is whether someone waits on the owner or
-  the owner's own work slips (it used to be "choose action"). @me no longer makes something Needs you by itself.
+  "请验收", "任务进展" and the like, which the app handles). When unsure, Needs you requires naming specifically who is
+  waiting and for what; "maybe relevant" is FYI (it used to be "will someone wait or something slip" — too easy to answer
+  yes to anything). @me no longer makes something Needs you by itself.
   A real person's direct message stays Needs you by default, even without a question, unless it is plainly small talk.
   The tier criteria (`tiers.md`, shared by triage and grouping) spell out what the `（@了我）` / `（@所有人）` markers mean:
   a message marked with both counts as @-ing the owner; a Lark group message (the Feishu plugin's batches and the `larkcli`
-  connector's context) without them did not @ the owner, and a name @'d in the text is someone else. Other sources write
-  no markers, so their absence there says nothing and the kind and text decide (#9124). Grouping's input names the other side of a direct chat in
+  connector's context) without them did not @ the owner, and a name @'d in the text is someone else. Only this marker, or an
+  explicit line stating the owner themselves is the one named, counts as an @mention; other sources write no markers at all,
+  so their absence there defaults to FYI rather than assuming a personal mention (#9124). A reply that directly answers the
+  owner, quotes them or names them is addressed to them; merely continuing the same topic or thread the owner took part in
+  earlier is not, and defaults to FYI on its own. Grouping's input names the other side of a direct chat in
   the connector's kind words (`group_input.md`: a person, a bot or an app), so a bot's "在问你" isn't read as a person asking.
   The user's own rules are unchanged and still come last and win.
   For a `larkcli` human DM, the triage input also names the newest message's preview separately from the conversation.
@@ -385,15 +391,15 @@ a summary up to 40 characters, and a short reason:
   usual (an FYI one the owner already read elsewhere is then filed as read, like any FYI item). A model error leaves the item as it
   was (no rule tier replaces the model's) and it is tried once a run; a model that is held, missing or too slow gives the try
   back for a later pass.
-- If the model cannot triage (unconfigured, no quota / concurrency full, error, timeout), use fallback rules (private chat / mention of me → action; everyone-only mention without me → fyi, an announcement; group → fyi; direct mail → fyi; others → noise), with reason "Rule-based."
+- If the model cannot triage (unconfigured, no quota / concurrency full, error, timeout), use fallback rules (private chat → action; a Lark group mention → action only with an actual @me, else fyi — including an everyone-only mention; a document notice → action only when it is a mention of the owner, else fyi — a reply, a comment or a share may not even be about them; group → fyi; direct mail → fyi; others → noise), with reason "Rule-based."
   **A rule tier given because the model failed (an error such as a 404 for a removed model, or a timeout) is provisional**
   (#8298): the item keeps `triaged_at` behind and records `rule_of` (its `last` then; kept, not listed), and later
   passes ask the model again until it answers, then take its tier as for any triage. The retries are capped: up to 8 a
   pass (newest activity first), none until 10 minutes after the last failure, the wait doubling with each pass whose
   retries got no answer, up to 2 hours (memory only, so a restart allows one early pass); any model answer, for a new
-  item too, makes the next pass retry at once. Items the AI twin or a follow-up touched (handling, a suggestion, a due
-  check, an agent record) and handled items are not retried. The AI twin and policies treat a provisional rule tier like
-  a triaged one (`tiered()`). With no model set up, or a held connection, the rule tier stays as before.
+  item too, makes the next pass retry at once. Activity owned by a processing conversation or a follow-up keeps
+  its tier. A standalone pending suggestion stays available while later activity is triaged. The AI twin and policies
+  treat a provisional rule tier like a triaged one (`tiered()`). With no model set up, or a held connection, the rule tier stays as before.
   Connector items use their rule-provided fallback (`tier`). Model-triaged items (empty `tier`) from hub-owned connectors (GitHub, Telegram, Messages) still fall back to noise.
   **Plugin-provided connectors have no fallback**: noise would silently hide items the user must see (below).
 - **Scope (requested 2026-11-04)**: "Triage before admission" and "No admission without fallback" below **apply only to plugin-provided connectors** (installed plugins or plugins in the manager's manager.json, not bundled personad connectors;
@@ -471,12 +477,21 @@ protocol in `docs/protocol/connector-protocol.md`, "Event grouping").
   An invalid result or unparseable JSON is handed back to the model once for correction, consuming one call allowance without adding a tool call; if no allowance remains, or the correction is still invalid, the model is treated as unavailable and the fallback is used.
 - **Counts**: hub maintains total message `count`, initialized from assigned messages and incremented by newly assigned messages each batch, ignoring plugin `extra.count`. `started_at` is fixed at creation.
 - **Inbox writes**: for connectors maintaining `meta`, call `group.append` once per touched event; retry only failed events, 3 attempts total. Write Inbox items using returned `id`, model title / summary / tier, `triaged_by: "model"`,
-  treating this version as triaged. Grouping records `title_by: "model"` or `"rules"` when it writes the title; once `title_by` is `"assistant"` or `"user"`, grouping leaves the title and summary unchanged while tier, reason and urgency still advance. If the user handled an event meanwhile, append to and reopen that event rather than replacing it with a new continuation. An unchanged `last` is a retransmission, with no store / push (push once per ID + version). Muted events remain directly done.
+  treating this version as triaged. Grouping records `title_by: "model"` or `"rules"` when it writes the title. It preserves
+  established assistant, user and merge titles. User and merge summaries stay, and an active processing conversation
+  owns its current wording. An inactive assistant's summary can refresh with new activity. If the user handled an event
+  while grouping was in progress, the append reopens that event. An unchanged `last` is a retransmission, with no store / push
+  (push once per ID + version). Muted events remain directly done.
 - **Fallback**: unavailable model (unconfigured, no quota, error, timeout) or invalid result invokes plugin `group.fallback` for structural grouping (reply / quote chains, topics, consecutive messages by one person, time gaps).
   Without `group.fallback`, do not write the batch; wait for the model and resubmit next round, like Inbox items without fallback.
   It receives events under the same rules as `events`. For an event the fallback opens, use plugin `rule_tier`, reason "Rule-based," `triaged_by: "rules"`; do not send this version back to the model.
   A fallback-opened event's title drops a leading `<where>：` when non-whitespace text remains; the conversation name is already stored in `where`.
-  Ordinary fallback assignment to an existing event updates its messages and version but keeps its title and summary. Its tier is monotonic: it takes the higher of its current value and the appended event's rule tier (`fallbackEventTier` when that tier is absent), so it never falls. Existing noise events and events their processing conversation is handling (`handled()`) do not rise. A rise uses the rule reason ("Rule-based"), preserves `triaged_by` and urgency, and records a `triaged` chain entry. `triaged_at` advances so this version is not retriaged (user policy tiers still apply).
+  Ordinary fallback assignment to an existing event updates its messages and version and keeps its title and summary.
+  Its tier is monotonic: it takes the higher of its current value and the appended event's rule tier (`fallbackEventTier`
+  when that tier is absent). Noise and protected handling decisions keep their tiers. A rise uses the rule reason
+  ("Rule-based"), preserves `triaged_by` and urgency, and records a `triaged` chain entry. User policy tiers still apply.
+  An open event without a processing owner records the rule decision in `rule_of` and leaves `triaged_at` behind. A later
+  model pass refreshes its summary and retains the tier already set for that append.
   In a direct chat, fallback-new events join the most recently updated supplied candidate whose latest message activity is within 2 hours, whether that candidate is open or done; a done target reopens. The rewrite keeps the title and summary unchanged and applies the same tier and rise behavior, using the rewritten events' own rule tier.
   Fallback may also assign supplied done events directly, and the hub reopens them by default.
   Validate fallback results by the same rules; invalid batches remain unwritten until the next round.
@@ -639,6 +654,7 @@ On owner Inbox reads, the manager supplies optional projections for clients that
 
 - `linked_tasks` contains the Core Task ID, title and phase. The manager picks the most specific open entity binding first, then a saved item link, a forwarding receipt, an Agent association or a to-do backlink. An open entity binding includes `binding_id` and `following: true`. A closed task can still appear through an item-level association.
 - `linked_personal_todos` contains the ID, title and completion of each personal to-do with a backlink to this row. Historical rows shared by both views keep their existing IDs.
+  While the Personal To-dos module is not loaded, Tasks lists every owner to-do (`docs/assistant/todos.md` "Core Task read API", #26743), so every linked to-do is in `linked_tasks`, once, and `linked_personal_todos` is empty: the owner opens them where the Tasks page lists them, never on a page that only offers to turn the module on.
 - `external_entities` lists bindable references from the most specific source entity outward. GitHub and GitLab pull requests and issues offer binding by default and `agent_if_live` delivery. Feishu threads and chats and email threads offer `supervisor_first` delivery with binding opt-in.
 
 The manager reads links in batches and attaches the projection at response time, before computing the Inbox delta. Task-only changes can therefore update a row on the next delta read.
@@ -998,6 +1014,18 @@ confirmable in new Apps. With reply policy absent or disabled, `/reply`, `/done`
 
 - Local model 1 verification: `PERSONA_LIVE_AI='{"base_url":"…","api_key_file":"…","model":"…"}'` runs `TestInboxModelsLive`
   in the manager package: `go test -run InboxModelsLive ./internal/assistant`, on the hub machine, with the key file there.
+
+### Wording of drafts: tone cards
+
+Reply drafts and the AI twin write as the owner, so the owner's tone card for the place joins the owner-style chain
+(`server/internal/assistant/ownerstyle`) without replacing it: a binding for this conversation or contact wins
+outright; otherwise the owner's own recent lines and the knowledge base's communication style come first, and a card
+bound by setting, channel, surface or audience fills in only when both are missing, ahead of the built-in English
+skeleton. The setting (familiar, large group, or public and professional) is derived from the item without a model,
+and a missing signal never makes it more casual: an Inbox item carries no member count, and its reach is known only
+for mail (internal when both addresses share the owner's organisation's domain), so everything but internal mail is
+`public_professional`. The draft prompt carries the card in its system prompt and the twin in its system layer; with no
+cards both are byte-identical to before. Details: `docs/assistant/tone-cards.md` ("Outward drafting").
 
 ## Relationships: parents and children (#2128)
 
@@ -1473,7 +1501,7 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
     on the item's page, which a hand-off starts from, rather than the list, which is not read again when an Agent
     changes.
 
-- **AI Draft Reply**: `POST /api/v1/inbox/{id}/draft {instruction}`. The manager uses the Draft reply model in the user's voice (Lark short and conversational; mail matches the incoming language and formality). With nothing the hub can call directly for it (only launchers such as Claude Code default, no Direct API provider or keyed Messages launcher) it answers `503 model_unavailable`, localized and naming Settings › Model providers and Model configuration; the web shows where to set one up instead of a bare HTTP error. Other failures stay `502`.
+- **AI Draft Reply**: `POST /api/v1/inbox/{id}/draft {instruction}`. The manager uses the Draft reply model in the user's voice (Lark short and conversational; mail matches the incoming language and formality). With nothing the hub can call directly for it (only launchers such as Claude Code default, no Direct API provider or keyed Messages launcher) it answers `503 model_unavailable`, localized and naming Settings › Model providers and Model configuration; the web shows where to set one up instead of a bare HTTP error. Other failures stay `502`. A transient draft (reply policy absent or not applying) is kept on the item (`handed_drafts`, the last three, never listed), so that a "Send" of it, as it was or edited, is recorded as the model's in the sent-as-user ledger (#28305; `docs/extensions/connectors.md`, "Sent as the user").
   The draft knows "About me" as the user last edited it in the app (else `assistant.notes` of the manager's config; #5769).
 - **Extension context** (#5771): extensions with an `inbox_context` contribution add a short block (1 KB each) to both the triage and the
   draft prompts (`prompts/inbox/extension_context.md`), read through the extension manager at most once a minute. Its optional

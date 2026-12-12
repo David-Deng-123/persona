@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
 import { stopClientTimers, testFixture } from './support/test-resources.mjs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -14,10 +15,10 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/Markdown')
       return {url:new URL('../core/Markdown.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
-    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
+    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -35,8 +36,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/InboxWorkspace.ets') || context.parentURL?.endsWith('/TodoWorkspace.ets') || context.parentURL?.endsWith('/TodoHubView.ets') || context.parentURL?.endsWith('/TodoViewWire.ets') || context.parentURL?.endsWith('/TodoPhoneSections.ets') || context.parentURL?.endsWith('/PhoneTodoDetailEditor.ets') ||
       context.parentURL?.endsWith('/MessageImage.ets') || context.parentURL?.endsWith('/RemoteDocument.ets')) {
       if (specifier === '@kit.ArkTS' || specifier === '../platform/HubTransport') return {url:'client-boundary:'+specifier,shortCircuit:true};
-      if (specifier === '../core/ConnectorThread' || specifier === '../core/InboxActions' || specifier === '../core/InboxFolders' || specifier === '../core/OutboundSenders' || specifier === '../core/TodoScopeFilter' || specifier === '../core/TodoDueBuckets') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-      if (specifier.startsWith('.')) return {url:new URL(specifier.endsWith('.ets') || specifier.endsWith('.ts') ? specifier : specifier + '.ets',context.parentURL).href,shortCircuit:true};
+      if (specifier.startsWith('.')) return resolveArkTSImport(specifier, context.parentURL);
     }
     if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/QuestionWorkspace.ets') && specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
@@ -55,7 +55,14 @@ registerHooks({
       export class KnowledgeRecording { static async forgetProfile(){} }
       export const dictationPreference = {choice:"auto",last:"",load(){},remember(){}};
       export const deviceLook = {async forgetHub(){}};
-      export class Pairing {static async reachable(primary,...args){return globalThis.clientPairingAddress ? globalThis.clientPairingAddress(primary,...args) : primary;}} export class PairingTarget {} export class MutationRecord {} export class MutationStore { static forgetHub() {} }
+      export class Pairing {
+        static async selectRoutes(candidates, _hubId, _manual, admit) {
+          const primary = candidates[0].url;
+          const url = globalThis.clientPairingAddress ? await globalThis.clientPairingAddress(primary) : primary;
+          if (!admit()) throw new Error('request_updated');
+          return { winner: candidates.find(candidate => candidate.url === url), attempts: [] };
+        }
+      } export class PairingTarget {} export class MutationRecord {} export class MutationStore { static forgetHub() {} }
       export class ChatAttachments { static allowHub() {} static async forgetHub() {} static suppressStoredSnapshot(...args) {globalThis.clientAttachmentSuppressed?.push(args);} static async commitStoredSnapshot(...args) {globalThis.clientAttachmentCommits?.push(args);if(globalThis.clientAttachmentCommitGate)await globalThis.clientAttachmentCommitGate();} }
       export function clearImagePreviews() {}
       export const common = {};
@@ -99,6 +106,126 @@ const { TodoWorkspace } = await import('../entry/src/main/ets/models/TodoWorkspa
 const createTodoWorkspace = testFixture(TodoWorkspace, workspace => workspace.close());
 
 const {clientLocale,setClientLanguage}=await import('../entry/src/main/ets/core/ClientLocale.ts');
+
+function collaborationRolesFixture(initial, manager = 'work') {
+  const model = createClient();
+  model.profile = new HubProfile('synthetic-hub');
+  model.profile.manager = manager;
+  model.rosterDefaultId = manager || 'work';
+  model.connected = true;
+  model.queueRefresh = () => {};
+  const state = { flag: initial, reads: [], calls: [] };
+  const reply = () => state.flag === undefined ? { manager: 'work' } : { manager: 'work', collaboration_roles: state.flag };
+  model.repository = {
+    async call(path, method, body, _operation, admit, _ack, _verify, _empty, _max, headers) {
+      assert.ok(!admit || admit());
+      state.calls.push({ path, method, body, headers });
+      if (path.startsWith('/api/v1/model-roles')) {
+        return state.reads.shift() ?? { revision: 3, roles: { review: { description: 'Review a draft' } } };
+      }
+      if (method === 'PUT') {
+        assert.equal(typeof body.collaboration_roles, 'boolean');
+        if (body.expected_collaboration_roles !== state.flag) throw new HttpFailure(409, 'configuration_conflict');
+        state.flag = body.collaboration_roles;
+        const accepted = reply();
+        if (state.delayWrite) await state.delayWrite;
+        return accepted;
+      }
+      return reply();
+    }
+  };
+  return { model, state };
+}
+
+test('collaboration roles use a per-assistant CAS and never query role routes while off or unsupported', async () => {
+  for (const initial of [undefined, false]) {
+    const { model, state } = collaborationRolesFixture(initial);
+    assert.equal(model.collaborationRolesEnabled, false);
+    await model.loadCollaborationRoles();
+    await model.refreshAssistantSettings();
+    assert.equal(model.collaborationRolesSupported, typeof initial === 'boolean');
+    await model.loadCollaborationRoles(true);
+    assert.equal(await model.deleteCollaborationRole('review', 3), false);
+    assert.equal(await model.saveCollaborationRole('review', {
+      revision: 3, previousId: 'review', displayName: '', description: '', prompt: '', inherit: false, candidates: []
+    }), false);
+    assert.equal(state.calls.filter(({ path }) => path.startsWith('/api/v1/model-roles')).length, 0);
+
+    assert.equal(await model.setCollaborationRoles(true), initial === false);
+    if (initial === undefined) {
+      assert.equal(state.calls.some(({ method }) => method === 'PUT'), false);
+      continue;
+    }
+    const added = state.calls.find(({ method }) => method === 'PUT');
+    assert.deepEqual(added, {
+      path: '/api/v1/assistant?manager=work',
+      method: 'PUT', body: { collaboration_roles: true, expected_collaboration_roles: false },
+      headers: { 'X-Persona-Manager': 'work' }
+    });
+    await model.loadCollaborationRoles();
+    assert.equal(model.collaborationRoleCatalog.roles[0].id, 'review');
+    assert.equal(await model.setCollaborationRoles(false), true);
+    assert.equal(model.collaborationRoleCatalog, null);
+    const afterOff = state.calls.length;
+    await model.loadCollaborationRoles(true);
+    assert.ok(state.calls.slice(afterOff).every(({ path }) => !path.startsWith('/api/v1/model-roles')));
+    assert.equal(await model.setCollaborationRoles(true), true);
+    await model.loadCollaborationRoles();
+    assert.equal(model.collaborationRoleCatalog.roles[0].id, 'review');
+  }
+});
+
+test('assistant settings events scope collaboration roles and invalidate in-flight catalogue reads on disable', async () => {
+  const { model, state } = collaborationRolesFixture(true, '');
+  await model.refreshAssistantSettings();
+  assert.equal(model.collaborationRolesEnabledFor('work'), true);
+  assert.equal(model.collaborationRolesEnabledFor('other'), false);
+  let finish;
+  state.reads.push(new Promise((resolve) => { finish = resolve; }));
+  const pending = model.loadCollaborationRoles();
+  state.flag = false;
+  const beforeForeignEvent = state.calls.length;
+  model.event(JSON.stringify({ type: 'assistant_settings', manager: 'other' }));
+  assert.equal(state.calls.length, beforeForeignEvent);
+  model.event(JSON.stringify({ type: 'assistant_settings', manager: 'work' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(model.collaborationRolesEnabled, false);
+  finish({ revision: 3, roles: { review: { description: 'Review a draft' } } });
+  await pending;
+  assert.equal(model.collaborationRoleCatalog, null);
+  assert.equal(model.collaborationRoleLoading, false);
+});
+
+test('collaboration roles CAS conflict re-reads settings without overwriting the server value', async () => {
+  const { model, state } = collaborationRolesFixture(false);
+  await model.refreshAssistantSettings();
+  state.flag = true;
+  assert.equal(await model.setCollaborationRoles(true), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(model.collaborationRolesConflict, true);
+  assert.equal(model.collaborationRolesEnabled, true);
+  assert.equal(state.calls.filter(({ method }) => method === 'PUT').length, 1);
+  assert.ok(state.calls.every(({ path }) => !path.startsWith('/api/v1/model-roles')));
+});
+
+test('a delayed collaboration roles CAS response cannot restore an already disabled catalogue', async () => {
+  const { model, state } = collaborationRolesFixture(false);
+  await model.refreshAssistantSettings();
+  let finish;
+  state.delayWrite = new Promise((resolve) => { finish = resolve; });
+  const pending = model.setCollaborationRoles(true);
+  assert.equal(state.flag, true);
+  state.flag = false;
+  model.event(JSON.stringify({ type: 'assistant_settings', manager: 'work' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(model.collaborationRolesEnabled, false);
+  finish();
+  assert.equal(await pending, false);
+  assert.equal(model.collaborationRolesEnabled, false);
+  await model.loadCollaborationRoles(true);
+  assert.ok(state.calls.every(({ path }) => !path.startsWith('/api/v1/model-roles')));
+});
+
 function fixture() {
   setClientLanguage('default');
   const model = createClient();
@@ -112,6 +239,197 @@ function fixture() {
   model.loadChat=async()=>{};
   return {model,writes};
 }
+
+test('delegated answers and side chats preserve machine, runtime session, and display row identities', () => {
+  const { model } = fixture();
+  const row = (machine, id, session) => ResourceRow.from({ machine_id: machine, id, session_id: session }, 'session');
+  const first = row('a', 'first', 'b:c');
+  const second = row('a:b', 'second', 'c');
+  const alias = row('a:b', 'different-display-id', 'c');
+  model.sessions = [first, second, alias];
+  model.capabilities = (candidate) => ({ canSend: candidate === second });
+  assert.equal(model.canChangeDelegatedAnswer({ machineId: 'a', sessionId: 'b:c' }), false);
+  assert.equal(model.canChangeDelegatedAnswer({ machineId: 'a:b', sessionId: 'c' }), true);
+
+  const side = createClient();
+  model.connected = false;
+  model.sideViews.add(side);
+  for (const manager of ['personal', 'new-manager']) {
+    model.profile.manager = manager;
+    side.selected = row('a:b', 'different-display-id', 'c');
+    side.selected.title = 'old';
+    model.syncSideViews();
+    assert.equal(side.selected, alias);
+  }
+});
+
+test('conversation lookups preserve the first exact or legacy machine match across roster replacements', () => {
+  const { model } = fixture();
+  const row = machine => ResourceRow.from({ machine_id: machine, id: 'display', session_id: 'runtime' }, 'conversation');
+  const foreign = row('foreign'), exact = row('chosen'), legacy = row('');
+  model.conversations = [foreign, legacy, exact];
+  assert.equal(model.revisionConversationRow(exact), legacy);
+  assert.equal(model.revisionConversationRow(legacy), foreign);
+  model.conversations = [foreign, exact, legacy];
+  assert.equal(model.revisionConversationRow(exact), exact);
+  assert.equal(model.revisionConversationRow(row('absent')), legacy);
+  model.conversations = [foreign, exact];
+  assert.equal(model.revisionConversationRow(row('absent')), undefined);
+});
+
+test('the hub dispatches scoped history errors to current and live side transcript readers', () => {
+  const { model } = fixture();
+  const active = [], side = [], retired = [];
+  model.transcript = { receive: frame => active.push(frame) };
+  model.sideViews.add({ retired: false, transcript: { receive: frame => side.push(frame) } });
+  model.sideViews.add({ retired: true, transcript: { receive: frame => retired.push(frame) } });
+  const scoped = { type: 'error', machine_id: 'machine-one', session_id: 'chat-one', code: 'bad_gateway' };
+  model.event(JSON.stringify(scoped));
+  model.event(JSON.stringify({ type: 'error', machine_id: 'machine-one' }));
+  model.event(JSON.stringify({ type: 'error', session_id: 'chat-one' }));
+  assert.deepEqual(active, [scoped]);
+  assert.deepEqual(side, [scoped]);
+  assert.deepEqual(retired, []);
+});
+
+test('Topics goes through the real repository PATCH to the announced public owner', async () => {
+  const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
+  const { model } = fixture();
+  model.profile.hubId = 'example-hub';
+  model.hydrateSessionListAfterHello = async () => {};
+  model.flushNotification = async () => {};
+  model.drainAutoSendOfflineQueue = async () => {};
+  const owner = { kind: 'hub_public', hub_scope: 'example-hub', manager_id: 'layout-carrier' };
+  const path = '/api/v1/navigation/placements';
+  const id = 'core/conversation.topics';
+  const region_id = 'core/conversation.header';
+  const entry = { id, visibility: 'more', binding: { hosts: ['harmony'] } };
+  const layout = { owner, revision: 'before', baseline: [], overrides: [] };
+  const recommendation = { digest: 'current-digest', baseline: [{ scope: 'global', region_id, entries: [entry] }] };
+  const target = { scope: 'harmony:compact', region_id, id };
+  const receipt = { layout: { ...layout, revision: 'after', baseline: [{ scope: target.scope, region_id, entries: [entry] }],
+    overrides: [{ scope: target.scope, region_id, entries: [{ id, visibility: 'hidden' }] }] } };
+  const requests = [];
+  const transport = {
+    hello() {},
+    async request(requestPath, method, body) {
+      requests.push({ path: requestPath, method, body });
+      return JSON.stringify(method === 'GET' ? { layout, recommendation } : receipt);
+    },
+  };
+  model.repository = new HubRepository({ managerId: 'personal' }, model.local, () => {}, 'personal', transport);
+  const greet = (fields = {}) => model.event(JSON.stringify({ type: 'hello', hub_id: owner.hub_scope, ...fields }));
+  greet({ features: ['ui_placements_v1'], ui_placements_owner: owner });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(model.publicPlacementEditorStatus, 'ready');
+  await model.editConversationHeader('compact', id, 'hidden');
+  assert.deepEqual(requests, [
+    { path, method: 'GET', body: '' },
+    { path, method: 'PATCH', body: JSON.stringify({ owner, revision: layout.revision, operations: [
+      { op: 'adopt_recommendation', revision: layout.revision, recommendation_digest: recommendation.digest,
+        confirmed: [{ target, leaf: 'binding' }] },
+      { op: 'set_visibility', target, visibility: 'hidden' },
+    ] }) },
+  ]);
+  assert.deepEqual(model.publicPlacementRead.layout, receipt.layout);
+  greet();
+  await model.editConversationHeader('regular', id, 'hidden');
+  assert.equal(model.publicPlacementEditorStatus, 'legacy');
+  assert.equal(requests.length, 2);
+});
+
+test('private placement requests follow the active assistant generation and keep the public owner separate', async () => {
+  const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
+  const { model } = fixture();
+  const hub = 'example-hub', publicPath = '/api/v1/navigation/placements';
+  const privatePath = id => '/api/v1/managers/' + id + '/navigation/placements';
+  const publicOwner = { kind: 'hub_public', hub_scope: hub, manager_id: 'carrier' };
+  const privateOwner = id => ({ kind: 'assistant_private', hub_scope: hub, manager_id: id });
+  const id = 'saved-prompt/fill_draft/shared-id';
+  const region = 'core/composer.saved-prompts';
+  const privateRecommendation = { digest: 'prompts-now', baseline: [{ scope: 'global', region_id: region, entries: [
+    { id, visibility: 'more', binding: { hosts: ['harmony'] } },
+  ] }] };
+  const state = (owner, revision) => ({
+    layout: { owner, revision, baseline: [], overrides: [] },
+    recommendation: owner.kind === 'assistant_private' ? privateRecommendation : { digest: 'public', baseline: [] },
+  });
+  model.profile.hubId = hub;
+  model.profiles = [model.profile];
+  model.foreground = false;
+  model.hydrateSessionListAfterHello = async () => {};
+  model.flushNotification = async () => {};
+  model.drainAutoSendOfflineQueue = async () => {};
+  const requests = [];
+  const oldRead = deferred(), oldWrite = deferred(), writeStarted = deferred();
+  const install = (answerPrivate, answerWrite = () => Promise.reject(new Error('unexpected patch'))) => {
+    model.managers = ['personal', 'work'].map(id => ResourceRow.from({ id, online: true, ui_placements_v1: true }, 'manager'));
+    model.repository = new HubRepository({ managerId: model.profile.manager }, model.local, () => {}, 'personal', {
+      hello() {}, close() {},
+      async request(path, method, body) {
+        requests.push({ path, method, body: body && JSON.parse(body) });
+        if (path === publicPath) return JSON.stringify(state(publicOwner, 'public-revision'));
+        return JSON.stringify(await (method === 'GET' ? answerPrivate() : answerWrite()));
+      },
+    });
+  };
+  const greet = (supported = true) => model.event(JSON.stringify({ type: 'hello', hub_id: hub, ...supported && {
+    ui_placements_owner: publicOwner, features: ['ui_placements_v1'],
+  } }));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const open = async (manager, revision) => {
+    const selecting = model.selectManager(manager);
+    assert.equal(model.privatePlacementRead, undefined, 'selection clears the snapshot synchronously');
+    await selecting;
+    install(async () => state(privateOwner(manager), revision), () => {
+      writeStarted.resolve();
+      return oldWrite.promise;
+    });
+    greet();
+    await tick();
+    assert.equal(model.activePrivatePlacements().layout.revision, revision);
+  };
+
+  install(() => oldRead.promise);
+  greet();
+  await open('work', 'work-first');
+  await open('personal', 'personal-new');
+  oldRead.resolve(state(privateOwner('personal'), 'personal-old'));
+  await tick();
+  assert.equal(model.activePrivatePlacements().layout.revision, 'personal-new');
+  const write = model.editSavedPromptPlacement('compact', id, 'pinned');
+  await Promise.race([writeStarted.promise, write]);
+  const target = { scope: 'harmony:compact', region_id: region, id };
+  assert.deepEqual(requests.at(-1), { path: privatePath('personal'), method: 'PATCH', body: {
+    owner: privateOwner('personal'), revision: 'personal-new', operations: [
+      { op: 'adopt_recommendation', revision: 'personal-new', recommendation_digest: 'prompts-now',
+        confirmed: [{ target, leaf: 'binding' }] },
+      { op: 'set_visibility', target, visibility: 'pinned' },
+    ],
+  } });
+  await open('work', 'work-new');
+  await open('personal', 'personal-current');
+  oldWrite.resolve({ layout: state(privateOwner('personal'), 'old-patch-receipt').layout });
+  await write;
+  assert.equal(model.activePrivatePlacements().layout.revision, 'personal-current');
+  assert.equal(model.publicPlacementRead.layout.revision, 'public-revision');
+
+  const before = requests.length;
+  model.event(JSON.stringify({ type: 'ui_placements_changed', owner: privateOwner('work') }));
+  model.event(JSON.stringify({ type: 'assistant_saved_prompts', manager: 'work' }));
+  await tick();
+  assert.equal(requests.length, before);
+  model.event(JSON.stringify({ type: 'assistant_saved_prompts', manager: 'personal' }));
+  await tick();
+  assert.deepEqual(requests.slice(before).map(item => item.path), [privatePath('personal')]);
+
+  greet(false);
+  await model.editSavedPromptPlacement('compact', id, 'hidden');
+  assert.equal(model.privatePlacementEditorStatus, 'legacy');
+  assert.equal(model.activePrivatePlacements(), undefined);
+  assert.equal(requests.length, before + 1);
+});
+
 test('an accepted hub hello selects picture limits by the destination session agent', () => {
   const model = createClient();
   model.profile.hubId = 'hub-a';
@@ -1505,8 +1823,40 @@ test('the local experience uses one mutable repository across chat, todo and Age
 test('application language uses the native API and serializes device preferences with appearance changes',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();globalThis.clientLanguageChanges=[];const put=model.local.put.bind(model.local);let first=true;model.local.put=async(key,value)=>{if(key==='preferences'&&first){first=false;entered.resolve();await gate.promise;}return put(key,value);};const appearance=model.setAppearance(2,'brief',false);await entered.promise;const language=model.setLanguage('ja-JP');assert.deepEqual(globalThis.clientLanguageChanges,[]);gate.resolve();await appearance;await language;const saved=JSON.parse(await model.local.get('preferences'));assert.equal(saved.appearance,2);assert.equal(saved.style,'brief');assert.equal(saved.alerts,false);assert.equal(saved.language,'ja-JP');assert.equal(model.language,'ja-JP');assert.deepEqual(globalThis.clientLanguageChanges,['ja-JP']);assert.equal(model.languageChanging,false);await model.setLanguage('not-supported');assert.deepEqual(globalThis.clientLanguageChanges,['ja-JP']);delete globalThis.clientLanguageChanges;});
 
 test('queued appearance, style and notification edits merge only their changed fields',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred(),put=model.local.put.bind(model.local);let first=true;model.local.put=async(key,value)=>{if(key==='preferences'&&first){first=false;entered.resolve();await gate.promise;}return put(key,value);};const mode=model.setAppearance(2);await entered.promise;const style=model.setStyle('brief'),alerts=model.setAlerts(false);gate.resolve();await Promise.all([mode,style,alerts]);const saved=JSON.parse(await model.local.get('preferences'));assert.equal(saved.appearance,2);assert.equal(saved.style,'brief');assert.equal(saved.alerts,false);});
-test('a fallback profiles write returning after owner change or background cannot send a bearer probe',async()=>{
- for(const cancel of ['owner','background']){const model=createClient(),profile=new HubProfile('fallback-hub','','https://primary.invalid/');profile.hubId=profile.id;profile.pin='A'.repeat(43);profile.manager='personal';profile.addresses=['https://secondary.invalid/'];model.profile=profile;model.profiles=[profile];model.foreground=true;model.vault={async get(){return'synthetic-device-token';}};const gate=deferred(),entered=deferred(),put=model.local.put.bind(model.local);let writes=0,requests=0;model.local.put=async(key,value)=>{if(key==='profiles'&&++writes===2){entered.resolve();await gate.promise;}return put(key,value);};globalThis.clientPairingAddress=async()=> 'https://secondary.invalid/';globalThis.clientTestRequest=async()=>{requests++;return'{}';};const connecting=model.selectProfile(profile,true);await entered.promise;if(cancel==='owner'){model.generation++;model.profile=new HubProfile('new-context');}else model.foreground=false;gate.resolve();await connecting;assert.equal(requests,0);delete globalThis.clientPairingAddress;}
+test('a health probe returning after owner change or background cannot send credentials', async () => {
+  for (const cancel of ['owner', 'background']) {
+    const model = createClient(), profile = new HubProfile('fallback-hub', '', 'https://primary.invalid/');
+    profile.hubId = profile.id;
+    profile.pin = 'A'.repeat(43);
+    profile.manager = 'personal';
+    profile.addresses = ['https://secondary.invalid/'];
+    model.profile = profile;
+    model.profiles = [profile];
+    model.foreground = true;
+    model.vault = { async get() { return 'synthetic-device-token'; } };
+    const gate = deferred(), entered = deferred();
+    let requests = 0;
+    globalThis.clientPairingAddress = async () => {
+      entered.resolve();
+      await gate.promise;
+      return profile.addresses[0];
+    };
+    globalThis.clientTestRequest = async () => { requests++; return '{}'; };
+    try {
+      const connecting = model.selectProfile(profile, true);
+      await entered.promise;
+      if (cancel === 'owner') {
+        model.generation++;
+        model.profile = new HubProfile('new-context');
+      } else model.foreground = false;
+      gate.resolve();
+      await connecting;
+      assert.equal(requests, 0);
+    } finally {
+      delete globalThis.clientPairingAddress;
+      delete globalThis.clientTestRequest;
+    }
+  }
 });
 test('pairing redemption cannot commit credentials after its initiating context is replaced',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();model.foreground=true;let puts=0,selected=0;model.vault={async get(){return null;},async put(){puts++;}};model.useEndpoint=async()=>{selected++;};const target={hubId:'paired-a',name:'A'},pairing={async redeem(_target,_name,admit){entered.resolve();await gate.promise;return{hubId:'paired-a',token:'synthetic-issued'};}};const old=model.pair(pairing,target);await entered.promise;model.generation++;model.profile=new HubProfile('chosen-c');gate.resolve();await assert.rejects(old,/request_updated/);assert.equal(puts,0);assert.equal(selected,0);assert.equal(model.profile.id,'chosen-c');});
 test('cancelled credential admission restores the earlier token without selecting the new Hub',async()=>{const {model}=fixture(),gate=deferred(),entered=deferred();let stored='previous-token',allowed=true,selected=0;model.vault={async get(){return stored;},async put(_id,value){stored=value;if(value==='new-token'){entered.resolve();await gate.promise;}},async remove(){stored=null;}};model.selectProfile=async()=>{selected++;};const saving=model.useEndpoint({hubId:'target-hub',token:'new-token',baseUrl:'https://target.invalid/',pin:'',managerId:''},'Target',()=>allowed);await entered.promise;allowed=false;gate.resolve();await assert.rejects(saving,/request_updated/);assert.equal(stored,'previous-token');assert.equal(selected,0);});
@@ -1591,7 +1941,7 @@ test('explicit SSH policies select the verified route in the configured order on
   model.ssh.configuration={enabled:true,routePolicy:policy};model.ssh.watchDirect=()=>calls.push('watch-direct');
   model.ssh.usingDirectAddress=()=>calls.push('using-direct');
   globalThis.clientSshAcquire=async()=>{calls.push('ssh');if(!ssh)throw Error('ssh_connect_failed');return{isCurrent:()=>true};};
-  globalThis.clientPairingAddress=async(address,...params)=>{calls.push('direct');assert.equal(params.at(-1),true);if(!direct)throw Error('unavailable');return address;};
+  globalThis.clientPairingAddress=async(address)=>{calls.push('direct');if(!direct)throw Error('unavailable');return address;};
   globalThis.clientTestRequest=async()=>{throw Error('end of routing probe');};
   try{await model.selectProfile(profile,true);assert.deepEqual(calls,expected);}
   finally{model.stopReconnect();delete globalThis.clientSshAcquire;delete globalThis.clientPairingAddress;delete globalThis.clientTestRequest;}
@@ -2655,10 +3005,10 @@ test('ClientModel.updateHubAddresses and selectProfile support LAN http:// alter
     assert.equal(transportConfigs.length >= 1, true);
     assert.equal(transportConfigs[0].baseUrl, 'http://studio.local:8080/');
     assert.equal(transportConfigs[0].pin, '', 'activePin must be stripped on plaintext LAN HTTP probe');
-    assert.equal(model.profile.baseUrl, 'http://studio.local:8080/');
+    assert.equal(model.profile.baseUrl, 'https://primary.example.com/');
     assert.equal(model.profile.pin, 'A'.repeat(43), 'profile.pin must stay intact for later HTTPS fallback');
     assert.deepEqual(model.profile.addresses, [
-      'https://primary.example.com/',
+      'http://studio.local:8080/',
       'https://backup.example.com/',
       lanUrl,
       'http://[fd12:3456:789a::1]:8080/'

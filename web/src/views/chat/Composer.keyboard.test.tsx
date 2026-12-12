@@ -42,6 +42,7 @@ afterEach(() => {
 const mount = (props: Partial<ComponentProps<typeof Composer>> = {}) =>
   act(() => root.render(<Composer draftKey="keyboard" placeholder="" onSend={async () => true} {...props} />));
 const box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+const sendButton = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
 const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
 const setValue = (el: HTMLTextAreaElement, value: string) => {
   valueSetter.call(el, value);
@@ -77,6 +78,37 @@ const plainEnter = async () => {
 };
 const rowReady = async (selector: string) => act(async () => {
   await vi.waitFor(() => expect(host.querySelector(selector)).not.toBeNull());
+});
+
+describe("composer Send button", () => {
+  it("prevents clicks on empty and disabled drafts", async () => {
+    const onSend = vi.fn(async (_message: Outgoing) => true);
+    mount({ onSend });
+    expect(sendButton().disabled).toBe(true);
+    act(() => sendButton().click());
+
+    await type("Keep this draft");
+    expect(sendButton().disabled).toBe(false);
+    mount({ disabled: true, onSend });
+    expect(sendButton().disabled).toBe(true);
+    act(() => sendButton().click());
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("Keep this draft");
+  });
+
+  it.each(["click", "Ctrl+Enter"])("submits the draft once with %s", async (activation) => {
+    const onSend = vi.fn(async (_message: Outgoing) => true);
+    mount({ onSend });
+    await type("Send this draft");
+    expect(sendButton().disabled).toBe(false);
+
+    if (activation === "click") await act(async () => sendButton().click());
+    else expect((await press({ ctrlKey: true })).defaultPrevented).toBe(true);
+
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: "Send this draft", images: [] });
+    expect(box().value).toBe("");
+    expect(sendButton().disabled).toBe(true);
+  });
 });
 
 describe.sequential("composer keyboard sending without a reliable pointer query", () => {
@@ -145,13 +177,13 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
   it("marks Mod+Enter as Send now only where the running chat supports it", async () => {
     const onSend = vi.fn(async (_m: Outgoing) => true);
     const onSendNow = vi.fn();
-    mount({ working: true, onSend, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend, onSendNow });
     await type("Send this now");
     await press({ ctrlKey: true });
     expect(onSend).toHaveBeenLastCalledWith({ text: "Send this now", images: [], sendNow: true });
     expect(onSendNow).toHaveBeenCalledTimes(1);
 
-    mount({ working: true, onSend });
+    mount({ working: true, deliveryMode: "queue", onSend });
     await type("Wait for the turn");
     await press({ ctrlKey: true });
     expect(onSend).toHaveBeenLastCalledWith({ text: "Wait for the turn", images: [] });
@@ -199,7 +231,7 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
     const order: string[] = [];
     const onSend = vi.fn(async (m: Outgoing) => { order.push(`send:${m.text}`); return true; });
     const onSendNow = vi.fn(async () => { order.push("now"); });
-    mount({ working: true, onSend, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend, onSendNow });
     await type("steer");
     await press({ ctrlKey: true });
     await type("steer too");
@@ -210,7 +242,7 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
   it("Ctrl+Enter also sends now while the agent waits on you; plain Enter only queues", async () => {
     const onSend = vi.fn(async (_m: Outgoing) => true);
     const onSendNow = vi.fn();
-    mount({ needsYou: true, onSend, onSendNow });
+    mount({ needsYou: true, deliveryMode: "queue", onSend, onSendNow });
     await type("queued");
     await press();
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -235,11 +267,51 @@ describe.sequential("composer keyboard sending without a reliable pointer query"
     expect(onSendNow).not.toHaveBeenCalled();
   });
 
+  it("Ctrl+Enter in immediate delivery mode sends without handing over the queue", async () => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    const onSendNow = vi.fn();
+    mount({ working: true, deliveryMode: "immediate", onSend, onSendNow });
+    await type("Follow-up");
+    await press({ ctrlKey: true });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: "Follow-up", images: [] });
+    expect(onSendNow).not.toHaveBeenCalled();
+  });
+
   it("does not send now when the message did not go", async () => {
     const onSendNow = vi.fn();
-    mount({ working: true, onSend: async () => false, onSendNow });
+    mount({ working: true, deliveryMode: "queue", onSend: async () => false, onSendNow });
     await type("lost");
     await press({ ctrlKey: true });
     expect(onSendNow).not.toHaveBeenCalled();
   });
+});
+
+it("resizes the picker highlight to the active row and places it immediately on hover", async () => {
+  const top = vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.textContent === "review" ? 36 : 0;
+  });
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.textContent === "review" ? 44 : 36;
+  });
+  cleanups.push(() => { top.mockRestore(); height.mockRestore(); });
+  mount({ commands: [
+    { word: "/draft", desc: "", text: "/draft" },
+    { word: "/review", desc: "", text: "/review" },
+  ] });
+  await type("/");
+  await rowReady("[data-slash-palette] [role=option]");
+  const list = host.querySelector("[data-slash-palette] [role=listbox]")!;
+  const highlight = list.querySelector<HTMLElement>(":scope > span[aria-hidden]")!;
+  const [first, second] = list.querySelectorAll<HTMLButtonElement>("[role=option]");
+
+  await press({ key: "ArrowDown" });
+  expect(second.getAttribute("aria-selected")).toBe("true");
+  expect(highlight.style.height).toBe("44px");
+  expect(highlight.style.transform).toBe("translateY(36px)");
+
+  act(() => first.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 5, clientY: 5 })));
+  expect(first.getAttribute("aria-selected")).toBe("true");
+  expect(highlight.style.height).toBe("36px");
+  expect(highlight.style.transform).toBe("translateY(0px)");
+  expect(highlight.style.transitionProperty).toBe("none");
 });

@@ -2,15 +2,12 @@ package node
 
 import (
 	"context"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
 // fakeClaudeHome puts a fake claude on PATH, run through the interactive zsh the assistant starts in.
@@ -43,7 +40,9 @@ func fakeClaudeHomeBash(t *testing.T, script string) {
 
 func fakeClaudeHomeFiles(t *testing.T, script string) {
 	t.Helper()
-	home := t.TempDir()
+	// Short: tests put the node's data directory at $HOME/.persona, and the runner's socket mirror lives under
+	// $HOME/.cache when a data directory is too long for its sockets.
+	home := shortTempDir(t)
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -131,75 +130,6 @@ sleep 30
 		t.Fatalf("waited the whole start wait (%v) for a process that started", time.Since(start))
 	}
 	n.stopAssistant(id)
-}
-
-// The node socket replaced by a file nothing answers on is re-created; one a newer node listens on is left alone.
-func TestSockGoneTellsADeadReplacementFromALiveOne(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "ps") // a unix socket path must stay short
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
-	clearPersonaHome(t)
-	if err := os.MkdirAll(filepath.Dir(nodeclient.SocketPath()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n := &Node{}
-	if _, err := n.listenOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if why := n.sockGone(); why != "" {
-		t.Fatalf("its own socket: %q", why)
-	}
-
-	// Another process listens on the path and exits without unlinking.
-	_ = os.Remove(nodeclient.SocketPath())
-	other, err := net.Listen("unix", nodeclient.SocketPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.(*net.UnixListener).SetUnlinkOnClose(false)
-	other.Close()
-	if why := n.sockGone(); !strings.Contains(why, "nothing answers") {
-		t.Fatalf("a dead replacement: %q", why)
-	}
-	if _, err := n.listenOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if c, err := net.Dial("unix", nodeclient.SocketPath()); err != nil {
-		t.Fatalf("not re-created: %v", err)
-	} else {
-		c.Close()
-	}
-
-	// A newer node's live socket stays its own.
-	_ = os.Remove(nodeclient.SocketPath())
-	newer, err := net.Listen("unix", nodeclient.SocketPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer newer.Close()
-	go func() {
-		for {
-			c, err := newer.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	if why := n.sockGone(); why != "" {
-		t.Fatalf("a live newer socket: %q", why)
-	}
-
-	_ = os.Remove(nodeclient.SocketPath())
-	if why := n.sockGone(); why != "vanished" {
-		t.Fatalf("a removed socket: %q", why)
-	}
 }
 
 // A conversation's process read its directory's CLAUDE.md when it started: once the hub writes a new one (new prompts

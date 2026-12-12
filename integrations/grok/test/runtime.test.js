@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createGrokRuntime, isConversationDir } from '../lib/runtime.js'
-import { parseTranscript } from '../lib/map.js'
+import { parseTranscript, parseTsMs } from '../lib/map.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
 const ID = `grok-chat-${RAW}`
@@ -1145,4 +1145,261 @@ test('failed overlapping scan clears rescanning so subsequent scans recover', as
   const [rows3, rows4] = await Promise.all([third, fourth])
   assert.equal(rows3.some((r) => r.session_id === ID), true)
   assert.equal(rows4.some((r) => r.session_id === ID), true)
+})
+
+// ---- #24036: uncapped listHistory and persisted timestamp fidelity ----
+
+const HISTORY_UUIDS = {
+  oldTerminal: 'aaaaaaaa-0000-4000-8000-000000000001',
+  assistantA: 'aaaaaaaa-0000-4000-8000-000000000002',
+  assistantB: 'aaaaaaaa-0000-4000-8000-000000000003',
+  assistantC: 'aaaaaaaa-0000-4000-8000-000000000004',
+  headless: 'aaaaaaaa-0000-4000-8000-000000000005',
+  subagent: 'aaaaaaaa-0000-4000-8000-000000000006',
+  otherProgram: 'aaaaaaaa-0000-4000-8000-000000000007',
+}
+
+async function writeHistorySession(f, { raw, cwd, updatedAt, kind, title = 'History session' }) {
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(cwd), raw)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({
+    info: { id: raw, cwd }, generated_title: title, current_model_id: 'fast-model',
+    reasoning_effort: 'high', updated_at: updatedAt, ...(kind ? { session_kind: kind } : {}),
+  }))
+  return dir
+}
+
+const historyWindow = () => ({
+  since: new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString(),
+  until: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+})
+
+test('listHistory declares caps.history and returns a 30-day-old terminal session with real timestamps', async (t) => {
+  const f = await fixture(t)
+  assert.equal(f.node.hello.caps.history, true)
+  const oldAt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString()
+  const cwd = join(f.home, 'code', 'old-project')
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.oldTerminal, cwd, updatedAt: oldAt, title: 'Old terminal work' })
+  await holdInTerminal(f, HISTORY_UUIDS.oldTerminal)
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, true)
+  const row = res.rows.find((r) => r.session_id === `grok-chat-${HISTORY_UUIDS.oldTerminal}`)
+  assert.ok(row, 'the 30-day-old terminal session is enumerated without the 7-day live cap')
+  assert.equal(row.title, 'Old terminal work')
+  assert.equal(row.updated_at, oldAt)
+  assert.equal(row.active_at, oldAt)
+  assert.equal(row.agent, 'grok')
+  assert.equal(row.agent_label, 'Grok')
+  assert.equal(row.cwd, cwd)
+  assert.equal(row.space_id, cwd)
+  assert.equal(row.space_name, 'old-project')
+  assert.equal(row.model, 'fast-model')
+  assert.equal(row.effort, 'high')
+  assert.equal(row.archived, undefined)
+})
+
+test('listHistory keeps grok-owned rows and excludes other programs and headless/subagent records', async (t) => {
+  const f = await fixture(t)
+  const assistantCwd = f.cwd
+  const projectCwd = join(f.home, 'projects', 'menu')
+  const oldAt = new Date(Date.now() - 12 * 24 * 3600 * 1000).toISOString()
+  // An assistant-directory conversation needs neither registry entry nor companion metadata.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantA, cwd: assistantCwd, updatedAt: oldAt, title: 'Assistant chat' })
+  // Background run kinds are excluded even when the terminal registry holds the pid.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.headless, cwd: projectCwd, updatedAt: oldAt, kind: 'headless', title: 'Headless run' })
+  await holdInTerminal(f, HISTORY_UUIDS.headless)
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.subagent, cwd: projectCwd, updatedAt: oldAt, kind: 'subagent', title: 'Subagent thread' })
+  await holdInTerminal(f, HISTORY_UUIDS.subagent)
+  // A session another ACP program opened: no metadata, not an assistant directory, not in the registry.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.otherProgram, cwd: projectCwd, updatedAt: oldAt, title: 'Other program chat' })
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.deepEqual(res.rows.map((r) => r.session_id).sort(), [`grok-chat-${HISTORY_UUIDS.assistantA}`])
+})
+
+test('listHistory pages the full catalog with the shared cursor and stable newest-first order', async (t) => {
+  const f = await fixture(t)
+  const window = historyWindow()
+  const raws = [HISTORY_UUIDS.assistantA, HISTORY_UUIDS.assistantB, HISTORY_UUIDS.assistantC,
+    'aaaaaaaa-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000009']
+  const base = Date.now() - 5 * 24 * 3600 * 1000
+  await Promise.all(raws.map((raw, i) =>
+    writeHistorySession(f, { raw, cwd: f.cwd, updatedAt: new Date(base + i * 3600 * 1000).toISOString(), title: `Assistant chat ${i + 1}` })))
+
+  const collected = []
+  let cursor
+  let pages = 0
+  do {
+    const page = await f.runtime.driver.listHistory({ ...window, limit: 2, ...(cursor ? { cursor } : {}) })
+    pages += 1
+    collected.push(...page.rows)
+    cursor = page.next_cursor
+    assert.ok(pages <= 10, 'pagination must terminate')
+  } while (cursor)
+
+  assert.equal(pages, 3) // 5 rows at limit 2: 2 + 2 + 1
+  assert.equal(collected.length, 5)
+  assert.equal(new Set(collected.map((r) => r.session_id)).size, 5, 'pages must not repeat or skip rows')
+  const times = collected.map((r) => Date.parse(r.active_at))
+  assert.deepEqual(times, [...times].sort((a, b) => b - a), 'rows stay newest first across pages')
+  assert.equal(collected[0].session_id, `grok-chat-${raws.at(-1)}`, 'the newest row is first')
+})
+
+test('listHistory degrades to in-memory rows with complete:false when the catalog root is unreadable', async (t) => {
+  const f = await fixture(t)
+  const sessionsPath = join(f.home, '.grok', 'sessions')
+  await mkdir(join(f.home, '.grok'), { recursive: true })
+  await writeFile(sessionsPath, 'not-a-directory')
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, false)
+  assert.deepEqual(res.rows, [])
+})
+
+test('parseTsMs accepts epoch seconds, milliseconds and ISO strings', () => {
+  assert.equal(parseTsMs(1767323045), 1767323045000)
+  assert.equal(parseTsMs(1767323045000), 1767323045000)
+  assert.equal(parseTsMs('1767323045'), 1767323045000)
+  assert.equal(parseTsMs('1767323045000'), 1767323045000)
+  assert.equal(parseTsMs('2026-01-02T03:04:05.000Z'), Date.parse('2026-01-02T03:04:05.000Z'))
+  assert.ok(Number.isNaN(parseTsMs('not-a-time')))
+  assert.ok(Number.isNaN(parseTsMs(undefined)))
+  assert.ok(Number.isNaN(parseTsMs(null)))
+})
+
+test('parseTranscript preserves persisted event timestamps and uses the stable file fallback', () => {
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  const records = [
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Persisted question' } } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Persisted answer' }, timestamp: 1767323045000 } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Fallback question' } } } }),
+  ].join('\n')
+  const parsed = parseTranscript(records, 1767200000000)
+  assert.equal(parsed.items[0].text, 'Persisted question')
+  assert.equal(parsed.items[0].ts, eventAt)
+  assert.equal(parsed.items[1].text, 'Persisted answer')
+  assert.equal(parsed.items[1].ts, new Date(1767323045000).toISOString())
+  assert.equal(parsed.items[2].text, 'Fallback question')
+  assert.equal(parsed.items[2].ts, new Date(1767200000000).toISOString())
+  for (const item of parsed.items) assert.ok(Number.isFinite(Date.parse(item.ts)), 'every replayed item has a valid timestamp')
+})
+
+test('session items from a rediscovered transcript carry the persisted event timestamp', async (t) => {
+  const f = await fixture(t)
+  const raw = HISTORY_UUIDS.oldTerminal
+  const cwd = join(f.home, 'code', 'timestamped-project')
+  const dir = await writeHistorySession(f, { raw, cwd, updatedAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), title: 'Timestamped terminal chat' })
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  await writeFile(join(dir, 'updates.jsonl'),
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Old persisted question' } } } }) + '\n')
+  await holdInTerminal(f, raw)
+  await f.runtime.driver.listSessions() // scan discovers the terminal session and replays its transcript
+  const page = await f.node.peer.call('session.items', { session_id: `grok-chat-${raw}` })
+  assert.equal(page.items[0].text, 'Old persisted question')
+  assert.equal(page.items[0].ts, eventAt)
+})
+
+test('queued turn reloads the session on a restarted ACP process before applying settings or prompting', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const origReady = f.acp.ready.bind(f.acp)
+  const origCall = f.acp.call.bind(f.acp)
+  let crashed = false
+  const callGenerations = []
+  f.acp.ready = async () => {
+    if (crashed) {
+      crashed = false
+      f.acp.generation++
+    }
+    return origReady()
+  }
+  f.acp.call = async (method, params, timeout) => {
+    await f.acp.ready()
+    callGenerations.push({ method, generation: f.acp.generation, params })
+    return origCall(method, params, timeout)
+  }
+
+  await f.send('First turn', { client_msg_id: 'turn-1' })
+  await until('first prompt starts', () => f.acp.prompts.length === 1)
+  const queued = await f.send('Second turn', { client_msg_id: 'turn-2', effort: 'low' })
+  assert.equal(queued.queued, true)
+
+  // Write Turn 1's transcript so readTranscript() runs during Turn 2's reload without clobbering Turn 2's user echo.
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(f.cwd), RAW)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'updates.jsonl'),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'First turn' } } } }) + '\n',
+  )
+
+  // Simulate the ACP child exiting mid-turn (GrokAcp.lost rejects pending RPCs and emits 'gone').
+  crashed = true
+  const exitErr = new Error('Grok exited (SIGTERM)')
+  f.acp.prompts[0].reject(exitErr)
+  f.acp.emit('gone', exitErr)
+
+  await until('second prompt starts on successor ACP process', () => f.acp.prompts.length === 2)
+  const gen2Calls = callGenerations.filter((c) => c.generation === 2)
+  assert.equal(gen2Calls[0]?.method, 'session/load', 'successor ACP process must receive session/load before config/prompt')
+  assert.equal(gen2Calls[0]?.params?.sessionId, RAW)
+  assert.equal(gen2Calls[0]?.params?.mcpServers?.length, 1)
+  assert.ok(gen2Calls[0]?.params?._meta?.['x.ai/hooks'])
+  assert.deepEqual(
+    gen2Calls.map((c) => c.method),
+    ['session/load', 'session/set_config_option', 'session/prompt'],
+  )
+  assert.ok(
+    f.runtime.sessions.get(ID).items.some((i) => i.role === 'user' && i.text === 'Second turn'),
+    'queued turn user message must remain visible after reload',
+  )
+  await f.done('Recovered reply')
+  await f.runtime.sessions.get(ID).tail
+  assert.equal(f.runtime.sessions.get(ID).lastText, 'Recovered reply')
+})
+
+test('ACP gone clears loaded generation so terminal ownership is detected before the next restart', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  f.acp.emit('gone', new Error('Grok exited (SIGTERM)'))
+  await holdInTerminal(f, RAW)
+  await assert.rejects(f.send('While held in terminal'), (err) => err.code === 'terminal_open')
+})
+
+test('listHistory preserves fresher live updated_at over stale disk active_at and fresher disk summary over stale memory', async (t) => {
+  const f = await fixture(t)
+  const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString()
+  const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+  const idA = `grok-chat-${HISTORY_UUIDS.assistantA}`
+  const idB = `grok-chat-${HISTORY_UUIDS.assistantB}`
+
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantA, cwd: f.cwd, updatedAt: tenDaysAgo, title: 'Resumed live chat' })
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantB, cwd: f.cwd, updatedAt: tenDaysAgo, title: 'Disk-advanced chat' })
+  await f.runtime.driver.listSessions()
+
+  // Continue assistantA live without rewriting its older summary.json on disk.
+  await f.runtime.driver.send({ session_id: idA, text: 'Resume this older thread', client_msg_id: 'hist-live-1' })
+  await until('resumed prompt started', () => f.acp.prompts.length === 1)
+  f.acp.prompts[0].resolve({ stopReason: 'end_turn' })
+  await f.runtime.sessions.get(idA).tail
+
+  // Advance assistantB on disk more recently than the in-memory copy without re-scanning.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantB, cwd: f.cwd, updatedAt: fiveMinAgo, title: 'Disk-advanced chat' })
+
+  const recent = await f.runtime.driver.listHistory({
+    since: new Date(Date.now() - 3600 * 1000).toISOString(),
+    until: new Date(Date.now() + 3600 * 1000).toISOString(),
+    limit: 200,
+  })
+  assert.deepEqual(
+    recent.rows.map((r) => r.session_id),
+    [idA, idB],
+    'live-updated session must stay in recent history window ahead of older disk-updated session',
+  )
+  const rowA = recent.rows[0]
+  assert.equal(rowA.active_at, rowA.updated_at)
+  assert.ok(Date.parse(rowA.active_at) > Date.parse(fiveMinAgo), 'fresher live timestamp must not be shadowed by stale disk active_at')
+
+  const rowB = recent.rows[1]
+  assert.equal(rowB.active_at, fiveMinAgo)
+  assert.equal(rowB.updated_at, fiveMinAgo, 'fresher disk summary timestamp must also advance merged updated_at')
 })

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -458,6 +460,45 @@ func classifyGateAction(method, path string) (string, int) {
 	return "", larkgateport.BoundaryOrdinary
 }
 
+// gateRawRouteSuspectsOutbound is the fail-closed net for a gate route the strict parser rejects (dot segments,
+// encoded separators or other ambiguous encoding) or that decodes to a case variant the canonical table misses. It
+// best-effort unescapes (repeatedly, to see through double encoding) and cleans the route, then asks the outbound
+// taxonomy case-insensitively. Because the route was already rejected as ambiguous, a loose write-plus-keyword check
+// is enough to keep Full access from auto-approving it; it only answers yes for write methods carrying an
+// outward-message keyword, so a rejected read route keeps the ordinary unknown-command flow.
+func gateRawRouteSuspectsOutbound(method, rawRoute string) bool {
+	route := rawRoute
+	if i := strings.IndexAny(route, "?#"); i >= 0 {
+		route = route[:i]
+	}
+	for range 3 {
+		decoded, err := url.PathUnescape(route)
+		if err != nil || decoded == route {
+			break
+		}
+		route = decoded
+	}
+	cleaned := path.Clean(route)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	upper := strings.ToUpper(method)
+	if _, boundary := classifyGateAction(upper, strings.ToLower(cleaned)); boundary == larkgateport.BoundaryOutbound {
+		return true
+	}
+	if !slices.Contains([]string{http.MethodPost, http.MethodPut, http.MethodPatch}, upper) {
+		return false
+	}
+	// Loose keyword net on both the cleaned and the un-cleaned decoded spelling: a traversal may collapse the
+	// conversation segment away (c1/.. -> /conversations) while still naming a messages/send/comment action.
+	return larkLooseOutboundKeyword.MatchString(strings.ToLower(cleaned)) ||
+		larkLooseOutboundKeyword.MatchString(strings.ToLower(route))
+}
+
+// larkLooseOutboundKeyword is the broad segment keyword net used only for an already-rejected ambiguous write
+// route, where failing closed (a card) is the safe direction.
+var larkLooseOutboundKeyword = lazyre.New(`/(?:messages?|batch_messages|threads|comments?|replies?|send|reply|forward|urgent)(?:/|$)`)
+
 func larkDeletionCall(c larkCall) bool {
 	_, boundary := classifyGateAction(c.Method, c.Path) // the lark module's rules live in modules/lark/larkgate now
 	return boundary == larkgateport.BoundaryDeletion
@@ -550,11 +591,35 @@ func larkBypassSafe(c larkCall) bool {
 	return httpMethod.MatchString(c.Method) && !strings.Contains(c.Path, "$")
 }
 
-// larkCallCanBypass reports whether assistant bypass may run c without the owner's card: a classified read only.
-// Every Lark write asks the owner first whatever the permission mode (#22539): ordinary writes, `--as bot` sends and
-// the hard boundaries alike. A configured allow rule is decided before this and still runs without a card.
+// larkCallCanBypass honors specific extension write confirmation rules even in bypass mode,
+// failing closed when an opaque or ambiguous body could hide a body-scoped restriction (#23694).
 func larkCallCanBypass(gates []proto.CommandGate, c larkCall) bool {
-	return larkBypassSafe(c) && larkCallRead(gates, c)
+	if !larkBypassSafe(c) {
+		return false
+	}
+	if c.CLI || c.Gate < 0 || c.Gate >= len(gates) || larkCallRead(gates, c) {
+		return true
+	}
+	g := gates[c.Gate]
+	if c.opaqueBody || hasAmbiguousOrOpaqueRuleBody(g, c) || (c.fileBody && g.Auth == nil) {
+		for _, r := range g.Rules {
+			if (r.Method != "*" && !strings.EqualFold(r.Method, c.Method)) || !pathMatches(r.Path, c.Path) {
+				continue
+			}
+			if len(r.Body) > 0 {
+				if r.Action != "allow" {
+					return false
+				}
+				continue
+			}
+			return r.Action != "confirm" && r.Action != "deny" ||
+				(r.Action == "confirm" && r.Method == "*" && strings.Trim(r.Path, "/") == "**")
+		}
+		return true
+	}
+	rule, ok := firstLark(g.Rules, c)
+	return !ok || (rule.Action != "confirm" && rule.Action != "deny") ||
+		(rule.Method == "*" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0)
 }
 
 // larkCallOutwardWrite reports whether c is a gated connector write acting as the owner

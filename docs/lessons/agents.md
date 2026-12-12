@@ -1,5 +1,83 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Antigravity keepalive follows the runtime path (#20918)
+
+Antigravity Assistant sessions use the runtime companion, not the Claude process starter. A cache proxy gate alone
+does not inject its endpoint into that worker. Pass the per-conversation environment through runtime start/send,
+keep channel overrides consistent, and bind a new proxy only after the runtime returns its session id. Cloud Code
+reports usage near the stream tail; scan bounded lines through the response instead of stopping at message_start.
+
+
+## Check Persona tool discovery after Antigravity loads a session (#28905)
+
+Antigravity can acknowledge an ACP session while Persona MCP discovery is still failing. The local companion
+requires a nonempty `tools/list` from its Persona proxy before sending a prompt. The proxy records the response
+for the ACP request that started it. Retries stay on that ACP worker, and a replacement worker obtains its own
+confirmation. The node fetches empty catalogs again so a transient empty response can recover. Tool folding and
+the legacy proxy return an empty list when discovery finds zero tools. Guest and Inbox workers complete
+attestation before any Persona MCP setup.
+
+## A node that has just started has not looked yet: no live Agent is not a stopped one (#25955)
+
+A node restart (an update) leaves the host's server and the Agents in its panes running, but the new node's agent
+list is empty until that host answers it once. A claude in a pane is left to its host to list (`claudeInPane`, with
+five seconds of grace), so until then it is in no live list at all. Lists are built before that answer: a push from
+what the node holds, a `sessions.list` whose refresh failed (the error is dropped), a poll after a host that timed
+out. `markInterrupted` read "not in a live list" as "the restart stopped it", listed running Agents as interrupted
+and recorded `StopRestart`, which the supervisor may resume on. herdr can also answer with the pane and without its
+claude while the claude runs a tool, and the node that would have kept it (`claudeGraceAgents`) is the one that
+exited.
+
+Decide a stop from evidence, not from an empty list: the pane's host has answered since this node started (a
+failure or a timeout is not an answer), and no claude process has the session open. Until both hold, the row stays
+offline and nothing is recorded; a later list marks an Agent that did stop. Seeing the Agent run in its pane clears
+a cause recorded by mistake (`recordRunning`).
+
+## A session id an Agent builds itself is a guess; refuse one the computer never lists (#27110)
+
+An Agent in one T3 Code thread started another over T3 Code's MCP launch tool, got the thread id `mcp:<uuid>`, built
+`t3code-<uuid>` from it and linked that to a task with the owner's token. The real session is
+`t3code-mcp_<uuid>-<hash>` (`docs/integrations/engines.md`, T3 Code). The link route stored the guess with an empty
+title and answered `ok`, the Agent read the empty title as "not synced yet", and the task read "working" while the real
+session waited for the owner. A link whose id the computer never lists is a link no state reaches. Answer
+`agent_not_listed` with `Retry-After` when the computer is on and the live node confirms the id missing, so a session
+that has just started gets linked on a retry and a wrong id fails where the caller can see it. Confirm absence with
+`probeUnlistedSession` (or `sessionState`), never with the hub's cached read alone: that read also misses a session the
+node has during a reconnect or a slow list push, and refusing on it rejected valid links (#27139). Callers read ids
+from the session list; they never build them from another tool's ids.
+
+## Deferred notification is separate from decision visibility (#21149)
+
+A persisted owner ask can be correct while the list and badge hide it. Test the final server projection and client selector together with the no-push assertions. Keep `for_briefing` as delivery policy, not a frontend visibility filter; keep deferred urgency without putting a real owner decision into an uncounted section. Use the same original ask so answering and dismissal do not leave duplicates.
+
+## A log that ends at a prompt is not a command waiting for input (#25478)
+
+An agy background task's log keeps its last bytes after the task dies: npx's `Ok to proceed? (y)` stayed a
+command-input card long after the command was gone, because the node withdrew a card only on the two end messages it
+knew (`finished`, `was canceled`) in `messages/`. agy also ends tasks as `failed`, `was killed` or `was stopped`, records
+kills and task lists only in the transcript, and answers prompts itself with `manage_task send_input`; and an answer to
+the dead task reported "can't reach Antigravity" because no command left under the pane carried the language server's
+address. Decide such a card from every source of the task's state, the process included, and when a send finds the
+task gone, end the card and say so instead of offering a retry. When the evidence is incomplete (a process whose
+environment cannot be read), keep the card: hiding a real prompt is worse than a stale one the owner can close.
+
+## agy keeps its own working files under the data directory it was started on (#24923)
+
+An Inbox conversation on Antigravity ended with no suggestion whenever a tool returned a lot: the model was refused
+its own tool output. Measured with agy 1.5.25 over `agy acp`: an output past the inline limit is written to
+`<data directory>/brain/<conversation>/.system_generated/steps/<N>/output.txt`, and the notice the model gets names
+that file as a `file://` URI built from the directory agy was started on, links not resolved. An Inbox worker is
+started on `<agy data>/persona-inbox-policy/inbox-<id>/gemini/antigravity-cli`, whose `brain` is a link to the real
+one, so the path sits inside the folder Persona closes. The model passes it to `read_file` as written; agy then asks
+for permission with the written path in `rawInput.Path` and the resolved one in `locations` and the title. A directory
+listed in the settings' `permissions.deny` did not make agy refuse a file under it: agy asked, and only its built-in
+rule for its own `settings.json` refused without asking. So the companion's answer and the node's hard deny are what
+close that folder, and the exception belongs there: a read or an in-file search of the asking conversation's own
+`steps`, where the written path is under an `inbox-*` folder and every resolved form is inside the real
+`brain/<conversation>/.system_generated/steps` (`inboxOwnSteps` in `integrations/antigravity/lib/inbox-policy.js`
+and in `server/internal/node/inbox_policy.go`). Before closing a directory a runtime is started on, find what the
+runtime itself writes there and tells the model to read, with the real binary; a fake that never spills cannot show it.
+
 ## Claude Code's verbose setting turns `-p --output-format json` into an array (#24079)
 
 With `verbose` on, in the user's `settings.json` or in the global `~/.claude.json`, `claude -p --output-format json`
@@ -11,6 +89,33 @@ result as its error and kept the launcher failing (#24079), and the PR watch scr
 `"verbose":false` overrides both. Pass it with every `--output-format json` run, and still accept the array form and
 take its last `"type":"result"` element (`claudeResult`), since a launcher alias or a configured command can add
 `--verbose` itself. `stream-json` callers already pass `--verbose` and read line by line, so they are unaffected.
+
+## A concrete sub-Agent variable is a pin, not a default (2026-12-10, #28427)
+
+Gateway starts wrote the start model into every model variable so a gateway never got a Claude ID it lacks. For the
+tiers that is right: an unset `ANTHROPIC_DEFAULT_HAIKU_MODEL` makes a sub-Agent that asks for `haiku` send
+`claude-haiku-…`. For the sub-Agent routes it was wrong: a concrete `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` replaces the
+model every workflow `agent()` names, and a concrete `CLAUDE_CODE_SUBAGENT_MODEL` keeps every step that names none on
+the start model after `/model` (Claude Code 2.1.341). `inherit` already keeps them on a model the gateway serves, the
+session's own. Before pinning a variable to guard a gateway, check with a fake gateway what Claude Code does with it set,
+set to `inherit` and unset, and whether a model the caller names still wins; the table is in
+`docs/integrations/claude-integration.md` ("Sub-Agent and workflow models").
+
+## A background probe that limits the setting sources must carry the directory's own sign-in keys (2026-12-08, #25907)
+
+The Claude Code usage probe polls every config directory with `--setting-sources ""` so none of the owner's setup reaches
+it (hooks, plugins, permissions, status line), and passed one constant `{"disableAllHooks":true}` as `--settings`. On a
+machine whose launcher keeps its routing in `<config dir>/settings.json`'s `env` (a gateway, a proxy,
+`NODE_EXTRA_CA_CERTS`, a placeholder credential) that probe therefore signed in on the default credential path: it
+answered no windows for a directory the person uses every day, and that fallback rewrote the credential store of a
+directory a live session was using, which then reported its login expired. Flag settings always load whatever the
+sources say, so the fix carries that vocabulary in the probe's own `--settings` — `guestSettingsKeys` of the directory's
+`settings.json` (its `env`, login keys and model) through `keepGuestSettings`, written 0600 inside the probe's own
+temporary directory and never inline in argv, since that `env` can hold a token — read from the real directory even where
+the child's `CLAUDE_CONFIG_DIR` stays unset to reach the default Keychain item. Whenever a probe limits the setting
+sources, ask which keys decide "signed in" for the directory it runs in and carry those. Its cadence followed: a
+directory that answered no windows now waits for the idle interval however active it is, because activity there cannot
+make a probe that cannot sign in succeed.
 
 ## A cache the session list sweeps must hold the whole sweep (Antigravity metadata, 2026-12-04)
 
@@ -127,6 +232,10 @@ Exercise the actual answer, its assistant attribution, origin reload and expiry,
 negative control. Bypass still permits a conservative command gate to ask about an unresolved executable expansion;
 that card's recipient is a separate decision from whether the shell command was classified.
 
+For native Codex children, test the reply at the app-server boundary too (#26078). Approval can arrive before the
+first inventory update. The same-home parent can identify the dispatch, while the original child and card occurrence
+identify the reply. An assistant-attributed resolution alone cannot prove that a routed supervisor decided it.
+
 ## A stopped Agent's row is a contract beyond the node (#17809)
 
 - `send` missing from a stopped row is what the assistant's `stoppedAgent` reads. Making stopped Codex rows sendable,
@@ -141,6 +250,13 @@ that card's recipient is a separate decision from whether the shell command was 
 Codex 0.172 shares submit/cancel hints between approvals and questions; match the active title and options, and
 ignore approval titles above a composer or a newer question. PlainScreen drops dim styling: compare complete known
 placeholders after joining wrapped rows, and preserve text that only starts with a placeholder.
+
+## Codex can draw a settled child approval on the parent's pane (#26079)
+
+Use the native request as the authority for an app-server approval. The hook's session ID identifies the requesting
+thread, while the terminal read identifies the pane that draws it. A pane can stay blocked or repaint a queued
+confirmation after the native request is gone. Carry screen ownership through capture and keep independent terminal
+dialogs available. Never send terminal keys to clear a supposed duplicate.
 
 ## A missing queue receipt leaves delivery unknown (#17444)
 
@@ -211,7 +327,7 @@ the new snapshot decides whether the record still belongs to the pane's Agent.
 
 ## Visibility-only `TurnErrorCode` values must not trip `readinessBlocks` or `CutOff` on node `TurnError` (#13372)
 
-- `readinessBlocks` (`server/internal/assistant/readiness.go`) defaults every `StepProblem` code to `mode: "setup"` unless explicitly excluded. Any non-user-fix `TurnErrorCode` (such as `upstream_unavailable`, alongside `rate_limited`, `model_fallback_unavailable`, and `tool_search_unsupported`) must be excluded in `readinessBlocks` and paired with `test_assistant` and plain-language readiness strings, or an upstream outage locks every client's composer with "Connect a model first".
+- `readiness.Blocks` (`server/internal/assistant/readiness/readiness.go`; `readinessBlocks` before #7891 moved it) defaults every `StepProblem` code to `mode: "setup"` unless explicitly excluded. Any non-user-fix `TurnErrorCode` (such as `upstream_unavailable`, alongside `rate_limited`, `model_fallback_unavailable`, and `tool_search_unsupported`) must be excluded in `readiness.Blocks` and paired with `test_assistant` and plain-language readiness strings, or an upstream outage locks every client's composer with "Connect a model first".
 - Apply `assistantwire.CutOff` (`"API Error:"` prefix check) only when falling back to `Session.LastText`, never to a node-populated `Session.TurnError` (`latestTurnError`): Codex rollouts and runtime bridges report `5xx` errors as plain messages (`unexpected status 503 Service Unavailable`) that do not start with `"API Error:"`.
 - When tracking multi-turn streaks in `transcript.Meta`, copy the streak fields in `Tail.Settle` (`server/internal/transcript/branch.go`) and preserve/merge them in `mergeModelFallback` (`server/internal/node/model_refusal.go`), which otherwise resets `m.turnErr.code` on every `bgScan` merge.
 
@@ -377,6 +493,20 @@ The Manager's call deadline does not travel with the Node RPC (#17773). Bound
 workspace preparation on the Node as well, so waiting for a network Git slot
 and running the command share a finite budget. Start the command timeout
 after admission to keep queue time out of that smaller budget.
+
+Task worktrees on a machine share a bare work store for each remote repository (#25963).
+Fetch into that store while holding the mirror's repository lock and pin the base per operation.
+The separate store uses the real upstream as `origin`, so deleting the mirror frees its cache
+while active worktrees keep their objects and can push. Keep the lock file during deletion
+because an existing waiter may already have opened it. Temporary pack cleanup is only safe
+in an idle, exclusively owned legacy store.
+
+## A feature branch in a task worktree is not drift (#25383)
+
+Agents follow repository rules and switch to their own branch inside the task worktree before opening a PR. Checking
+`HEAD == task branch` made every such checkout `workspace_drift`, so resume refused intact work. Drift is about the
+checkout no longer holding the task: missing, detached, unborn, or back on the base / default branch. Inspection
+records the branch instead; cleanup still deletes only the task branch, so the Agent's branch keeps its commits.
 
 ## Task branch reuse is not forced worktree creation (#8357)
 
@@ -554,6 +684,10 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
 - User-started claude (launchers, profile directories) lacks Persona hooks; AskUserQuestion can only be answered through screen-reading cards. These must recognize 2.1.316 multiple selection: `[ ]` / `[✔]` are state, not text. Digits toggle but don't submit; move to Submit, press enter, then press 1 on the confirmation page. A digit on the free-answer row types text; a digit on Submit does nothing. Sending several keys together loses some; send one at a time (`docs/integrations/claude-integration.md` ("Screen cards for multiselect questions")).
 - With preview-bearing AskUserQuestion options, digits only move the cursor; enter is needed to select. A digit-only screen card appears answered but has no effect. After keys, check the screen to confirm the question actually advanced (`docs/integrations/claude-integration.md` ("Questions with previews")).
 - When a screen card is withdrawn because the Agent is no longer blocked, also mark it ended (cancelled) in the database, or history stays pending until hub restarts.
+- A blocked session whose screen has no dialog becomes a raw-screen card, and `ownercard.ScreenClass` makes every such card the owner's
+  in-person decision (P0). A blocked status that asks nothing must therefore be recognized and get no card. Claude Code's usage-limit wait
+  (`Usage limit reached · … Continuing automatically at <time>` / `Continuing shortly`, below the input box) rang phones at every
+  5-hour reset until `screen.LimitAutoContinue` recognized it (#29724).
 - A Codex thread can have a live pane and an app-server write lease (#21618). After checking the lease epoch, send
   terminal keys and close to the session's verified pane. If a screen answer returns `codex_read_only`, record the
   failed delivery and suppress the same dialog as a hand-back to the computer.
@@ -1279,12 +1413,20 @@ only stands for a folder that folder's space (`server/internal/node/folderspace.
 a folder needs nothing more, and should not invent another path-keyed id. Compare folders by their physical paths: the
 same folder reaches the list as written by a runtime and resolved by herdr or a desktop app, and a home directory on
 Linux is often a link to another volume. A joined space holds several `space_kind`s, and a client may name its host by
-any of its sessions' kinds, so a space action takes a kind that is no host's to mean the workspace's host.
+any of its sessions' kinds, so a space action takes a kind that is no host's to mean the workspace's host. A start's
+`host` gets no such reading: `agy` means the Antigravity companion (#13447), so a client must name a space's host itself.
+iOS took the first session's kind, and a new tab in a herdr workspace whose first Agent was an agy conversation on the
+companion went to the companion: Claude Code was refused there and agy did not open in herdr (#24961). A client names a
+space's kind by the first of its sessions' kinds that is an engine's, else the kind it was (`NodeMenu.kind(of:)`), and its
+host by that engine, else a pane's host (`NodeMenu.host(of:)`). Close Space… takes the kind from all the workspace's live
+Agents, those pinned apart too: the hub keeps open a workspace sent with any kind but `herdr`.
 
 ## The session list runs every second: per-row lookups add up (2026-11-09, #2538)
 
 - `pollAgents` rebuilds the whole list every second, so a lookup made once per row is made once per row per second. With 199 Codex rollouts on disk, `codexSessions` resolved each rollout's directory through `realPath` (an `lstat` per path part, a `readlink` per link), stat'ed the rollout up to three times, resolved the Codex home per rollout and rebuilt the assistant's project name with a regexp: about 19 stats per rollout per pass, 5,600 `newfstatat` and 380 `readlinkat` a second from an idle node, half its CPU. A pass-local memo (`codexListPass`) that keeps each directory's resolved path, each rollout's stat, the App socket check per home and the project name for that one call brought it to about 1,000 `newfstatat` and 13 `readlinkat` a second, with the rows unchanged. Keep such a memo local to the call: nothing is shared between callers, and nothing can go stale for longer than one pass. Count with `strace -c -f -p <node pid>` over a steady window against a copy of a real corpus (symlinks to `~/.claude/projects` and `~/.codex/sessions` in a scratch HOME), not on a fixture with a handful of files.
 - A walk of a Go map before a stable sort leaks the map's random order into the result wherever the sort key ties. Live panes with no transcript yet all have a zero `UpdatedAt`, the list key is order-sensitive, and every reshuffle sent the whole list to the hub (67 times a minute with eight such agents). Walk the map in sorted key order when the result is compared or published.
+- Default Codex home resolution spent about 0.33 seconds of CPU per minute across 464 listed sessions (#26353). The old filter resolved it for every Codex row even when the blocklist was empty. `codexDirBlockedIn` returns before any path lookup for an empty blocklist. With patterns configured, it shares the canonical default path within `codexListPass`.
+- Antigravity transcript metadata lookups accounted for about 0.48 seconds of CPU per minute in the same profile (#26353). A cache hit still walked the directory chain through `agyBrain` and `os.Root`, about 17 filesystem calls by source inspection. On Linux and macOS, `probeAgyMetaFiles` takes six stat calls for a present preferred export. Cross-pass reuse revalidates the export's identity, size and mtime and the five directories' identities, modes and ctimes. Links below the data root and ambiguous results go through `agyBrain`. Windows uses the rooted path. `codexListPass` also shares the compact-first lookup among the row's readers for one rebuild.
 - The pass belongs to the whole rebuild, not one part of it (#2869). After #2630 every Claude row's decoration (`decorate` -> `ultracodeRow` -> `isAssistantSession`) still looked up without it, so each row resolved the data directory (`identity.DataDir`: an `lstat` of the former state directory, then stats) and rebuilt the assistant's project name every second, and each Codex row's transcript lookup stat'ed the rollout the list had just stat'ed. `sessionList` now makes one `codexListPass` and hands it to `decorateIn`, `codexSessionsIn` and `transcriptPathIn`; the nil-pass wrappers (`decorate`, `transcriptPath`) keep every other caller as it was. A per-call check with a regexp adds up the same way: `nodeclient.ValidSessionID` ran `^[0-9a-fA-F-]{8,64}$` (about 520 ns) for every row's id, up to 8% of a resting node's profile; a byte loop gives the same answers in about 25 ns. The usage meter's sweep every 10 seconds globbed the projects directories twice (`*/*.jsonl`, `*/*/subagents/*.jsonl`): `filepath.Glob` stats every depth-2 entry it tries as a directory, which is every transcript. One walk (`project_walk.go`) takes the type from the directory entry and stats only links, with Glob's names and order (a test and a fuzz target compare them). On the real corpus the three took a resting node from about 500 to about 380 ms of CPU a minute and cut its file stats by a third (20 s of `strace -f`: 21,200 `newfstatat` to 13,500, the former state directory's 1,622 to 22).
 - On a node's first list, `scanBackground` reads each listed transcript whole and tested each line against 28 markers one by one; that was over half of a reconnect's CPU on a real corpus. One Aho-Corasick pass (`bgmatch.go`) is about four times faster on real lines. It is built on the first scan, never at package init ("Package-level work" above). A new marker still goes into `bgMarkers` or transcript's marker slices; the matcher is built from them.
 
@@ -1488,11 +1630,15 @@ Closing is not durable merely because the card vanished: persist the interaction
 - With an empty box and no turn running, one Esc leaves claude and the pane falls back to its shell. Esc stops a running
   turn; on an idle conversation it is "quit", not "clear the input".
 - Every place Persona sends `esc` to a Claude pane, checked 2026-11-07:
-  - `session.interrupt` (`node/node.go`, the Claude case calling `n.keys(ctx, p.SessionID, []string{"esc"}, "")`; a Codex
+  - `session.interrupt` (`node/node.go`, the Claude case resolving the pane and calling `n.sendKeys(ctx, pane, "esc")`; a Codex
     session goes to `interruptCodex` and an assistant conversation to `assistantInterrupt`, which kills the process rather
     than sending Esc): the app's stop button, the assistant's `agent_interrupt`, Feishu cards and channels all land here. It
-    does not look at the session's state first, so a stop sent on a stale "working" state, or a second stop after the turn
-    already ended, can hit an idle box and end the session.
+    used to skip checking session state, so a stop sent on a stale "working" state, or a second stop after the turn
+    already ended, could hit an idle box and end the session. Since #10827 a positively finished turn gets no Esc and answers
+    `settled` + `not_running`, or `turn_over_background` when background work still runs (#10828). Working, blocked and
+    unknown states still take Esc; idle/done must also have a transcript with no open turn, so a stale host status cannot
+    swallow a real Stop. The same guard covers host agents discovered during route refresh and outside tmux Claudes, and
+    `agent_interrupt` re-reads session status after phone confirmation.
   - Not guarded: the `/effort` picker (`node/modes.go`) sends `esc` when it could not recognize the picker within its own
     timeout (`_ = n.sendKeys(ctx, pane, "esc")` before returning "没打开思考强度的选择器…"), right after `/effort` was typed
     and submitted. On a version without `/effort` the box is idle at that moment — exactly the case above. It also sends
@@ -1742,6 +1888,15 @@ can appear in the transcript before ACP streams more output. Keep checking backg
 settlement, and count each exported report once. A worker replacement stops every conversation on that process,
 so both the immediate recovery and the next request must check all loaded sessions before replacing it.
 
+A retired prompt can return a session error after another foreground has started on the same ACP worker (#25841).
+Keep that response scoped to its request. Use the written input's ordinal and message ID to reconcile the export.
+
+An automatically backgrounded shell can be silent after the final reply. Its running record can protect the ACP
+worker while the foreground releases on verified export evidence or at the sixteen-minute limit. Start that limit
+from attributable foreground progress. Log growth, transport activity, and a steer write leave it in place. An
+unconfirmed result needs reconciliation before replay. Classifying it as a transient error would send an automatic
+Continue through Assistant recovery (#25841).
+
 ## Active Antigravity turns can exhaust the transcript cache (#21350)
 
 An async prefix check is not a cache lease. If eviction wins while the check waits, return the validated snapshot to its
@@ -1848,6 +2003,10 @@ fails on that screen only when it stays up for `agyWelcomeGrace`. The zero-cost 
 `not_logged_in`, which no recheck cleared: off macOS it took a missing `antigravity-oauth-token` as signed out, but on
 Linux and Windows agy keeps an ordinary sign-in in the system keyring and writes no file. A missing file is unknown
 there and the real probe decides. Treat a state read once, or a file a CLI may not use, as unknown, not as the answer.
+
+A persistent color picker is also distinct from sign-in. On a Hub start the node can confirm a recognized
+highlighted color once. Registration and input readiness share that receipt so a second poll cannot advance a
+later setup decision. A signed-out prompt still requires the owner (#25059).
 
 ## Codex speed has separate native metadata (#3865)
 
@@ -2063,6 +2222,14 @@ argue the model round in the inbox prompt (#5965). Things that cost time while m
 - `$.ui.log(text)` writes a dim row into the transcript by default; a plugin that must stay quiet passes `{ to: 'debug' }`.
 - The plugin API types are written per Claude Code build (`plugin-authoring` skill, `types/claude-code.d.ts`); read the
   build you test against, not an older copy.
+
+## A missing launcher is not a failed shell (2026-12-10, #29066)
+
+Exit status 127 alone cannot distinguish an undefined launcher from a startup file that exits or a launcher whose
+child command is missing. Check `builtin command -v` inside the probe after shell startup: a completed negative lookup
+can return unseen, while startup and launcher exit errors must still refuse profile selection and Agent startup
+(#27960). Resume tests that expect a particular launcher must define it or use `knownProbes`; an undefined name is not
+proof of its agent type. Cover both bash and zsh, including rc-file exits and failures inside a defined launcher.
 
 ## A check before every message must not start a login shell (2026-11-16, #8947)
 
@@ -2342,6 +2509,9 @@ passing once capacity is available.
   trailing editor text still refuses delivery. A last-row-only match silently forces the idle fallback.
 - Retain first-answer ownership and exact rollout receipts. Only preflight refusals may retry; a write without a
   matching receipt stays uncertain and must never be replayed automatically.
+- A non-native question with a queued answer can disappear from the inventory before its delivery receipt arrives.
+  Keep the card pending and wake the delivery worker on withdrawal so it can ask the node immediately, even during
+  a long retry delay.
 
 - When a preflight draft or dialog refusal parks an interrupt attempt, a newly queued answer gets a new interrupt
   channel and a cleared request flag. Otherwise the replacement delivery silently loses its recovery action.
@@ -2458,6 +2628,10 @@ Always check `codexHomeStatus` / `codexHomeReadable` (or a bounded `probe` when 
 the thread registry) and read cached App thread rows (`cachedCodexAppThreads`) inside list passes instead of
 re-opening discovered homes on the caller goroutine.
 
+Reuse file existence across polls for up to 60 seconds while the parent directory's identity and timestamps match.
+Infer that files under a missing parent are absent only for the current pass. Look up symlink targets and file
+metadata afresh because they can change without touching the parent directory.
+
 Read published `session_index.jsonl` title snapshots during list decoration. Give title reloads their own lock and
 bounded warm-up slots so a slow title index cannot hold the rollout lock or prevent home verification.
 
@@ -2466,10 +2640,16 @@ snapshot if the previous scan verified the home and the current scan is within t
 snapshot for the pass so an expired rollout cache cannot trigger another scan. First scans, failed or absent home
 results, and probes still follow the bounded availability check.
 
+When a list encounters a busy rollout cache outside a published refresh, it can pin the atomically published
+snapshot for a previously verified home with no active probe. The recorded hold time and any running home scan
+must be within the same grace period. When the mutex is held without a holder record, the hold time counts as
+zero. The pass uses cached titles and App data and defers rollout discovery on a miss.
+
 When a list pass marks a home unavailable, the node logs
-`codex home unavailable home="…" reason=… snapshot_rows=… scan_ms=… probe_ms=… refresh_ms=… suppressed=…`
+`codex home unavailable home="…" reason=… snapshot_rows=… scan_ms=… probe_ms=… refresh_ms=… suppressed=… holder=… held_ms=…`
 at most once per minute per home, with the last completed rollout count, elapsed milliseconds for active work, and the
-number of reports suppressed since the previous line.
+number of reports suppressed since the previous line. The last two fields capture the rollout lock's call site and
+elapsed hold time when contention was observed. Without an observed holder they read `holder=- held_ms=0`.
 
 ## A zero-token quota command that names no account must not replace a named reading
 
@@ -2515,7 +2695,7 @@ A background command's shell under `claude` carries no task id on its command li
 
 ## Every conversation in a runner: what the direct path used to hide (#23868)
 
-Removing the switch that let a node start Claude and Codex as its own children (E1 of the session host plan) put every
+Removing the switch that let a node start Claude and Codex as its own children put every
 conversation in a runner, and four assumptions of the direct path broke at once:
 
 - **A runner's systemd scope is per launch, not per conversation.** `systemd-run --user --scope --unit=<name>` refuses a
@@ -2533,3 +2713,66 @@ conversation in a runner, and four assumptions of the direct path broke at once:
   makes every fixture a custom data directory (assistant directories move with it). `testNode` is a node after
   `identity.PrepareHome` (`<home>/.persona` made); tests that lay out the state directory themselves start from
   `testNodeBeforePrepareHome`, and a restarted test node keeps the first one's home and data directory.
+
+## An Orca worker's coordinator is usually a chat, and Orca forgets it (#25242)
+
+Orca workers lingered as Unread rows for days although #4575 folded them under their coordinator. Three things the
+fold had assumed did not hold on a real computer. The coordinator was an Orca chat far more often than a terminal: its
+`parentPaneKey` is `structured-agent-session-<id>:…`, which matches no host pane, so the worker linked nothing from its
+first second. Orca names the parent only while it presents the dispatch (30 minutes after it completed). And once a
+worker's terminal closes, its conversation is listed from its transcript or runtime, where nothing names a parent;
+the Antigravity runtime lists such a conversation `done` for good. What outlives all three is the worker's first
+prompt, Orca's dispatch preamble, which also names the coordinator's Orca session id. So the node tells a worker by
+`parentPaneKey` or by the preamble, maps a chat coordinator through the bridge's chat map, and lists the worker as
+a child (`is_subagent`): a child whose coordinator is gone is an orphan the Agents list leaves out, where a side
+session stayed a row with its own Unread. A fork the user branches off a worker copies the preamble too; its records
+name `forkedFrom`, which tells it apart (`server/internal/node/orcaworkers.go`).
+
+## Node tests with runners: short homes, and a teardown that stops only what a runner hosts (#24971)
+
+Once every conversation ran in a runner, the node's test fixtures had to change three ways:
+
+- **A runner's socket paths come from the test's directories.** `<id>.sock.boot` under `<data dir>/run/runners` passes
+  `sun_path` when the data directory is a `t.TempDir()` (the test's name under `TMPDIR`, which is long on macOS and
+  under the server test runner). The runner's short mirror does not help when the fixture's `HOME` is a `t.TempDir()`
+  too, and a mirror under `HOME` moves with it: node fixtures that share one data directory across a simulated restart
+  each have their own `HOME`, so the restarted node looks in another mirror. Fixture homes are `shortTempDir`, and a data
+  directory shared across restarts is short enough for the conventional layout.
+- **A test node's teardown stops runner-hosted conversations only, through their runner.** A runner outlives its node,
+  so a conversation a test leaves running keeps writing after the test, and after the test binary. A test's fake
+  assistant can carry any pid, though (one gives it the test binary's parent, `go`), and stopping it directly signalled
+  that process's group: the package run died with exit status 247 and no final line, the rest of it never ran.
+- **`t.TempDir` registers its removal at its first call.** Cleanups run last-registered first, so in a test whose first
+  `t.TempDir` came after the node fixture, the removal ran before the node's conversations stopped and found a CLI still
+  writing. The fixture calls it once before it registers the stop.
+
+## Cursor CLI panes: hooks, approvals and what herdr sees
+
+Checked against cursor-agent 2026.12.04 and herdr 0.9.5 while linking Persona's Cursor panes to their conversations
+(`server/internal/node/cursor_pane.go`, `cursorask.go`, `cursorhooks.go`).
+
+- **A `beforeShellExecution` hook that answers `allow` does not skip Cursor's own allowlist.** Only `skipApproval`
+  skips it; `allow` just adds no requirement, `ask` forces the box and `deny` refuses. A hook can be the only gate only
+  in a Cursor started with `--force`. Persona's hooks therefore only report and always print `{}`.
+- **Cursor's user hooks run for the editor too, and Cursor also runs Claude Code's hooks** (`~/.claude/settings.json`,
+  a project's `.claude/settings*.json`). A hook must leave at once without a pane in its environment
+  (`HERDR_PANE_ID` does reach Cursor's hook processes), and must not take a Claude hook's input for its own.
+- **`transcript_path` is null until the first tool event.** sessionStart and beforeSubmitPrompt name the conversation
+  but not its file; the node finds `projects/<slug>/agent-transcripts/<uuid>/<uuid>.jsonl` by the id.
+- **A subagent's tool events carry its own conversation id.** Only sessionStart and beforeSubmitPrompt move a pane's
+  link; tool events of another conversation are ignored.
+- **herdr's `approval_prompt` rule reads `whole_recent`.** Words of an approval already answered can keep a Cursor
+  pane blocked. Cursor asks only within a turn, so a blocked screen while the hooks say no turn runs is read as idle.
+- **Cursor's approval box has letter keys and an arrow, no numbers** (`→ Run (once) (y)`, `(tab)`, `(shift+tab)`,
+  `(esc or n)`), so the generic dialog reader sees nothing and the manager's screen card says it cannot read it.
+  `screen.ReadCursorApproval` reads it; the node's permission card covers the screen card.
+- **`--mode plan` writes nothing in the workspace** and ends at its own numbered "Ready to build?" box, which one
+  key turns into writes, as Claude Code's plan mode does. `--mode ask` refuses writes outright. Both can be cycled with
+  shift+tab at the pane.
+- **A guess by working directory alone is ambiguous**: one folder holds many conversations
+  (`chats/<md5(cwd)>/<uuid>/meta.json`). The fallback link also needs a creation after Persona's start and the pane's
+  terminal title equal to the conversation's title, and links none when two fit.
+- **herdr reports a new Cursor about a second after its process starts, still `unknown`, before its input box is
+  drawn.** A first message typed then (agent.prompt) stays in the box unsent, with or without `--trust` / `--force`,
+  and the first-message check cannot tell that draft from one the user is writing, so it gives up as a timeout. The
+  start waits until herdr calls Cursor idle (about 4 s) before typing (`waitCursorReady`, `workagent_first.go`).

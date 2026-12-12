@@ -89,7 +89,7 @@ func TestTheTriageCommandSortsAWindowThroughTheManager(t *testing.T) {
 	if hub.calls[1].method != http.MethodGet || strings.Contains(hub.calls[2].path, "rows") || !strings.HasSuffix(hub.calls[3].path, "&rows=1") {
 		t.Errorf("the follow-up calls: %+v", hub.calls[1:])
 	}
-	for _, want := range []string{"window triage started on manager assistant", "batch 1: attached 20", "batch 2: attached 30, opened 2",
+	for _, want := range []string{"window triage started on manager assistant", "batch 1: attached 20", "batch 2: attached 30, suggested 2",
 		": done", "todo_a  Plan the trip", "todo_b  Fix the login",
 		"model calls: 2, input tokens 9000 (cache read 1000), output tokens 800", `"text":"Plan a <trip>."`, `"line":"7"`} {
 		if !strings.Contains(out, want) {
@@ -111,7 +111,7 @@ func TestTheTriageCommandSortsAWindowThroughTheManager(t *testing.T) {
 // the manager stopped are; a run of the same window that runs already is followed, one of another window refused; a
 // round holding the lease is waited for; what the hub refuses is said with its status.
 func TestHowTheTriageCommandEnds(t *testing.T) {
-	for state, want := range map[string]string{"max_new": "stopped before opening task 31", "failed": "failed (the model is down)",
+	for state, want := range map[string]string{"max_new": "stopped before suggesting task 31", "failed": "failed (the model is down)",
 		"lease_lost": "lost the triage's lease", "stopped": "the manager stopped"} {
 		hub := &fakeHub{answers: []hubAnswer{{http.StatusAccepted, runJSON("running", 0, "")},
 			{http.StatusOK, runJSON(state, 1, `,"detail":"the model is down","left":12`)}}}
@@ -160,6 +160,41 @@ func TestHowTheTriageCommandEnds(t *testing.T) {
 	hub = &fakeHub{answers: []hubAnswer{{http.StatusServiceUnavailable, `{"error":"the Task Kernel experiment (tasks_kernel) is off"}`}}}
 	if _, err := runWindow(t, hub); err == nil || !strings.Contains(err.Error(), "tasks_kernel") {
 		t.Errorf("unavailable: %v", err)
+	}
+}
+
+// --dry-run --manager-model (#28779) asks the running manager for a dry window run: the route is sent dry_run, the run
+// is followed and printed as a window run's, said to have written nothing; it needs no model file and opens no
+// database.
+func TestTheTriageCommandMeasuresWithTheManagersModel(t *testing.T) {
+	done := runJSON("done", 1, `,"dry_run":true,"attached":3,"opened":1,"not_task":15,"unsure":1,"left":0,`+
+		`"opened_tasks":[{"title":"Plan the trip"}],"calls":1,"input_tokens":50000,"output_tokens":900`)
+	hub := &fakeHub{answers: []hubAnswer{{http.StatusAccepted, runJSON("running", 0, `,"dry_run":true`)}, {http.StatusOK, done}}}
+	out, err := runWindow(t, hub, "--dry-run", "--manager-model", "--manager", "mgr-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hub.calls) != 2 || hub.calls[0].method != http.MethodPost || hub.calls[0].body["dry_run"] != true ||
+		!strings.Contains(hub.calls[0].path, "manager=mgr-2") {
+		t.Fatalf("calls = %+v", hub.calls)
+	}
+	for _, want := range []string{"dry window triage started on manager mgr-2", "dry run: nothing was written",
+		"(suggested)  Plan the trip", "model calls: 1, input tokens 50000"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	// A real window run of the same window that runs already is not followed as the dry one, nor the other way round.
+	running := `{"code":"window_running","run":` + runJSON("running", 1, "") + `}`
+	hub = &fakeHub{answers: []hubAnswer{{http.StatusConflict, running}}}
+	if _, err := runWindow(t, hub, "--dry-run", "--manager-model"); err == nil || !strings.Contains(err.Error(), "another window triage") {
+		t.Errorf("a real run of the same window: %v", err)
+	}
+	if _, err := runWindow(t, &fakeHub{answers: []hubAnswer{{http.StatusAccepted, runJSON("done", 0, "")}}}, "--manager-model"); err == nil {
+		t.Error("--manager-model without --dry-run ran")
+	}
+	if _, err := runWindow(t, &fakeHub{answers: []hubAnswer{{http.StatusAccepted, runJSON("done", 0, "")}}}, "--dry-run", "--manager-model", "--model-file", "m.json"); err == nil {
+		t.Error("--manager-model with --model-file ran")
 	}
 }
 

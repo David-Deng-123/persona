@@ -15,7 +15,7 @@ import (
 func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.LaunchFacts, launch.Fail] {
 	var f Facts
 	for _, rt := range snap.Runtimes {
-		f.AddRuntimeFor(rt, snap.EffectiveHost, snap.DeferNoModeExplicitEffort)
+		f.addRuntimeFor(rt, snap)
 	}
 	for _, ch := range snap.Channels {
 		f.AddChannel(ch)
@@ -40,8 +40,13 @@ func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.
 	for _, up := range snap.Unhealthy {
 		f.MarkUnhealthyPair(up.Machine, up.Runtime, up.Channel)
 	}
+	for machine, names := range snap.ReadonlyUnsupported {
+		for _, name := range names {
+			f.MarkReadonlyUnsupported(machine, name)
+		}
+	}
 	for _, pc := range snap.PairCatalogs {
-		f.AddPairCatalog(pc.Machine, pc.Runtime, pc.Channel, pc.Known, pc.Supply)
+		f.AddPairCatalog(pc)
 	}
 	if snap.Preset != nil {
 		f.AddPreset(*snap.Preset)

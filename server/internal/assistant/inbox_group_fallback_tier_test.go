@@ -12,26 +12,19 @@ import (
 
 // fallbackTierPutEvent appends messages through the connector and then writes the returned thing directly. The
 // optional adjustment lets a case remove the connector's explicit rule tier without replacing the rest of the fixture.
-func fallbackTierPutEvent(t *testing.T, h *inboxHub, g *groupLark, it *InboxItem, e plannedEvent, byModel bool, adjust func(*connector.InboxThing)) *InboxItem {
+func fallbackTierPutEvent(t *testing.T, h *inboxHub, g *groupLark, it *InboxItem, e plannedEvent, byModel bool, adjust func(*connector.InboxThing)) {
 	t.Helper()
 	if it.Group == nil {
 		t.Fatal("the fallback-tier fixture has no conversation")
 	}
 	e.existing = it.ID
-	thing, err := g.GroupAppend(context.Background(), connector.GroupAppend{
-		Thread: it.Group.Thread, Event: it.ID, Meta: it.Meta, Messages: e.messages,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	thing := fallbackTierAppend(t, g, it, e.messages...)
 	if adjust != nil {
 		adjust(&thing)
 	}
-	got := h.Service.putEvent(sourceOf(g), it.Group.Thread, e, thing, byModel)
-	if got != it {
+	if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, e, thing, byModel); got != it {
 		t.Fatalf("putEvent returned %p, want the existing event %p", got, it)
 	}
-	return got
 }
 
 func fallbackTierKindCount(it *InboxItem, kind string) int {
@@ -66,7 +59,7 @@ func TestInboxGroupFallbackTierMentionAssignmentRaisesFYI(t *testing.T) {
 		t.Fatalf("appends %+v", g.appends)
 	}
 	if it.Title != title || it.Summary != summary || it.Tier != TierAction || it.Reason != h.Service.inbox.byRules() ||
-		it.TriagedBy != "model" || it.Urgent || it.Count != 3 || it.Last != "1061" || it.TriagedAt != it.Last {
+		it.TriagedBy != "model" || it.Urgent || it.Count != 3 || it.Last != "1061" || it.TriagedAt != "1051" || !it.tiered() {
 		t.Fatalf("mention assignment %+v", it)
 	}
 	if got := fallbackTierKindCount(it, ChainTriaged); got != 1 {
@@ -117,17 +110,20 @@ func TestInboxGroupFallbackTierOrdinaryAppendNoRiseBranches(t *testing.T) {
 	}
 }
 
-// With no explicit eventRuleTier, an ordinary append uses the same fallbackEventTier default as fallback-new. A
-// mention therefore defaults to action, while a bot conversation defaults to noise rather than a blanket action floor.
+// With no explicit eventRuleTier, an ordinary append uses the same fallbackEventTier default as fallback-new, which
+// falls through to ruleTier(it): a mention without an actual @me is only FYI like a bot conversation (neither raises
+// an existing FYI event), while a mention whose item does carry an @me still raises to action.
 func TestInboxGroupFallbackTierUsesFallbackEventDefault(t *testing.T) {
 	tests := []struct {
 		name             string
 		kind             string
+		atMe             bool
 		want             string
 		wantByRules      bool
 		wantTriagedCount int
 	}{
-		{name: "mention default", kind: KindMention, want: TierAction, wantByRules: true, wantTriagedCount: 1},
+		{name: "mention default without atMe", kind: KindMention, want: TierFYI},
+		{name: "mention default with atMe", kind: KindMention, atMe: true, want: TierAction, wantByRules: true, wantTriagedCount: 1},
 		{name: "bot default", kind: KindBot, want: TierFYI},
 	}
 	for _, tc := range tests {
@@ -142,6 +138,9 @@ func TestInboxGroupFallbackTierUsesFallbackEventDefault(t *testing.T) {
 				thing.Kind = tc.kind
 				thing.Tier = ""
 				thing.Extra.RuleTier = ""
+				// The item's Lark block is set from the thing's own extra (fillMigrated/setBlocks), not left over
+				// from before the append: an @me has to travel with the thing to reach ruleTier.
+				thing.Extra.Lark = rawJSON(InboxLark{AccountID: 1, FeedID: "F1", AtMe: tc.atMe})
 			})
 
 			wantReason := "Original reason"
@@ -156,6 +155,21 @@ func TestInboxGroupFallbackTierUsesFallbackEventDefault(t *testing.T) {
 				t.Fatalf("%d triaged entries, want %d; chain %v", got, tc.wantTriagedCount, chainKinds(it))
 			}
 		})
+	}
+}
+
+// A connector item whose source the hub does not yet know as built in (ruleTier(it) itself returns "", not a tier:
+// inbox_triage.go's doc comment) still resolves to a real tier through fallbackEventTier's own final default: FYI,
+// not action, now that nothing says otherwise.
+func TestInboxGroupFallbackTierDefaultsConnectorWithNoRuleToFYI(t *testing.T) {
+	h := newInboxHub(t)
+	it := &InboxItem{Connector: &InboxConnector{Thread: "t1"}, Source: "not-yet-known"}
+
+	if got := h.Service.inbox.ruleTier(it); got != "" {
+		t.Fatalf("ruleTier(it) = %q, want \"\" (the source is neither a known extension nor a known built-in yet)", got)
+	}
+	if got := h.Service.inbox.fallbackEventTier(connector.InboxThing{}, it); got != TierFYI {
+		t.Fatalf("fallbackEventTier with nothing from the connector or the rules = %q, want %q", got, TierFYI)
 	}
 }
 
@@ -306,11 +320,7 @@ func TestInboxGroupFallbackTierDoneHandledReopenKeepsTriage(t *testing.T) {
 				t.Fatal("the fixture must satisfy handled()")
 			}
 
-			thing := fallbackTierAppend(t, g, it, "m1060", "m1061")
-			planned := plannedEvent{existing: it.ID, messages: []string{"m1060", "m1061"}}
-			if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, planned, thing, false); got != it {
-				t.Fatalf("putEvent returned %p, want %p", got, it)
-			}
+			fallbackTierPutEvent(t, h, g, it, plannedEvent{messages: []string{"m1060", "m1061"}}, false, nil)
 
 			if !it.open() || it.DoneBy != "" || it.Read || !it.handled() {
 				t.Fatalf("the fallback assignment did not follow the ordinary reopen path: %+v", it)
@@ -371,12 +381,7 @@ func TestInboxGroupFallbackTierRiseAfterEarlierActionTriageAddsEntry(t *testing.
 	if before != 1 {
 		t.Fatalf("fixture has %d earlier triaged entries, want 1", before)
 	}
-	thing := fallbackTierAppend(t, g, it, "m1060", "m1061")
-	planned := plannedEvent{existing: it.ID, messages: []string{"m1060", "m1061"}}
-
-	if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, planned, thing, false); got != it {
-		t.Fatalf("putEvent returned %p, want %p", got, it)
-	}
+	fallbackTierPutEvent(t, h, g, it, plannedEvent{messages: []string{"m1060", "m1061"}}, false, nil)
 	if it.Tier != TierAction || it.Reason != h.Service.inbox.byRules() {
 		t.Fatalf("the fallback append did not rise: %+v", it)
 	}
@@ -421,12 +426,7 @@ func TestInboxGroupFallbackTierOrdinaryMutedDoneRise(t *testing.T) {
 	it.Tier, it.Reason, it.TriagedBy = TierFYI, "Original reason", "model"
 	doneAt := *it.DoneAt
 	h.Service.inbox.mutes = []InboxMute{{ID: "m1", Source: "lark", Tag: connector.TagChat, Value: "F1", Name: "Example conversation"}}
-	thing := fallbackTierAppend(t, g, it, "m1060", "m1061")
-	planned := plannedEvent{existing: it.ID, messages: []string{"m1060", "m1061"}}
-
-	if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, planned, thing, false); got != it {
-		t.Fatalf("putEvent returned %p, want %p", got, it)
-	}
+	fallbackTierPutEvent(t, h, g, it, plannedEvent{messages: []string{"m1060", "m1061"}}, false, nil)
 	if it.DoneAt == nil || !it.DoneAt.Equal(doneAt) || it.DoneBy != "user" || !it.Read ||
 		it.Title != "Original title" || it.Summary != "Original summary" || it.Tier != TierAction ||
 		it.Reason != h.Service.inbox.byRules() || it.TriagedBy != "model" || it.Count != 3 || it.Last != "1061" {
@@ -458,20 +458,10 @@ func TestInboxGroupFallbackTierModelReopenKeepsTriageDedup(t *testing.T) {
 		t.Fatalf("fixture has %d earlier triaged entries, want 1", before)
 	}
 
-	messages := []string{"m1060", "m1061"}
-	thing, err := g.GroupAppend(context.Background(), connector.GroupAppend{
-		Thread: it.Group.Thread, Event: it.ID, Meta: it.Meta, Messages: messages,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	planned := plannedEvent{
-		existing: it.ID, messages: messages,
-		title: "Model reopen title", summary: "Model reopen summary", tier: TierAction, reason: "Model reopen reason",
-	}
-	if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, planned, thing, true); got != it {
-		t.Fatalf("putEvent returned %p, want the existing event %p", got, it)
-	}
+	fallbackTierPutEvent(t, h, g, it, plannedEvent{
+		messages: []string{"m1060", "m1061"},
+		title:    "Model reopen title", summary: "Model reopen summary", tier: TierAction, reason: "Model reopen reason",
+	}, true, nil)
 
 	if !it.open() || it.Tier != TierAction || it.Reason != "Model reopen reason" || it.TriagedBy != "model" {
 		t.Fatalf("model reopen did not apply its triage: %+v", it)
@@ -490,13 +480,7 @@ func TestInboxGroupFallbackTierDoneHandledReopenKeepsEmptyTriager(t *testing.T) 
 	it.Count, it.Read = 1, true
 	it.Tier, it.Reason, it.TriagedBy = TierFYI, "Original reason", ""
 	it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingWaiting}
-	messages := []string{"m1060", "m1061"}
-	thing := fallbackTierAppend(t, g, it, messages...)
-	planned := plannedEvent{existing: it.ID, messages: messages}
-
-	if got := h.Service.putEvent(sourceOf(g), it.Group.Thread, planned, thing, false); got != it {
-		t.Fatalf("putEvent returned %p, want the existing event %p", got, it)
-	}
+	fallbackTierPutEvent(t, h, g, it, plannedEvent{messages: []string{"m1060", "m1061"}}, false, nil)
 	if !it.open() || !it.handled() || it.Tier != TierFYI || it.Reason != "Original reason" {
 		t.Fatalf("handled fallback reopen did not preserve triage: %+v", it)
 	}

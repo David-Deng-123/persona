@@ -1,9 +1,9 @@
 // Settings v2 Shell (#23352, #24125):
 // - Default-OFF full-screen focus mode (optional data-settings-focused on [data-app-shell] via lib/settings/focus-mode.ts)
-// - 4 balanced groups x 18 concise categories, 100% visible without scroll at 1280x800
-// - Left 228px sidebar: contextual Back to Persona (in focus mode) + Cmd+K / / cross-page search + 4x18 nav
+// - 17 categories across four groups, in the desktop sidebar and phone index
+// - Desktop sidebar with cross-page search and a Back to Persona action in focus mode
 // - No redundant desktop top bar; clean 20px in-content page header + lazy "Modified only", view-mode, and focus-mode chips
-// - Unified <Group title> SSOT right-rail TOC across all pages (>= 2 groups & >= 780px scroller width)
+// - Unified <Group title> SSOT right-rail TOC across all pages (>= 2 groups & >= 840px scroller width)
 // - Optional default-OFF continuous scroll mode wired to lib/settings/scroll-mode.ts
 // - Crisp mobile (390x844) category list -> detail page back stack with zero horizontal overflow
 import "./settings-v2.css";
@@ -17,7 +17,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useModuleStates } from "../../core/module-host";
+import { moduleOn, useModuleStates } from "../../core/module-host";
+import { readModuleSwitches, subscribeModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
 import { takeOverlayEntry } from "../../lib/back-close";
 import { BASE, stripBase } from "../../lib/base";
@@ -46,6 +47,7 @@ import {
   integrationManager,
   integrationScope,
   isIntegrationDetailRoute,
+  SUB,
   type IntegrationsRoute,
 } from "../../lib/settings-href";
 import { useStore } from "../../lib/store";
@@ -56,7 +58,7 @@ import { NoticeDot } from "../../ui/NoticeDot";
 import { SHEET_QUERY, useMedia } from "../../ui/overlay";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { ASSISTANT_PREFIXES } from "../settings/assistant-prefixes";
-import { readIntegrationsAddress, readIntegrationsLink } from "../settings/integrations/compat/legacy-routes";
+import { decodeIntegrationsRoute, readIntegrationsAddress, readIntegrationsLink, redirectIntegrationAddress } from "../settings/integrations/compat/legacy-routes";
 import { MODELS_VIEW_PARAM, requestedModelsPage, type ModelsPage } from "../settings/models-pages";
 import {
   categoryState,
@@ -66,18 +68,17 @@ import {
   stepsToList,
   type SettingsSection,
 } from "../settings/nav";
-import { CompactRowHints, Group, Row } from "../settings/SettingsParts";
+import { CompactRowHints, Group, Row, SettingsHint } from "../settings/SettingsParts";
 import { SettingsTocLayout } from "../settings/SettingsToc";
 import { useWebShells } from "../settings/WebShellPicker";
 import { AssistantScopeBar } from "./AssistantScopeBar";
-import { CategoryContent } from "./CategoryContent";
+import { CategoryContent, type CategoryNavigationOptions } from "./CategoryContent";
 import type { ContinuousScrollApi } from "./ContinuousScrollStream";
 import {
   categoryHint,
   categoryLabel,
   categoryMeta,
   detectModifiedCategories,
-  findModuleSubpage,
   groupLabel,
   searchV2Settings,
   V2_CATEGORIES,
@@ -90,6 +91,9 @@ const ContinuousScrollStream = lazyPage(() =>
   import("./ContinuousScrollStream").then((m) => m.ContinuousScrollStream),
 );
 
+/** Minimum scroller width (px) to show the Settings v2 right-rail TOC without cramping forms or clipping labels. */
+export const SETTINGS_V2_TOC_RAIL_MIN_WIDTH = 840;
+
 function readLoc() {
   return {
     path: stripBase(location.pathname),
@@ -101,48 +105,74 @@ function readLoc() {
 
 function buildV2Href(
   category: V2CategoryId,
-  opts?: { sub?: string | null; view?: ModelsPage; anchor?: string },
+  opts?: CategoryNavigationOptions,
 ): string {
   const q = new URLSearchParams();
   q.set("tab", category);
-  if (opts?.sub) {
-    const param = category === "models" ? "purpose" : category === "modules" ? "subpage" : category === "hub" ? "page" : "sub";
-    q.set(param, opts.sub);
-  }
+  if (opts?.sub) q.set(SUB[category] ?? "sub", opts.sub);
   if (category === "models" && opts?.view) q.set(MODELS_VIEW_PARAM, opts.view);
+  if (opts?.manager) q.set("manager", opts.manager);
   const hash = opts?.anchor ? `#${opts.anchor}` : "";
   return preserveSafeUi(`/settings?${q.toString()}${hash}`, location);
 }
 
 function hasExplicitDestination(path: string, search: string, hash: string): boolean {
   const q = new URLSearchParams(search);
-  if (q.get("tab") || q.get("subpage") || q.get("page")) return true;
+  if (q.get("tab") || q.get("page")) return true;
   if (path !== "/settings" && path !== "/settings/") return true;
   return hash.length > 1;
 }
 
 export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => void }) {
-  useModuleStates();
+  const moduleStates = useModuleStates();
   const phone = useMedia(SHEET_QUERY);
   const picked = useChosenManager();
   const targetManager = useShownManager();
   const assistantStore = useStore((s) => s.assistant);
   const hasInboxSources = useInboxSourcesShown() === true;
-  const hasWebShells = useWebShells().length > 0;
+  const taskWorkspace = assistantStore?.tasks_kernel === true && moduleOn("task-workspace");
   const scrollMode = useSyncExternalStore(subscribeSettingsScrollMode, readSettingsScrollMode, () => false);
   const focusMode = useSyncExternalStore(subscribeSettingsFocusMode, readSettingsFocusMode, () => false);
 
   const [loc, setLoc] = useState(readLoc);
+  const queryParams = useMemo(() => new URLSearchParams(loc.search), [loc.search]);
+  const linkedManager = queryParams.get("manager") ?? undefined;
   const [query, setQuery] = useState("");
   const [modifiedOnly, setModifiedOnly] = useState(false);
-  const [scrollAnchor, setScrollAnchor] = useState<string | null>(null);
   const [extensionPageWide, setExtensionPageWide] = useState(false);
   const [wideIntegrations, setWideIntegrations] = useState(false);
   const [spiedCategory, setSpiedCategory] = useState<V2CategoryId | null>(null);
+  const [layoutReturn, setLayoutReturn] = useState<{ sourceLabel: string } | null>(null);
+  const resolvedRoute = useMemo(() => {
+    return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"), { taskWorkspace });
+  }, [loc.path, loc.search, loc.hash, taskWorkspace]);
+  const integrationAddress = useMemo(
+    () => readIntegrationsAddress(loc.search, loc.path, loc.hash),
+    [loc.search, loc.path, loc.hash],
+  );
+  const legacySub = resolvedRoute?.integrationSub;
+  const integration = useMemo(() => integrationAddress?.route ??
+    (legacySub ? decodeIntegrationsRoute("integrations", legacySub, queryParams) : undefined),
+  [integrationAddress, legacySub, queryParams]);
+  const integrationUnavailable = integration?.view.kind === "unavailable";
+  const namedManager = integration && integrationManager(integration.scope);
+  const hasWebShells = useWebShells(integrationUnavailable).length > 0;
+  const searchResults = useMemo(
+    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace),
+    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates],
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const streamApiRef = useRef<ContinuousScrollApi>(null);
   const contentId = useId();
+
+  useLayoutEffect(() => {
+    if (!integrationAddress) return;
+    const destination = redirectIntegrationAddress(loc.search, loc.hash, loc.path, integrationAddress);
+    if (!destination) return;
+    history.replaceState(history.state, "", BASE + destination);
+    setLoc(readLoc());
+  }, [integrationAddress, loc.search, loc.path, loc.hash]);
 
   // Toggle outer desktop sidebar visibility only when full-screen focus mode is explicitly enabled on desktop.
   useLayoutEffect(() => {
@@ -187,47 +217,42 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [phone]);
 
-  const integrationAddress = useMemo(
-    () => readIntegrationsAddress(loc.search, loc.path, loc.hash),
-    [loc.search, loc.path, loc.hash],
-  );
-  const integration = integrationAddress?.route;
-
-  const resolvedRoute = useMemo(() => {
-    return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"));
-  }, [loc.path, loc.search, loc.hash]);
-
   const explicitTarget = hasExplicitDestination(loc.path, loc.search, loc.hash);
   const listed = phone && !explicitTarget && !integration;
-  const queryParams = useMemo(() => new URLSearchParams(loc.search), [loc.search]);
 
   const routeCategory: V2CategoryId = integration ? "integrations" : (resolvedRoute?.category ?? "general");
-  const sub =
-    resolvedRoute?.category === "modules" && resolvedRoute.subpage
-      ? resolvedRoute.subpage
-      : queryParams.get("purpose") ?? queryParams.get("page") ?? queryParams.get("subpage") ?? queryParams.get("sub");
+  const sub = queryParams.get("purpose") ?? queryParams.get("page") ?? queryParams.get("sub");
 
-  const activeModuleSub = routeCategory === "modules" && sub ? findModuleSubpage(sub) : null;
   const isRecoverySubpage = routeCategory === "hub" && (sub === "recovery" || resolvedRoute?.anchor === "hub-recovery");
-  const isSubpage = activeModuleSub !== null || isRecoverySubpage;
+  const isAdmissionSubpage = routeCategory === "automation" && (sub === "admission" || resolvedRoute?.anchor === "admission");
+  const isSubpage = isRecoverySubpage || isAdmissionSubpage;
   const isIntegrationDetail = Boolean(integration && isIntegrationDetailRoute(integration.view));
 
-  // Continuous scroll mode activates only on desktop when toggled ON and not inside a deep subpage/detail view.
-  const streamActive = !phone && !listed && scrollMode && !isSubpage && !isIntegrationDetail;
+  const explicitManager = namedManager ?? linkedManager;
+  // An owned address is a destination of its own, outside the current assistant's scroll stream.
+  const streamActive = !phone && !listed && scrollMode && !isSubpage && !isIntegrationDetail && !integrationUnavailable && !explicitManager;
   const activeId: V2CategoryId = streamActive && spiedCategory ? spiedCategory : routeCategory;
   const activeMeta = categoryMeta(activeId);
 
   const modelsPage: ModelsPage =
     (routeCategory === "models" ? requestedModelsPage(loc.search, loc.hash, sub) : null) ?? "connections";
-  const manager = otherManager(picked ?? undefined);
-  const linkedManager = queryParams.get("manager") ?? undefined;
-  const effectiveAssistantScoped = Boolean(activeMeta.assistantScoped || activeModuleSub?.assistantScoped);
+  const manager = explicitManager ?? otherManager(picked ?? undefined);
+  const effectiveAssistantScoped = Boolean(activeMeta.assistantScoped);
+
+  const previousPick = useRef(picked);
+  useLayoutEffect(() => {
+    if (previousPick.current === picked) return;
+    previousPick.current = picked;
+    if (routeCategory !== "integrations" || integrationUnavailable) return;
+    history.replaceState(categoryState(history.state), "", BASE + buildV2Href("integrations"));
+    setLoc(readLoc());
+  }, [picked, routeCategory, integrationUnavailable]);
 
   useEffect(() => {
     if (!streamActive) setSpiedCategory(null);
   }, [streamActive]);
 
-  const pinAssistantManager = effectiveAssistantScoped || streamActive;
+  const pinAssistantManager = !integrationUnavailable && (effectiveAssistantScoped || streamActive);
   useLayoutEffect(() => {
     if (pinAssistantManager) return pinManagerAt(ASSISTANT_PREFIXES, manager);
   }, [pinAssistantManager, manager]);
@@ -251,98 +276,85 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   // Anchor scroll & brief accent highlight (search jumps & #hash deep links).
   useEffect(() => {
-    const target = scrollAnchor ?? resolvedRoute?.anchor ?? (loc.hash.length > 1 ? loc.hash.slice(1) : null);
-    if (!target || listed) return;
+    const target = resolvedRoute?.anchor;
     const box = scroller.current;
-    const find = () =>
-      box?.querySelector<HTMLElement>(
-        `[data-settings-group="${target}"], [data-settings-row="${target}"], [data-settings-chapter="${target}"]`,
-      ) ?? document.getElementById(target);
+    if (!target || !box || listed || integrationUnavailable) return;
+    const find = () => {
+      const page = streamActive ? box.querySelector(`[data-settings-v2-stream-section="${routeCategory}"]`) : box;
+      return page?.querySelector<HTMLElement>(
+        `[data-settings-group="${target}"], [data-settings-row="${target}"], [data-settings-chapter="${target}"], [id="${target}"]`,
+      );
+    };
 
     let card: HTMLElement | null = null;
     let prev = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let observer: MutationObserver | undefined;
+    let resize: ResizeObserver | undefined;
 
     const highlight = (el: HTMLElement) => {
-      el.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
-      card = el.hasAttribute("data-settings-row")
+      const row = el.hasAttribute("data-settings-row");
+      const align = () => el.scrollIntoView?.({ block: row ? "center" : "start", behavior: scrollBehavior() });
+      align();
+      // A row can arrive before the settings above it, which move it after the first scroll.
+      if (typeof ResizeObserver !== "undefined") {
+        resize = new ResizeObserver(align);
+        resize.observe(el);
+        if (box.firstElementChild) resize.observe(box.firstElementChild);
+      }
+      card = row
         ? el
         : el.querySelector<HTMLElement>(":scope > .rounded-card") ?? el.querySelector<HTMLElement>(":scope > div") ?? el;
       prev = card.style.boxShadow;
       card.style.boxShadow = "inset 0 0 0 2px var(--accent)";
       timer = setTimeout(() => {
+        resize?.disconnect();
         if (card) card.style.boxShadow = prev;
-        setScrollAnchor(null);
+        card = null;
       }, 1200);
     };
 
     const found = find();
     if (found) {
       highlight(found);
-    } else if (box && typeof MutationObserver !== "undefined") {
-      const obs = new MutationObserver(() => {
+    } else if (typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
         const el = find();
         if (!el) return;
-        obs.disconnect();
+        observer?.disconnect();
         highlight(el);
       });
-      obs.observe(box, { childList: true, subtree: true });
-      timer = setTimeout(() => {
-        obs.disconnect();
-        setScrollAnchor(null);
-      }, 2200);
-      return () => {
-        obs.disconnect();
-        clearTimeout(timer);
-        if (card) card.style.boxShadow = prev;
-      };
+      observer.observe(box, { childList: true, subtree: true });
     }
 
     return () => {
+      observer?.disconnect();
+      resize?.disconnect();
       clearTimeout(timer);
       if (card) card.style.boxShadow = prev;
     };
-  }, [scrollAnchor, routeCategory, sub, loc.hash, resolvedRoute?.anchor, listed]);
+  }, [loc, routeCategory, resolvedRoute?.anchor, listed, streamActive, integrationUnavailable]);
 
-  const navigateCategory = (
-    cat: V2CategoryId,
-    opts?: { sub?: string | null; view?: ModelsPage; anchor?: string },
-  ) => {
-    if (streamActive && !opts?.sub && !opts?.view) {
-      const to = buildV2Href(cat, opts?.anchor ? { anchor: opts.anchor } : undefined);
+  const navigateCategory = (cat: V2CategoryId, opts?: CategoryNavigationOptions) => {
+    setLayoutReturn(cat === "interface-layout" ? null : (opts?.returnToLayout ?? null));
+    const to = buildV2Href(cat, opts);
+    if (streamActive && !opts?.manager && !opts?.sub && !opts?.view && opts?.anchor !== "hub-recovery" && opts?.anchor !== "admission") {
       history.replaceState(categoryState(history.state), "", BASE + to);
       setLoc(readLoc());
       setSpiedCategory(cat);
-      streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setScrollAnchor(opts.anchor!) : undefined);
+      streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setLoc(readLoc()) : undefined);
       return;
     }
 
-    if (cat === "integrations" && !opts?.sub) {
-      const to = preserveSafeUi(integrationHref({ kind: "list" }, undefined, "all"), location);
-      if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
-      else history.replaceState(categoryState(history.state), "", BASE + to);
-      setLoc(readLoc());
-      if (opts?.anchor) setScrollAnchor(opts.anchor);
-      return;
-    }
-    const to = buildV2Href(cat, opts);
     if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
     else history.replaceState(categoryState(history.state), "", BASE + to);
     setLoc(readLoc());
-    if (opts?.anchor) setScrollAnchor(opts.anchor);
   };
 
-  const openIntegration = (
-    next: IntegrationsRoute,
-    action: "push" | "replace" | "root" = "push",
-    conflictingHref?: string,
-    anchor?: string,
-  ) => {
-    let to = conflictingHref ?? integrationHref(next.view, integrationManager(next.scope), next.filter);
-    if (anchor) to += `#${anchor}`;
-    to = preserveSafeUi(to, location);
+  const openIntegrationAddress = (destination: string, action: "push" | "replace" | "root" = "push") => {
+    const to = preserveSafeUi(destination, location);
     if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
-    else if (action === "push" && integration) {
+    else if (action === "push" && integration && !integrationUnavailable) {
       const child = integrationChildState(history.state, integration);
       if (takeOverlayEntry()) history.replaceState(child, "", BASE + to);
       else history.pushState(child, "", BASE + to);
@@ -352,19 +364,43 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     setLoc(readLoc());
   };
 
-  const openSettingsUrl = (url: string, owner?: string) => {
+  const openIntegration = (next: IntegrationsRoute, action?: "push" | "replace" | "root") => {
+    if (next.view.kind === "unavailable") return;
+    openIntegrationAddress(integrationHref(next.view, integrationManager(next.scope), next.filter), action);
+  };
+
+  const openSettingsUrl = (url: string, actionOwner?: string) => {
+    const owner = actionOwner ?? namedManager;
     const link = readIntegrationsLink(url, owner);
     if (link) {
-      return openIntegration(link.route, "push", undefined, link.hash.slice(1) || undefined);
+      const { route, path, search, hash } = link;
+      const query = new URLSearchParams(search);
+      if (route.view.kind === "unavailable") {
+        // Record the action's owner alongside the link's own claims so a reload sees the same conflict.
+        const inherited = owner && !query.getAll("manager").includes(owner)
+          ? `${search ? "&" : "?"}manager=${encodeURIComponent(owner)}` : "";
+        return openIntegrationAddress(path + search + inherited + hash);
+      }
+      const manager = integrationManager(route.scope) ?? (owner === targetManager ? undefined : owner);
+      const filter = integration && !query.has("filter") ? integration.filter : route.filter;
+      const to = integrationHref(route.view, manager, filter) + (link.movedMirror ? "#mirrors" : hash);
+      return openIntegrationAddress(preserveSafeUi(to, { href: location.href, search }));
     }
     const target = settingsTarget(url);
     if (target) {
       const parsed = resolveSettingsV2Route(
         new URL(`/settings?tab=${encodeURIComponent(target.tab)}${target.anchor ? `#${encodeURIComponent(target.anchor)}` : ""}`, "https://example.invalid"),
+        { taskWorkspace },
       );
       if (parsed) {
-        const nextSub = parsed.category === "modules" ? parsed.subpage ?? target.sub : target.sub;
-        navigateCategory(parsed.category, { sub: nextSub, anchor: target.anchor ?? parsed.anchor });
+        const scoped = categoryMeta(parsed.category).assistantScoped;
+        const options = {
+          sub: parsed.integrationSub ?? target.sub,
+          anchor: parsed.anchor,
+          manager: scoped && owner !== targetManager ? owner : undefined,
+        };
+        if (parsed.integrationSub) return openIntegrationAddress(buildV2Href(parsed.category, options));
+        navigateCategory(parsed.category, options);
       }
     }
   };
@@ -383,45 +419,50 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     !streamActive &&
     wideIntegrations &&
     routeCategory === "integrations" &&
+    (!namedManager || namedManager === targetManager) &&
     isIntegrationDetail;
 
   const goBack = () => {
-    if (activeModuleSub) return navigateCategory("modules");
     if (isRecoverySubpage) return navigateCategory("hub");
-    if (routeCategory === "integrations" && integration && integration.view.kind !== "list") {
-      return openIntegration({ scope: integrationScope(), view: { kind: "list" }, filter: integration.filter }, "root");
+    if (isAdmissionSubpage) return navigateCategory("automation", { manager: linkedManager });
+    if (parent) return history.back();
+    if (integration && (integration.view.kind !== "list" || (namedManager && namedManager !== targetManager))) {
+      return openIntegration({ scope: integrationScope(), view: { kind: "list" }, filter: integrationUnavailable ? "all" : integration.filter }, "root");
     }
     toMobileList();
   };
 
   // Lazy computation: only scan localStorage / assistant fields when the "Modified only" filter is turned ON.
+  const hasHiddenModules = useSyncExternalStore(subscribeModuleSwitches, () => modifiedOnly && readModuleSwitches().some(Boolean));
   const modifiedSet = useMemo(
-    () => (modifiedOnly ? detectModifiedCategories(assistantStore as unknown as Record<string, unknown> | null) : null),
-    [modifiedOnly, assistantStore, loc.search, scrollMode],
+    () => (modifiedOnly ? detectModifiedCategories(assistantStore as unknown as Record<string, unknown> | null, hasHiddenModules) : null),
+    [modifiedOnly, assistantStore, hasHiddenModules, loc.search, scrollMode],
   );
 
-  const pageKey = effectiveAssistantScoped
-    ? `${routeCategory}/${sub ?? ""}@${linkedManager ?? targetManager}`
-    : `${routeCategory}/${sub ?? ""}`;
-  const widePage = routeCategory === "integrations";
+  // Integrations owns its detail routes and keeps their shared host mounted as the address changes.
+  const page = routeCategory === "integrations" ? routeCategory : `${routeCategory}/${sub ?? ""}`;
+  const pageKey = effectiveAssistantScoped ? `${page}@${explicitManager ?? targetManager}` : page;
+  const widePage = routeCategory === "integrations" || routeCategory === "interface-layout";
   const useTocLayout = !listed && !widePage && !streamActive;
-  const pageAnimation = { animation: `fade-up 240ms ${EASE} both` };
+  // An anchor scroll must measure the page without the entrance transform.
+  const pageAnimation = resolvedRoute?.anchor ? undefined : { animation: `fade-up 240ms ${EASE} both` };
   const agentSection: SettingsSection | null =
     routeCategory === "agents" && (loc.hash.startsWith("#settings-") || resolvedRoute?.anchor?.startsWith("settings-"))
       ? ((resolvedRoute?.anchor ?? loc.hash.slice(1)).slice("settings-".length) as SettingsSection)
       : null;
 
-  const pageTitle = activeModuleSub
-    ? activeModuleSub.label()
-    : isRecoverySubpage
-      ? t("settings-recovery.title")
-      : categoryLabel(activeMeta);
+  const pageTitle = isRecoverySubpage
+    ? t("settings-recovery.title")
+    : isAdmissionSubpage ? t("settings-admission.title") : categoryLabel(activeMeta);
 
-  const pageSubtitle = activeModuleSub
-    ? activeModuleSub.hint()
-    : isRecoverySubpage
-      ? t("settings-v2.recovery_subtitle")
-      : categoryHint(activeMeta);
+  const pageSubtitle = isRecoverySubpage
+    ? t("settings-v2.recovery_subtitle")
+    : isAdmissionSubpage ? t("settings-admission.subtitle") : categoryHint(activeMeta);
+
+  // The switcher and copy action belong to the current assistant.
+  const scopeBar = !explicitManager || explicitManager === targetManager
+    ? <AssistantScopeBar assistantScoped={effectiveAssistantScoped} />
+    : null;
 
   const headerControls = !phone ? (
     <>
@@ -480,18 +521,46 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     </div>
   ) : null;
 
+  const layoutReturnBanner =
+    layoutReturn && routeCategory !== "interface-layout" ? (
+      <div
+        data-layout-return-banner=""
+        className="mb-4 flex items-center justify-between gap-2 rounded-control border border-line bg-inset px-3 py-2 text-label text-ink-2"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 font-medium text-accent-ink hover:underline"
+            onClick={() => navigateCategory("interface-layout")}
+          >
+            <Icon name="chevronLeft" size={12} stroke={2.2} />
+            <span>{t("settings-v2.back_to_interface_layout")}</span>
+          </button>
+          <span className="text-ink-3" aria-hidden="true">·</span>
+          <span className="truncate">{t("settings-v2.return_layout_from", { source: layoutReturn.sourceLabel })}</span>
+        </div>
+        <IconButton
+          icon="x"
+          label={t("settings.clear")}
+          size={24}
+          iconSize={12}
+          onClick={() => setLayoutReturn(null)}
+        />
+      </div>
+    ) : null;
+
   const pageHeader = !phone ? (
     <div data-settings-page-header="" className="sv2-page-header">
       {isSubpage && (
         <button
           type="button"
           data-settings-subpage-back=""
-          onClick={() => navigateCategory(activeModuleSub ? "modules" : "hub")}
+          onClick={goBack}
           className="sv2-subpage-back"
         >
           <Icon name="chevronLeft" size={12} stroke={2.2} />
           <span>
-            {activeModuleSub ? t("settings-v2.back_to_modules") : t("settings-v2.back_to_hub")}
+            {t(isAdmissionSubpage ? "settings-admission.back_to_automation" : "settings-v2.back_to_hub")}
           </span>
         </button>
       )}
@@ -513,13 +582,12 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     <CategoryContent
       category={cat}
       sub={isCurrentRoute ? sub : null}
-      activeModuleSub={isCurrentRoute ? activeModuleSub : null}
       isRecoverySubpage={isCurrentRoute ? isRecoverySubpage : false}
+      isAdmissionSubpage={isCurrentRoute ? isAdmissionSubpage : false}
       modelsPage={isCurrentRoute ? modelsPage : "connections"}
       agentSection={isCurrentRoute ? agentSection : null}
       manager={manager}
       linkedManager={isCurrentRoute ? linkedManager : undefined}
-      scrollAnchor={isCurrentRoute ? scrollAnchor : null}
       search={isCurrentRoute ? loc.search : ""}
       phone={phone}
       integration={isCurrentRoute ? integration : undefined}
@@ -544,18 +612,25 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   const handleSearchPick = (item: V2SearchResult) => {
     setQuery("");
-    if (item.category === "integrations" && item.integrationSub) {
-      const to = preserveSafeUi(`/settings?tab=integrations&sub=${encodeURIComponent(item.integrationSub)}${item.anchor ? `#${item.anchor}` : ""}`, location);
-      history.replaceState(categoryState(history.state), "", BASE + to);
-      setLoc(readLoc());
-      if (item.anchor) setScrollAnchor(item.anchor);
-      return;
-    }
-    navigateCategory(item.category, { sub: item.subpage ?? null, anchor: item.anchor });
+    navigateCategory(item.category, {
+      sub: item.integrationSub,
+      anchor: item.anchor,
+      manager: categoryMeta(item.category).assistantScoped ? explicitManager : undefined,
+    });
+  };
+  const search: SearchProps = {
+    query,
+    results: searchResults,
+    onQuery: setQuery,
+    onSearchItem: handleSearchPick,
+    onPick: (category) => {
+      setQuery("");
+      navigateCategory(category);
+    },
   };
 
   return (
-    <CompactRowHints.Provider value={true}>
+    <CompactRowHints.Provider value={false}>
       <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" data-settings-v2="">
         {/* Mobile-only top header (matches repo h-14 px-3 page top bar contract); desktop uses clean in-content header. */}
         {phone && (
@@ -579,18 +654,10 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
             <V2Sidebar
               activeId={activeId}
               focusMode={focusMode}
-              query={query}
-              onQuery={setQuery}
               modifiedOnly={modifiedOnly}
               modifiedSet={modifiedSet}
-              hasInboxSources={hasInboxSources}
-              hasWebShells={hasWebShells}
+              search={search}
               searchInputRef={searchInputRef}
-              onPick={(cat) => {
-                setQuery("");
-                navigateCategory(cat);
-              }}
-              onSearchItem={handleSearchPick}
               contentId={contentId}
             />
           )}
@@ -609,7 +676,14 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
           >
             {listed ? (
               <div className="px-4 py-5" style={pageAnimation}>
-                <V2MobileList onPick={(cat) => navigateCategory(cat)} />
+                <div className="mb-4"><SettingsSearchBox {...search} /></div>
+                {query.trim() ? (
+                  <nav aria-label={t("settings.search_settings")}>
+                    <SettingsSearchResults {...search} contentId={contentId} />
+                  </nav>
+                ) : (
+                  <V2MobileList onPick={search.onPick} />
+                )}
               </div>
             ) : streamActive ? (
               <Suspense fallback={<div className="px-4 py-5"><Loading /></div>}>
@@ -629,8 +703,8 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
               <SettingsTocLayout
                 key={pageKey}
                 scrollerRef={scroller}
-                activeAnchor={scrollAnchor}
-                wideMinWidth={780}
+                activeAnchor={resolvedRoute?.anchor}
+                wideMinWidth={SETTINGS_V2_TOC_RAIL_MIN_WIDTH}
                 minChapters={2}
                 autoGroupToc
                 railOnly
@@ -638,20 +712,41 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
                 contentStyle={pageAnimation}
               >
                 {safeUiBanner}
-                <AssistantScopeBar assistantScoped={effectiveAssistantScoped} />
+                {layoutReturnBanner}
+                {scopeBar}
                 {renderCategory(routeCategory, true)}
               </SettingsTocLayout>
             ) : (
               <div
                 key={pageKey}
-                data-extra-wide={integration?.view.kind === "page" && extensionPageWide ? "true" : undefined}
+                data-extra-wide={
+                  (integration?.view.kind === "page" && extensionPageWide) || routeCategory === "interface-layout"
+                    ? "true"
+                    : undefined
+                }
                 className={integrationsSplit ? "flex h-full min-h-0 min-w-0 flex-1 overflow-hidden" : "sv2-wide-wrap"}
                 style={pageAnimation}
               >
                 <div className="min-w-0 flex-1">
                   {!integrationsSplit && pageHeader && <div className="mb-5">{pageHeader}</div>}
-                  {!integrationsSplit && <AssistantScopeBar assistantScoped={effectiveAssistantScoped} />}
-                  {renderCategory(routeCategory, true)}
+                  {!integrationsSplit && layoutReturnBanner}
+                  {integrationUnavailable ? (
+                    <Group>
+                      <div className="px-4 py-3" data-integrations-unavailable="">
+                        {!phone && (
+                          <Button tone="quiet" icon="chevronLeft" className="min-h-11" onClick={goBack}>
+                            {t("settings.back")}
+                          </Button>
+                        )}
+                        <SettingsHint alert>{t("settings-integrations.link_conflict")}</SettingsHint>
+                      </div>
+                    </Group>
+                  ) : (
+                    <>
+                      {!integrationsSplit && scopeBar}
+                      {renderCategory(routeCategory, true)}
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -662,131 +757,67 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   );
 }
 
-// ── Left Desktop Sidebar (228px: Back to Persona + Cmd+K Search + 4x18 Nav) ──
+// ── Left Desktop Sidebar (228px: Settings heading + inline Back to Persona + Cmd+K Search + 4x18 Nav) ──
+
+interface SearchProps {
+  query: string;
+  results: ReturnType<typeof searchV2Settings>;
+  onQuery: (query: string) => void;
+  onPick: (id: V2CategoryId) => void;
+  onSearchItem: (item: V2SearchResult) => void;
+}
 
 function V2Sidebar({
   activeId,
   focusMode,
-  query,
-  onQuery,
   modifiedOnly,
   modifiedSet,
-  hasInboxSources,
-  hasWebShells,
+  search,
   searchInputRef,
-  onPick,
-  onSearchItem,
   contentId,
 }: {
   activeId: V2CategoryId;
   focusMode: boolean;
-  query: string;
-  onQuery: (q: string) => void;
   modifiedOnly: boolean;
   modifiedSet: Set<V2CategoryId> | null;
-  hasInboxSources: boolean;
-  hasWebShells: boolean;
+  search: SearchProps;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  onPick: (id: V2CategoryId) => void;
-  onSearchItem: (item: V2SearchResult) => void;
   contentId: string;
 }) {
   const navRef = useRef<HTMLElement>(null);
   const labsUnseen = useHasUnseenLabs();
-  const trimmed = query.trim();
+  const { query, onPick } = search;
 
   useEffect(() => {
     navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
   }, [activeId, query]);
 
-  const searchResults = useMemo(
-    () => (trimmed ? searchV2Settings(trimmed, hasInboxSources, hasWebShells) : { categories: [], items: [] }),
-    [trimmed, hasInboxSources, hasWebShells],
-  );
-
   return (
     <aside data-settings-v2-sidebar="" className="sv2-sidebar">
       <div className="sv2-sidebar-top">
-        {focusMode && (
-          <button
-            type="button"
-            data-settings-back-home=""
-            onClick={() => navigate({ name: "persona" })}
-            className="sv2-back-btn"
-          >
-            <Icon name="chevronLeft" size={13} stroke={2.2} />
-            <span>{t("settings-v2.back_to_persona")}</span>
-          </button>
-        )}
-
-        <label className="sv2-search-box">
-          <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />
-          <input
-            ref={searchInputRef}
-            data-settings-search-input=""
-            value={query}
-            onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                e.preventDefault();
-                e.stopPropagation();
-                onQuery("");
-              } else if (e.key === "Enter" && trimmed && !composing(e.nativeEvent)) {
-                e.preventDefault();
-                if (searchResults.categories.length) onPick(searchResults.categories[0].id);
-                else if (searchResults.items.length) onSearchItem(searchResults.items[0]);
-              }
-            }}
-            placeholder={t("settings.search_placeholder_settings")}
-            aria-label={t("settings.search_settings")}
-            className="sv2-search-input"
-          />
-          {query ? (
-            <IconButton icon="x" label={t("settings.clear")} size={20} iconSize={11} onClick={() => onQuery("")} />
-          ) : (
-            <kbd data-settings-search-kbd="" className="sv2-search-kbd">⌘K</kbd>
+        <div className="sv2-sidebar-head">
+          <h2 data-settings-sidebar-title="" className="sv2-sidebar-title">
+            {t("settings.title")}
+          </h2>
+          {focusMode && (
+            <button
+              type="button"
+              data-settings-back-home=""
+              onClick={() => navigate({ name: "persona" })}
+              className="sv2-back-btn"
+            >
+              <Icon name="chevronLeft" size={12} stroke={2.2} className="shrink-0" />
+              <span>{t("settings-v2.back_to_persona")}</span>
+            </button>
           )}
-        </label>
+        </div>
+
+        <SettingsSearchBox {...search} inputRef={searchInputRef} />
       </div>
 
       <nav ref={navRef} aria-label={t("settings.categories")} className="sv2-nav">
-        {trimmed ? (
-          <>
-            {searchResults.categories.map((c) => (
-              <SidebarItemRow
-                key={c.id}
-                id={c.id}
-                icon={c.icon}
-                label={categoryLabel(c)}
-                hint={categoryHint(c)}
-                selected={activeId === c.id}
-                modified={modifiedSet?.has(c.id) ?? false}
-                notice={c.id === "labs" && labsUnseen}
-                contentId={contentId}
-                onPick={onPick}
-              />
-            ))}
-            {searchResults.items.length > 0 && (
-              <div className="sv2-search-section-label">{t("settings.search_in_page")}</div>
-            )}
-            {searchResults.items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => onSearchItem(item)}
-                className="sv2-search-result"
-              >
-                <span className="min-w-0 break-words">
-                  <span className="font-medium text-ink">{categoryLabel(categoryMeta(item.category))}</span>
-                  <span className="mx-1 text-ink-3">›</span>
-                  <span>{item.title}</span>
-                </span>
-              </button>
-            ))}
-            {!searchResults.categories.length && !searchResults.items.length && (
-              <p className="sv2-search-empty">{t("settings.search_no_results")}</p>
-            )}
-          </>
+        {query.trim() ? (
+          <SettingsSearchResults {...search} activeId={activeId} modifiedSet={modifiedSet} contentId={contentId} />
         ) : (
           <div className="sv2-nav-groups">
             {V2_GROUPS.map((group) => {
@@ -825,6 +856,100 @@ function V2Sidebar({
   );
 }
 
+function SettingsSearchBox({
+  query,
+  results,
+  onQuery,
+  onPick,
+  onSearchItem,
+  inputRef,
+}: SearchProps & { inputRef?: React.RefObject<HTMLInputElement | null> }) {
+  return (
+    <label className="sv2-search-box max-sm:min-h-11">
+      <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />
+      <input
+        ref={inputRef}
+        data-settings-search-input=""
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && query) {
+            e.preventDefault();
+            e.stopPropagation();
+            onQuery("");
+          } else if (e.key === "Enter" && query.trim() && !composing(e.nativeEvent)) {
+            e.preventDefault();
+            if (results.categories.length) onPick(results.categories[0].id);
+            else if (results.items.length) onSearchItem(results.items[0]);
+          }
+        }}
+        placeholder={t("settings.search_placeholder_settings")}
+        aria-label={t("settings.search_settings")}
+        enterKeyHint="search"
+        className="sv2-search-input"
+      />
+      {query ? (
+        <IconButton icon="x" label={t("settings.clear")} size={20} iconSize={11} className="max-sm:min-h-11 max-sm:min-w-11" onClick={() => onQuery("")} />
+      ) : inputRef && (
+        <kbd data-settings-search-kbd="" className="sv2-search-kbd">⌘K</kbd>
+      )}
+    </label>
+  );
+}
+
+function SettingsSearchResults({
+  results,
+  onPick,
+  onSearchItem,
+  activeId,
+  modifiedSet,
+  contentId,
+}: Pick<SearchProps, "results" | "onPick" | "onSearchItem"> & {
+  activeId?: V2CategoryId;
+  modifiedSet?: Set<V2CategoryId> | null;
+  contentId: string;
+}) {
+  const labsUnseen = useHasUnseenLabs();
+  return (
+    <>
+      {results.categories.map((c) => (
+        <SidebarItemRow
+          key={c.id}
+          id={c.id}
+          icon={c.icon}
+          label={categoryLabel(c)}
+          hint={categoryHint(c)}
+          selected={activeId === c.id}
+          modified={modifiedSet?.has(c.id) ?? false}
+          notice={c.id === "labs" && labsUnseen}
+          contentId={contentId}
+          onPick={onPick}
+        />
+      ))}
+      {results.items.length > 0 && (
+        <div className="sv2-search-section-label">{t("settings.search_in_page")}</div>
+      )}
+      {results.items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          onClick={() => onSearchItem(item)}
+          className="sv2-search-result max-sm:min-h-11"
+        >
+          <span className="min-w-0 break-words">
+            <span className="font-medium text-ink">{categoryLabel(categoryMeta(item.category))}</span>
+            <span className="mx-1 text-ink-3">›</span>
+            <span>{item.title}</span>
+          </span>
+        </button>
+      ))}
+      {!results.categories.length && !results.items.length && (
+        <p className="sv2-search-empty">{t("settings.search_no_results")}</p>
+      )}
+    </>
+  );
+}
+
 function SidebarItemRow({
   id,
   icon,
@@ -855,7 +980,8 @@ function SidebarItemRow({
       onClick={() => onPick(id)}
       aria-current={selected ? "page" : undefined}
       aria-controls={contentId}
-      className="sv2-nav-item"
+      aria-label={notice ? `${label}, ${t("sidebar.labs_unseen")}` : undefined}
+      className="sv2-nav-item max-sm:min-h-11"
     >
       {selected && <span aria-hidden="true" className="sv2-nav-indicator" />}
       <Icon name={icon} size={14} className="shrink-0" />
@@ -883,7 +1009,7 @@ function V2MobileList({ onPick }: { onPick: (id: V2CategoryId) => void }) {
                 hint={categoryHint(c)}
                 onClick={() => onPick(c.id)}
               >
-                {c.id === "labs" && labsUnseen ? <NoticeDot /> : undefined}
+                {c.id === "labs" && labsUnseen ? <><NoticeDot /><span className="sr-only">{t("sidebar.labs_unseen")}</span></> : undefined}
               </Row>
             ))}
           </Group>

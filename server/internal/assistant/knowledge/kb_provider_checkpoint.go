@@ -116,8 +116,8 @@ func historyCheckpointForChat(e *kb.Engine, cfg *assistantwire.KBHistory, connec
 	cID, filed := matched.id, matched.filed
 	need := consentNeed(sel, ret, connector, matched.id, matched.kind, matched.bot, matched.muted, matched.collapsed, matched.done, filed)
 	approved, explicitlyListed := rec.Approved[cID]
-	coreNeed := historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days)
-	coreApproved := historyconsentadapt.ReadOf(approved.Read, approved.Whole, approved.Personal, approved.Mine, approved.Mentions, approved.Context, approved.MentionContext, approved.Days)
+	coreNeed := historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days, need.IgnoreBotSenders)
+	coreApproved := historyconsentadapt.ReadOf(approved.Read, approved.Whole, approved.Personal, approved.Mine, approved.Mentions, approved.Context, approved.MentionContext, approved.Days, approved.IgnoreBotSenders)
 	if !explicitlyListed || !need.Read || coreNeed.Wider(coreApproved) {
 		return historyCheckpointView{}, false
 	}
@@ -193,7 +193,7 @@ func consentSelection(e *kb.Engine) (*kb.Selection, kb.Retention) {
 
 // consentChatFacts builds the selection facts for a plan/checkpoint chat. These chats all come from the
 // chat-history protocol, so the facts are chat-domain: an empty or source-made-up kind is normalized to group by
-// kb.ChatFacts.EffectiveKind, the same single rule the daily path uses for chat-domain sources (G2).
+// kb.ChatFacts.EffectiveKind, the same single rule the daily path uses for chat-domain sources.
 func consentChatFacts(connector, id, kind string, bot, muted, collapsed, done bool, filed string) kb.ChatFacts {
 	source := filed
 	if source == "" {
@@ -228,11 +228,11 @@ func consentCurrentReads(rec historyconsentadapt.Record, sel *kb.Selection, ret 
 		need := consentNeed(sel, ret, connector, c.ID, c.Kind, c.Bot, c.Muted, c.Collapsed, c.Done, filed)
 		items = append(items, historyconsent.NewChatRead(
 			historyconsentadapt.ChatID(c.ID),
-			historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days),
+			historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days, need.IgnoreBotSenders),
 		))
 	}
 	u := consentNeed(sel, ret, connector, "", historyconsentUnlistedKind, false, false, false, false, "")
-	unlisted := historyconsentadapt.ReadOf(u.Read, u.Whole, u.Personal, u.Mine, u.Mentions, u.Context, u.MentionContext, u.Days)
+	unlisted := historyconsentadapt.ReadOf(u.Read, u.Whole, u.Personal, u.Mine, u.Mentions, u.Context, u.MentionContext, u.Days, u.IgnoreBotSenders)
 	return historyconsent.NewCurrentReads(items, unlisted)
 }
 

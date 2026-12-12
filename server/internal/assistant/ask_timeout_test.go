@@ -40,9 +40,7 @@ func questionTimeout(t *testing.T, s *Service, minutes int) {
 
 // backgroundTurn: the session's turn was started by Persona (a supervision round), not by the owner.
 func backgroundTurn(f *fakeHub) {
-	f.mu.Lock()
-	f.items = []proto.Item{supervisionInput()}
-	f.mu.Unlock()
+	f.setItems(supervisionInput())
 }
 
 // listedOnMac puts sessions ids on mac's list, as its node lists them, so their turns can be read.
@@ -399,12 +397,12 @@ func TestGoldenQuestionTimedOutAnswer(t *testing.T) {
 }
 
 // The Agent's transcript keeps the timeout's answer as the AskUserQuestion result. In every language the timeline
-// reads it as nobody answering, never as the owner's own decision (transcript.IsOwnerAnsweredDecisionToolResult).
+// reads it as an unanswered question (transcript.OwnerAnsweredDecisionTool).
 func TestQuestionTimedOutAnswerIsNotTheOwnersDecision(t *testing.T) {
 	for _, language := range []string{"", "English", "日本語"} {
 		text := strings.TrimSpace(prompts.RenderQuestionTimedOut(prompts.QuestionTimedOut{Language: language, Minutes: 30}))
 		result := proto.Item{Kind: proto.KindToolResult, Text: fmt.Sprintf("User has answered your questions: %q=%q", timeoutAsk, text)}
-		if transcript.IsOwnerAnsweredDecisionToolResult("AskUserQuestion", result) {
+		if transcript.OwnerAnsweredDecisionTool(proto.Item{ToolName: "AskUserQuestion"}, result) != "" {
 			t.Fatalf("language %q: the timeline takes the timeout's answer for the owner's: %s", language, text)
 		}
 	}

@@ -1,6 +1,6 @@
 import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
-import { relativeActivityDate } from '../core/PhoneDate';
+import { phoneWhenText } from '../core/PhoneDate';
 import { sortByConversationOrder } from '../core/ConversationOrder';
 
 export interface CoreRecentSetupRecord {
@@ -334,8 +334,7 @@ export function assistantChatState(row: ResourceRow): string {
 
 function chatActivity(row: ResourceRow, locale: string, now: number, translate: (key: string) => string): string {
   const key = Wire.text(stateKeys, assistantChatState(row));
-  return key ? translate(key) : relativeActivityDate(Date.parse(Wire.text(row.data(), 'updated_at')), now, locale,
-    translate('agent_time_just_now'), translate('kb_minutes_ago'), translate('kb_yesterday'));
+  return key ? translate(key) : phoneWhenText(Wire.text(row.data(), 'updated_at'), now, locale);
 }
 
 export function allChatDetail(row: ResourceRow, source: string, filter: string, locale: string, now: number,
@@ -417,7 +416,7 @@ export function sidebarConversationLabel(row: ResourceRow, history: ScheduledCha
 
 export function assistantSidebarChats(conversations: ResourceRow[], main: string, mainMachine: string,
   options: Record<string,Object>, history: ScheduledChatOrigins, group: string, manager: string,
-  order: readonly string[] = []): SidebarChats {
+  order: readonly string[] = [], runningIds?: ReadonlySet<string>): SidebarChats {
   const result = new SidebarChats();
   const leaders = Wire.strings(options,'leaders'), background = Wire.text(options,'background_supervisor');
   const showScheduled = Wire.bool(options,'recent_task_chats');
@@ -439,7 +438,11 @@ export function assistantSidebarChats(conversations: ResourceRow[], main: string
     const row = leadRows.get(id);
     if (row) { result.directions.push(row); leadRows.delete(id); }
   }
-  result.recent = sortByConversationOrder(newestChats(result.recent), order, (row: ResourceRow): string => row.session || row.id).slice(0, 5);
+  const ordered = sortByConversationOrder(newestChats(result.recent), order, (row: ResourceRow): string => row.session || row.id);
+  result.recent = runningIds ? ordered.filter((row: ResourceRow, index: number) => {
+    const state = assistantChatState(row);
+    return index < 5 || runningIds.has(row.session || row.id) || state === 'working' || state === 'running';
+  }) : ordered.slice(0, 5);
   return result;
 }
 

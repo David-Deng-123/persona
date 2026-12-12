@@ -1,5 +1,6 @@
 import BeautifulUI
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 import PersonaWire
 
@@ -33,8 +34,13 @@ extension Interaction {
     /// `title`, its agent named as `session`'s row names it where the card names only the engine that runs it
     /// (`agentName(session:)`, #8144).
     func title(session: Session?) -> String {
+        if isWebPublish {
+            return webPublishPayload?.targetArtifactID != nil
+                ? String(localized: "Update Published Page [Web Publishing]")
+                : String(localized: "Publish Web Page [Web Publishing]")
+        }
         if isSessionReview { return String(localized: "Independent Review") }
-        if toolName == "ask_user" { return String(localized: "Persona Has a Question") }
+        if Supervision.tool(toolName, input: toolInput) == "ask_user" { return String(localized: "Persona Has a Question") }
         if isSecretRun { return secretRunTitle }
         if isSecretHandoff {
             let request = SecretHandoffRequest(toolInput)
@@ -72,17 +78,23 @@ extension Interaction {
 
     /// Whether the card offers Always: as the manager says where it does (`alwaysHonored`, #3590: its own cards keep
     /// nothing), else on a conversation's card, and on another agent's (Codex) only when it says what always allows.
+    /// Outbound cards with sender options or voice-lint hard blocks never offer Always.
     var offersAlways: Bool {
-        if hasSenderOptions { return false }
+        if hasSenderOptions || hasVoiceLintHardBlocks { return false }
         if let alwaysHonored { return alwaysHonored }
         if agentName != nil { return !(alwaysLabel ?? "").isEmpty }
         return sessionID != ""
     }
 
-    /// The card's symbol: its kind's, a link for an MCP link.
-    var symbol: String { kind == .elicitation && elicitation?.isURL == true ? Theme.Icon.link : kind.symbol }
+    /// The card's symbol: its kind's, a link for an MCP link, or a globe for web publishing.
+    var symbol: String {
+        if isWebPublish { return Theme.Icon.web }
+        return kind == .elicitation && elicitation?.isURL == true ? Theme.Icon.link : kind.symbol
+    }
 
-    /// Describe the actual remembered rule, not just the command or file in this request.
+    /// Describe the actual remembered rule, not just the command or file in this request. A shell grant is the whole
+    /// tool (`tool:Bash`) for the conversation with no read-only narrowing, so its caption says it reaches every later
+    /// command, ones that change or delete files included (#28030, matching the web's `always_scope_commands`).
     var alwaysScopeDetail: String? {
         if let alwaysLabel, !alwaysLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return alwaysLabel }
         let keys = alwaysKeys ?? []
@@ -94,7 +106,9 @@ extension Interaction {
             return String(localized: "All file edits in this directory in this conversation")
         }
         if keys.isEmpty || keys.allSatisfy({ $0 == "tool:" + (toolName ?? "") }) {
-            if toolName == "Bash" { return String(localized: "All commands in this conversation") }
+            if toolName == "Bash" {
+                return String(localized: "Every shell command in this conversation, not only this one — including later commands that change or delete files")
+            }
             return String(localized: "All uses of this tool in this conversation")
         }
         return String(localized: "The approved scope remains allowed in this conversation")
@@ -146,12 +160,18 @@ struct InteractionPreviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            if let context = interaction.contextView {
+            if interaction.contextView != nil || interaction.hasQuestionBody {
                 Button(action: open) { previewHeader }
                     .buttonStyle(.plain)
-                QuestionContextEvidence(context: context).id(interaction.uid)
             } else {
                 previewHeader
+            }
+            if interaction.kind == .question, let question = interaction.questions?.first,
+               let preview = QuestionBodyPreview(question: question) {
+                preview.id(question.id)
+            }
+            if let context = interaction.contextView {
+                QuestionContextEvidence(context: context).id(interaction.uid)
             }
             quickActions.disabled(interaction.answerDeliveryState?.blocksAnswer == true)
             if let delivery = interaction.answerDeliveryState {
@@ -160,7 +180,7 @@ struct InteractionPreviewCard: View {
         }
         .modifier(PreviewChrome(on: !inCell))
         .contentShape(.rect)
-        .gesture(TapGesture().onEnded { _ in open() }, isEnabled: interaction.contextView == nil)
+        .gesture(TapGesture().onEnded { _ in open() }, isEnabled: interaction.contextView == nil && !interaction.hasQuestionBody)
     }
 
     private var previewHeader: some View {
@@ -220,6 +240,7 @@ struct InteractionPreviewCard: View {
     /// A terminal dialog that reads as a question is titled like one (as in the chat's panel); a command's permission
     /// prompt as the permission card is (#5266).
     private var title: String {
+        if interaction.heldMessage != nil { return HeldMessage.kicker } // a held message (#25971): the web's kicker
         if interaction.kind == .screen, let d = interaction.screenDialog {
             return d.commandAsk != nil ? String(localized: "\(agentLabel) Is Waiting for Your Approval") : String(localized: "\(agentLabel) Has a Question")
         }
@@ -230,6 +251,7 @@ struct InteractionPreviewCard: View {
     /// the terminal shows.
     private var detail: String? {
         guard interaction.kind == .screen else { return nil }
+        if let held = interaction.heldMessage { return held.text.isEmpty ? nil : held.text }
         if let d = interaction.screenDialog {
             if let ask = d.commandAsk { return ask.command }
             return d.detail.map { ScreenParser.plainLines($0, max: 3) }
@@ -237,7 +259,7 @@ struct InteractionPreviewCard: View {
         return ScreenParser.waitingOn(interaction.screen ?? "")
     }
 
-    private var summary: String { interaction.askLine(includeToolName: true) ?? "" }
+    private var summary: String { interaction.heldMessage?.title ?? interaction.askLine(includeToolName: true) ?? "" }
 
     @ViewBuilder private var quickActions: some View {
         // A card its task's supervisor holds is not the user's to answer: no buttons, a line saying who has it.
@@ -251,7 +273,12 @@ struct InteractionPreviewCard: View {
     @ViewBuilder private var quickAnswers: some View {
         switch interaction.kind {
         case .question:
-            if !interaction.isSessionReview, let qs = interaction.questions, qs.count == 1, let q = qs.first, !q.multiSelect, q.options.count <= 4 {
+            if interaction.isWebPublish || interaction.hasQuestionBody {
+                Button { open() } label: {
+                    Text("Open to Review").lineLimit(1)
+                }
+                .themedButton(prominent: true)
+            } else if !interaction.isSessionReview, let qs = interaction.questions, qs.count == 1, let q = qs.first, !q.multiSelect, q.options.count <= 4 {
                 FlowButtons(labels: q.options.map(\.label)) { label in
                     Task { await model.resolve(interaction, Resolution(answers: [q.question: label])) }
                 }
@@ -273,7 +300,18 @@ struct InteractionPreviewCard: View {
             }
         case .screen:
             // Only when the hub read the dialog too (it checks the screen before pressing the key).
-            if interaction.dialog != nil, let d = interaction.screenDialog, let pair = d.allowDeny {
+            if let held = interaction.heldMessage {
+                // A held message (#25971): only its own Deliver and Don't Deliver, and neither when a key is unknown.
+                if held.pressable, let deliver = held.held.deliver, let deny = held.held.deny {
+                    HStack {
+                        Button(String(localized: "Deliver [Held Message]")) { Task { await model.resolve(interaction, Resolution(option: deliver)) } }
+                            .themedButton(prominent: true)
+                        Button(String(localized: "Don't Deliver [Held Message]")) { Task { await model.resolve(interaction, Resolution(option: deny)) } }
+                            .themedButton()
+                    }
+                    .controlSize(.small)
+                }
+            } else if interaction.dialog != nil, let d = interaction.screenDialog, let pair = d.allowDeny {
                 // A command's Yes / No (#5266): Deny and Allow, as on a permission card.
                 HStack {
                     Button(String(localized: "Allow [Notification Actions ce7ef2]")) { Task { await model.resolve(interaction, Resolution(option: pair.allow.key)) } }
@@ -473,13 +511,14 @@ struct InteractionPanel: View {
     private var formCap: CGFloat { min(room > 0 && !takesArea ? room * 0.55 : .infinity, fitsCap, areaCap) }
 
     /// The forms that keep their answers out of their own one scroll area, which the panel caps (`cardFormCap`): questions
-    /// (#4839), permissions, plans and the default style's terminal dialogs (#6605). A password, a form to fill in, an MCP
+    /// (#4839), permissions, plans, the default style's terminal dialogs (#6605) and a held message's card in either style
+    /// (#25971). A password, a form to fill in, an MCP
     /// form, a raw terminal and Beautiful UI's terminal dialog scroll whole in the panel, capped to the cards' area too.
     private var ownsScroll: Bool {
         switch interaction.kind {
         case .question, .plan: true
         case .permission: !interaction.requiresFieldInput && !interaction.isSecretHandoff
-        case .screen: !AppStyle.current.usesBeautifulUI && interaction.screenDialog != nil
+        case .screen: interaction.heldMessage != nil || (!AppStyle.current.usesBeautifulUI && interaction.screenDialog != nil)
         case .elicitation: false
         }
     }
@@ -727,7 +766,9 @@ struct InteractionPanel: View {
     @ViewBuilder private var answerForm: some View {
         switch interaction.kind {
         case .question:
-            if interaction.isSessionReview, let q = interaction.questions?.first, q.options.count == 2 {
+            if interaction.isWebPublish {
+                WebPublishConfirmCard(interaction: interaction).id(interaction.uid)
+            } else if interaction.isSessionReview, let q = interaction.questions?.first, q.options.count == 2 {
                 SessionReviewCard(interaction: interaction).id(interaction.uid)
             } else {
                 QuestionForm(interaction: interaction)
@@ -743,17 +784,22 @@ struct InteractionPanel: View {
 
     private var previewText: String {
         switch interaction.kind {
-        case .question: interaction.questions?.first?.question ?? ""
-        case .plan: PlanText.title(interaction.plan ?? "")
-        case .permission: interaction.permissionTarget ?? ""
-        case .screen: interaction.askLine(includeToolName: false) ?? ""
-        case .elicitation: interaction.elicitation?.message ?? ""
+        case .question:
+            if interaction.isWebPublish, let title = interaction.webPublishPayload?.title, !title.isEmpty {
+                return title
+            }
+            return interaction.questions?.first?.question ?? ""
+        case .plan: return PlanText.title(interaction.plan ?? "")
+        case .permission: return interaction.permissionTarget ?? ""
+        case .screen: return interaction.askLine(includeToolName: false) ?? ""
+        case .elicitation: return interaction.elicitation?.message ?? ""
         }
     }
 
     /// A terminal dialog that reads as a question is titled like one; a command's permission prompt as the permission
     /// card is (#5266).
     private var panelTitle: String {
+        if interaction.heldMessage != nil { return HeldMessage.kicker } // a held message (#25971): the web's kicker
         if interaction.kind == .screen, let d = interaction.screenDialog {
             let name = model.session(interaction.sessionKey)?.agentLabel ?? "Claude"
             return d.commandAsk != nil ? String(localized: "\(name) Is Waiting for Your Approval") : String(localized: "\(name) Has a Question")
@@ -814,12 +860,19 @@ struct HandBackButton: View {
 
 /// A question's Skip for its card's title row (#12306): the form owns what Skip does (its sending state, the field's
 /// focus), the panel draws it in its header. Before, Skip stood alone on a row under the options, about 60 pt for one word.
+/// `occurrence`: the card's `created_at` as the hub sent it. The hub can ask the same card again (after a restart, in a
+/// reconnect's snapshot), and the app then shows that later occurrence. Two values the same but for it are still
+/// different, so the title row takes the new `action`. Before, the row kept the earlier one, whose Skip went to the
+/// card no longer shown and was dropped without a word (#24527).
 struct HeaderSkip: Equatable {
     var id: String
+    var occurrence: String?
     var sending: Bool
     var skipping: Bool
     var action: @MainActor () -> Void
-    static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.sending == b.sending && a.skipping == b.skipping }
+    static func == (a: Self, b: Self) -> Bool {
+        a.id == b.id && a.occurrence == b.occurrence && a.sending == b.sending && a.skipping == b.skipping
+    }
 }
 
 struct HeaderSkipKey: PreferenceKey {
@@ -921,7 +974,8 @@ struct QuestionForm: View {
         }
         .preference(key: QuestionsLeft.self, value: questions.filter { answer($0) == nil }.count)
         .preference(key: HeaderSkipKey.self,
-                    value: skipInHeader ? HeaderSkip(id: interaction.uid, sending: isSending, skipping: skipping) { skip() } : nil)
+                    value: skipInHeader ? HeaderSkip(id: interaction.uid, occurrence: interaction.createdAtWire ?? interaction.createdAt?.description,
+                                                     sending: isSending, skipping: skipping) { skip() } : nil)
     }
 
     private var showsFooter: Bool { (needsFooter || (canSkip && !skipInHeader)) && !(stepped && reviewing) }
@@ -965,6 +1019,9 @@ struct QuestionForm: View {
                     Text(q.question)
                         .font(Theme.Font.heading)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let preview = QuestionBodyPreview(question: q) {
+                    preview.id(q.id)
                 }
                 if let context = interaction.contextView {
                     QuestionContextEvidence(context: context).id(interaction.uid)
@@ -1404,17 +1461,176 @@ struct PlanTextSheet: View {
     }
 }
 
-/// A script ask's opt-in question, rendered by the same memoized Markdown stack as chat replies (#10857).
-struct InteractionMarkdown: View {
-    var text: String
+struct QuestionBodyPreview: View {
+    var text: String?
+    var format: String?
+
+    init?(question: Question) {
+        self.init(text: question.body, format: question.bodyFormat)
+        guard text != nil else { return nil }
+    }
+
+    init(text: String?, format: String?) {
+        self.text = Question.hasBody(text) ? text : nil
+        self.format = format
+    }
+
+    var usesMarkdown: Bool { format?.trimmingCharacters(in: .whitespacesAndNewlines) == "markdown" }
+    @State private var disclosure = Disclosure()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    struct Disclosure {
+        private(set) var isExpanded = false
+        var contentHeight: CGFloat = 0
+
+        var canExpand: Bool { contentHeight > Theme.Size.quoteFold }
+        var isClipped: Bool { canExpand && !isExpanded }
+        var heightLimit: CGFloat? { isExpanded ? nil : Theme.Size.quoteFold }
+
+        mutating func toggle() {
+            if canExpand || isExpanded { isExpanded.toggle() }
+        }
+    }
 
     var body: some View {
-        Markdown(MarkdownMemo.content(text))
-            .markdownTheme(.persona)
-            .readingContent()
-            .markdownTextStyle { ForegroundColor(Theme.primaryText) }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("interaction-markdown")
+        if let text {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                words(text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { disclosure.contentHeight = $0 }
+                    .frame(maxHeight: disclosure.heightLimit, alignment: .topLeading)
+                    .clipped()
+                    .contentShape(.rect)
+                    .mask {
+                        if disclosure.isClipped {
+                            FoldFadeMask(line: Theme.Level.body.size)
+                        } else {
+                            Rectangle()
+                        }
+                    }
+                    // Clipping alone leaves links beyond the preview reachable by assistive technologies.
+                    .allowsHitTesting(!disclosure.isClipped)
+                    .accessibilityHidden(disclosure.isClipped)
+                if disclosure.canExpand || disclosure.isExpanded {
+                    Button {
+                        disclosure.toggle()
+                    } label: {
+                        HStack(spacing: Theme.Space.xs) {
+                            DisclosureChevron(open: disclosure.isExpanded)
+                                .transaction { if reduceMotion { $0.disablesAnimations = true } }
+                            // The shared fold's Full Text words (3.10.1 `.full`, #23900).
+                            Text(DisclosureKind.full.words(open: disclosure.isExpanded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(Theme.accent)
+                        .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(disclosure.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
+                    .accessibilityIdentifier("question-body-toggle")
+                }
+            }
+            // Answer delivery can disable the form while the supporting text still needs to be readable.
+            .environment(\.isEnabled, true)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("question-body")
+        }
+    }
+
+    @ViewBuilder private func words(_ text: String) -> some View {
+        if usesMarkdown {
+            InteractionMarkdown(text: text, displayOnly: true)
+        } else {
+            Text(verbatim: text)
+                .font(Theme.Font.body)
+                .lineHeight(.body)
+                .foregroundStyle(Theme.primaryText)
+        }
+    }
+}
+
+/// An opt-in Markdown interaction headline or a display-only question body.
+struct InteractionMarkdown: View {
+    var text: String
+    var displayOnly = false
+    @Environment(\.openURL) private var openURL
+
+    private static let displayContent = TextMemo<MarkdownContent>(limit: 128)
+    private static let displayTheme = PerTextScale { makeDisplayTheme() }
+
+    var body: some View {
+        Group {
+            if displayOnly {
+                Markdown(Self.displayContent(text) { MarkdownContent(SingleTildeEscape.apply($0)) })
+                    .markdownTheme(Self.displayTheme.value)
+                    .markdownInlineImageProvider(NoInlineImages())
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard Self.isSafeDisplayLink(url) else { return .discarded }
+                        openURL(url)
+                        return .handled
+                    })
+            } else {
+                Markdown(MarkdownMemo.content(text))
+                    .markdownTheme(.persona)
+            }
+        }
+        .readingContent()
+        .markdownTextStyle { ForegroundColor(Theme.primaryText) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("interaction-markdown")
+    }
+
+    static func isSafeDisplayLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              url.host?.isEmpty == false else { return false }
+        return url.user == nil && url.password == nil
+    }
+
+    private struct NoInlineImages: InlineImageProvider {
+        func image(with url: URL, label: String) async throws -> Image { throw URLError(.unsupportedURL) }
+    }
+
+    /// A fenced block stays code regardless of its language. The chat theme can promote those fences to live views.
+    private static func makeDisplayTheme() -> MarkdownUI.Theme {
+        MarkdownUI.Theme()
+            .text {
+                FontSize(Theme.Level.body.size * Theme.Font.scale)
+                FontWeight(.regular)
+            }
+            .link { ForegroundColor(Theme.accent) }
+            .paragraph { config in
+                config.label.runFonts().relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+                    .markdownMargin(top: 0, bottom: Theme.Space.s)
+            }
+            .heading1 { displayHeading($0) }
+            .heading2 { displayHeading($0) }
+            .heading3 { displayHeading($0) }
+            .heading4 { displayHeading($0) }
+            .heading5 { displayHeading($0) }
+            .heading6 { displayHeading($0) }
+            .blockquote { config in
+                config.label.padding(.leading, Theme.Space.s)
+                    .overlay(alignment: .leading) { Rectangle().fill(Theme.accent).frame(width: Theme.Size.rule) }
+            }
+            .codeBlock { config in
+                Text(verbatim: config.content)
+                    .font(Theme.Font.code)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control))
+                    .markdownMargin(top: Theme.Space.xs, bottom: Theme.Space.s)
+            }
+            .image { (_: BlockConfiguration) in EmptyView() }
+    }
+
+    private static func displayHeading(_ config: BlockConfiguration) -> some View {
+        config.label.runFonts().markdownTextStyle { FontWeight(.semibold) }
+            .markdownMargin(top: Theme.Space.s, bottom: Theme.Space.xs)
     }
 }
 
@@ -1432,7 +1648,7 @@ struct PermissionForm: View {
         if interaction.isSecretRun { SecretRunForm(interaction: interaction).id(interaction.id) }
         else if interaction.isSecretHandoff { SecretHandoffForm(interaction: interaction).id(interaction.id) }
         else if interaction.requiresFieldInput { PermissionInputForm(interaction: interaction) }
-        else if interaction.requiresInteractiveApproval { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
+        else if interaction.usesOutboundPermissionForm { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
         else if AppStyle.current.usesBeautifulUI { BUIPermissionForm(interaction: interaction) } else { plain }
     }
 
@@ -1444,7 +1660,9 @@ struct PermissionForm: View {
                 ThemedIcon(ToolPresentation.symbol(interaction.toolName ?? "")).foregroundStyle(Theme.accent)
                 Text(tool).font(Theme.Font.secondaryStrong)
             }
-            if let diff = PermissionDiff(interaction) {
+            if let settings = interaction.settingsApprovalDiff {
+                CardSettingsDiff(diff: settings, title: tool)
+            } else if let diff = PermissionDiff(interaction) {
                 PermissionDiffView(diff: diff, key: interaction.id)
             } else if interaction.format == "markdown" {
                 // a connector's write the hub marks as Markdown (a GitHub comment, #24196): drawn as it will read, strictly
@@ -1514,7 +1732,7 @@ struct AgentPermissionForm: View {
     }
 
     var body: some View {
-        if interaction.requiresInteractiveApproval { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
+        if interaction.usesOutboundPermissionForm { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
         else if AppStyle.current.usesBeautifulUI { BUIPermissionForm(interaction: interaction) } else { plain }
     }
 
@@ -1533,7 +1751,9 @@ struct AgentPermissionForm: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let diff = PermissionDiff(interaction) {
+            if let settings = interaction.settingsApprovalDiff {
+                CardSettingsDiff(diff: settings, title: tool)
+            } else if let diff = PermissionDiff(interaction) {
                 PermissionDiffView(diff: diff, key: interaction.id)
             } else if interaction.format == "markdown" {
                 CardMarkdown(text: interaction.permissionSubject ?? "", title: tool)
@@ -1734,7 +1954,9 @@ struct ScreenForm: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { BUIScreenForm(interaction: interaction) } else {
+        if let held = interaction.heldMessage {
+            HeldMessageForm(interaction: interaction, held: held) // its own card, in both styles (#25971)
+        } else if AppStyle.current.usesBeautifulUI { BUIScreenForm(interaction: interaction) } else {
             plain.terminalCover($showTerminal, for: interaction)
         }
     }
@@ -2475,8 +2697,14 @@ struct BUIQuestionForm: View {
                          sentMessage: isSending ? String(localized: "Sending…") : String(localized: "Sent"),
                          options: cardOptions,
                          onSkip: markdown ? nil : skipCard, onSubmit: submit) { qIndex in
-                if markdown, questions.indices.contains(qIndex) {
-                    InteractionMarkdown(text: questions[qIndex].question)
+                if questions.indices.contains(qIndex) {
+                    let question = questions[qIndex]
+                    if markdown {
+                        InteractionMarkdown(text: question.question)
+                    }
+                    if let preview = QuestionBodyPreview(question: question) {
+                        preview.id(question.id)
+                    }
                 }
                 if let context = interaction.contextView {
                     QuestionContextEvidence(context: context).id(interaction.uid)
@@ -2656,7 +2884,7 @@ struct BUIPermissionForm: View {
     }
 
     var body: some View {
-        if interaction.requiresInteractiveApproval {
+        if interaction.usesOutboundPermissionForm {
             OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")")
         } else {
             standardBody
@@ -2691,7 +2919,13 @@ struct BUIPermissionForm: View {
 
     /// A file tool's change as the chat draws it (`PermissionDiffView`); any other tool's command or path in a box.
     @ViewBuilder private var command: some View {
-        if let diff = PermissionDiff(interaction) { PermissionDiffView(diff: diff, key: interaction.id) } else { subject }
+        if let settings = interaction.settingsApprovalDiff {
+            CardSettingsDiff(diff: settings, title: interaction.toolDisplayName ?? String(localized: "Tool"))
+        } else if let diff = PermissionDiff(interaction) {
+            PermissionDiffView(diff: diff, key: interaction.id)
+        } else {
+            subject
+        }
     }
 
     /// A script ask's Markdown question, or the command/path with its tool's icon in a code box as before (#10857).

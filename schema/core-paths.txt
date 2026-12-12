@@ -50,6 +50,7 @@ classified panel apple apple
 # --- The clients' headless code (tier core): wire types, hub client, data models, no UI import -----------------------
 # Decided directory by directory (#14916). A directory with any UI import, or one whose job is drawing, stays in the panel.
 headless native/app-core
+headless native/terminal-vt
 headless android/core/hub
 headless android/core/data
 headless android/core/contracts
@@ -57,9 +58,12 @@ headless android/core/domain
 headless android/core/inbox
 headless android/core/rustcore
 headless android/core/rustcore-android
+headless android/core/terminal-vt
+headless android/core/terminal-vt-android
 headless apple/Packages/PersonaWire
 headless apple/Packages/PersonaAgentSwitch
 headless apple/Packages/PersonaCore
+headless apple/Packages/PersonaTerminalVT
 headless apple/Packages/PersonaKit
 headless apple/Packages/TasksKernel/Sources/TasksKernel
 headless apple/Packages/PersonaNavigationSchedules
@@ -96,6 +100,7 @@ headless web/src/lib/hubs.ts
 headless web/src/lib/machine-diagnosis.ts
 headless web/src/lib/model-config.ts
 headless web/src/lib/model-id.ts
+headless web/src/lib/model-inheritance-wire.ts
 headless web/src/lib/model-profiles.ts
 
 # --- The foundation interfaces and the composition roots ----------------------------------------------------------
@@ -111,6 +116,7 @@ core apple/modules.yml
 core apple/modules-core-only.yml
 core schema/module.schema.json
 core schema/wire/hub-upgrade.schema.json
+core schema/wire/model-inheritance.schema.json
 core schema/module-classification.txt
 core schema/core-paths.txt
 

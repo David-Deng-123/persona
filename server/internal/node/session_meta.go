@@ -31,6 +31,7 @@ type quickMeta struct {
 	activity     time.Time // last real exchange, the tail's or the last before it; zero when unknown, never the first prompt's (#5896)
 	queue        []string
 	loop         *proto.LoopInfo
+	goalTurn     bool // latest Codex turn was a goal continuation (transcript.Meta.GoalTurn)
 	toolLoop     toolLoopScan
 	goal         *proto.GoalInfo        // from backgroundTasks too: a goal is often set at the start of a long transcript
 	plan         *proto.PlanInfo        // from the same scan (bgPlan): a TodoWrite is often far back in a long turn
@@ -66,6 +67,7 @@ type quickMeta struct {
 	// doing / doingAt: what the agent's latest tool call does, when no text came after it (transcript.Activity).
 	doing        string
 	doingAt      time.Time
+	doingWords   string // the Agent's own words doing quotes, unclipped for the row's opened part (transcript.ActivityWords)
 	tool         string // the name of that call (transcript.Meta.LastTool)
 	wake         bool   // the latest turn was a background task waking the agent
 	readAt       time.Time
@@ -290,7 +292,8 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	// What the tail may not repeat: a rollout names its directory, version and client on its first line only, its model
 	// and effort once a turn. Nothing of the head's exchange, turn or mode.
 	tm := transcript.Meta{Codex: head.Codex, Cwd: head.Cwd, Version: head.Version, VersionAt: head.VersionAt, Surface: head.Surface,
-		Model: head.Model, ModelAt: head.ModelAt, ServiceTier: head.ServiceTier, ServiceTierAt: head.ServiceTierAt, Effort: head.Effort, EffortAt: head.EffortAt}
+		Model: head.Model, ModelAt: head.ModelAt, ServiceTier: head.ServiceTier, ServiceTierAt: head.ServiceTierAt, Effort: head.Effort, EffortAt: head.EffortAt,
+		GoalTurn: prev.goalTurn}
 	if prev.titleManual && prev.size <= st.Size() {
 		tm.Title, tm.TitleManual, tm.TitleSource = prev.title, true, "manual"
 	}
@@ -317,8 +320,8 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	m.rewound = prev.rewound
 	whole := off // where the tail's whole lines begin: after the line off cuts
 	buf := make([]byte, st.Size()-off)
-	_, _ = f.ReadAt(buf, off)
-	lines := bytes.Split(buf, []byte("\n"))
+	n, _ := f.ReadAt(buf, off)
+	lines := bytes.Split(buf[:n], []byte("\n"))
 	if off > 0 && len(lines) > 0 {
 		whole += int64(len(lines[0]))
 		lines = lines[1:] // first line is partial
@@ -425,6 +428,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	}
 	m.codexClosedTurnID = tm.CodexClosedTurnID
 	m.wake, m.turnClosed, m.lastTextAt, m.lastPromptAt = tm.LastTurnWake, tm.TurnClosed, tm.LastTextAt, tm.LastPromptAt
+	m.goalTurn = tm.GoalTurn
 	if m.lastText == "" {
 		// An agent that said a line and then ran tools for a while: their results and hook lines push its words out of
 		// the tail (a 1.5 MB transcript whose last text was 900 KB back, 2026-11-04) and its task card said "No activity yet".
@@ -462,7 +466,8 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		m.asks = closeout.AskOf(m.lastText)
 	}
 	if t := tm.LastTool; t != nil {
-		m.doing, m.doingAt, m.tool = transcript.Activity(t.Name, t.Input), t.At, t.Name
+		m.doing, m.doingWords = transcript.ActivityWords(t.Name, t.Input)
+		m.doingAt, m.tool = t.At, t.Name
 	}
 	m.turnOpen = tm.Codex && (tm.TurnOpen || off > 0 && !tm.TurnClosed)
 	m.claudeTurn = !tm.Codex && tm.TurnOpen
@@ -773,7 +778,7 @@ func (n *Node) codexTurnOverIn(id string, now time.Time, pass *codexListPass) bo
 	if p == "" {
 		return false
 	}
-	st, err := os.Stat(p)
+	st, err := pass.stat(p)
 	if err != nil {
 		return false
 	}
@@ -802,16 +807,15 @@ func lineTime(line []byte) time.Time {
 	return t
 }
 
-// activityOf is the session's activity for the list: what its latest tool call does, and since when.
-func (m quickMeta) activityOf() (string, *time.Time) {
-	if m.doing == "" {
-		return "", nil
+// putActivity puts the session's activity on s for the list: what its latest tool call does, since when, and the
+// Agent's own words its line quotes, whole (Session.ActivityOriginal, #24758; the manager adds the summary).
+func (m quickMeta) putActivity(s *proto.Session) {
+	s.Activity, s.ActivityAt = m.doing, nil
+	if m.doing != "" && !m.doingAt.IsZero() {
+		at := m.doingAt.UTC()
+		s.ActivityAt = &at
 	}
-	if m.doingAt.IsZero() {
-		return m.doing, nil
-	}
-	at := m.doingAt.UTC()
-	return m.doing, &at
+	s.SetActivityParts(s.ActivitySummary(), m.doingWords)
 }
 
 // lastUsed is when the session was last really used: its last exchange, or the file time for transcripts

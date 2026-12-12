@@ -26,6 +26,9 @@ type artifactsRuntimeState struct {
 
 	ingress artifactIngress
 
+	// state rate-limits the page storage and owner sign-in routes, separately from page opens (artifacts_state.go).
+	state artifactStateLimiter
+
 	viewsMu sync.Mutex
 	views   map[string]*db.ArtifactViewDelta
 
@@ -36,6 +39,11 @@ type artifactsRuntimeState struct {
 	// uploads tracks in-progress chunked bus blob uploads keyed by manager + sha256.
 	uploadsMu sync.Mutex
 	uploads   map[string]*artifactChunkUpload
+
+	// statePending tracks unconfirmed public-read state writes/deletes awaiting owner confirmation.
+	statePendingMu            sync.Mutex
+	statePending              map[string]*pendingArtifactStateOp
+	statePendingByInteraction map[string]string
 }
 
 type artifactChunkUpload struct {
@@ -255,6 +263,15 @@ func (h *Hub) removeArtifactBlob(sha256Hex string) {
 	if p, err := h.artifactBlobPath(sha256Hex); err == nil && p != "" {
 		_ = os.Remove(p)
 	}
+}
+
+func (h *Hub) clearArtifactViews(artifactID string) {
+	if artifactID == "" {
+		return
+	}
+	h.artifacts.viewsMu.Lock()
+	delete(h.artifacts.views, artifactID)
+	h.artifacts.viewsMu.Unlock()
 }
 
 func (h *Hub) recordArtifactView(artifactID string, now time.Time) {

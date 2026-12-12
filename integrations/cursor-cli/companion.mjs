@@ -12,9 +12,11 @@ export function createCursorRuntime({
   socketPath,
   pollMs = 3000,
   terminal,
+  includeIde = process.env.PERSONA_CURSOR_INCLUDE_IDE === '1',
+  recentDays = Number(process.env.PERSONA_CURSOR_RECENT_DAYS) || 7,
   log = message => console.error(message),
 } = {}) {
-  const store = cursorStore(root)
+  const store = cursorStore(root, { includeIde })
   const watched = new Map()
   let timer
   let stopped = false
@@ -32,6 +34,7 @@ export function createCursorRuntime({
     const disk = store.rows()
     if (!terminal) return disk
     return disk.map(row => {
+      if (row.read_only_reason === 'cursor_ide_read_only') return row
       const source = coreSessions.get(row.session_id)
       if (source) return source === 'native' ? { ...row, status: 'idle' } : row
       return { ...row, capabilities: { read: true, send: false }, read_only_reason: 'cursor_core_not_ready' }
@@ -40,7 +43,20 @@ export function createCursorRuntime({
 
   const rt = createRuntime({
     ...(terminal && { send: cursorCoreReplies(store, terminal) }),
-    listSessions: () => rt.recent(rows(), { pinned: row => watched.has(row.session_id) }),
+    listSessions: () => rt.recent(rows(), { days: recentDays, pinned: row => watched.has(row.session_id) }),
+    // (#24036) Windowed history over the store's FULL catalog. cursorStore.scan enumerates every chat and
+    // transcript directory with no 7-day / 80-session bound; rt.history applies the request window, ordering and
+    // cursor paging. The pure disk rows are used (not the terminal-enriched rows() wrapper), so herdr-core readiness
+    // state never rides along into history. A failed rescan answers from the last catalog with complete:false.
+    async listHistory(params) {
+      try {
+        await store.refresh()
+      } catch (err) {
+        log(`Cursor CLI history scan failed: ${err?.message ?? err}`)
+        return rt.history(store.rows(), params, { complete: false })
+      }
+      return rt.history(store.rows(), params, { complete: true })
+    },
     items: params => store.items(params),
     async item({ session_id, id, item_id }) {
       const { items } = await store.read(session_id)
@@ -97,7 +113,12 @@ export function createCursorRuntime({
 
   return {
     async start() {
-      await Promise.all([store.refresh(), refreshCoreSessions()])
+      // An unreadable inventory at startup must not keep the runtime off the socket: listHistory reports the degraded
+      // catalog (complete:false) and the poll loop retries the scan.
+      await Promise.all([
+        store.refresh().catch(err => log(`Cursor CLI initial inventory: ${err?.message ?? err}`)),
+        refreshCoreSessions(),
+      ])
       if (stopped) return
       rt.start()
       timer = setTimeout(poll, pollMs)

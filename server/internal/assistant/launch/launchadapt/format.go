@@ -171,8 +171,12 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 	case assistantwire.LaunchFailEffortConflict:
 		text = i18n.T(lang, "assistant-execution.refusal_effort_conflict", i18n.Args{"model": d.Query, "effort": d.RequestedEffort})
 	case assistantwire.LaunchFailEffortUnsupported:
+		target := cmp.Or(d.Channel, d.Runtime)
+		if d.Query != "" {
+			target += " / " + d.Query
+		}
 		text = i18n.T(lang, "assistant-execution.refusal_effort_unsupported", i18n.Args{
-			"runtime": d.Runtime, "effort": d.RequestedEffort, "supported": cmp.Or(strings.Join(d.SupportedEfforts, ", "), "none"),
+			"runtime": target, "effort": d.RequestedEffort, "supported": cmp.Or(strings.Join(d.SupportedEfforts, ", "), "none"),
 		})
 	case assistantwire.LaunchFailSpeedUnsupported:
 		msg := i18n.ErrEnglish("assistant-execution.refusal_speed_unsupported", i18n.Args{"runtime": d.Runtime, "speed": d.BlockReason})
@@ -229,7 +233,21 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 		}
 		text += " " + i18n.T(lang, "assistant-execution.refusal_alternatives", i18n.Args{"alternatives": strings.Join(alts, ", ")})
 	}
-	return &assistantwire.LaunchRefusalError{Code: d.Code, Message: text}
+	refusal := &assistantwire.LaunchRefusalError{Code: d.Code, Message: text}
+	switch d.Code {
+	case assistantwire.LaunchFailModelNotFound:
+		refusal.Model = d.Query
+		avail := make([]string, 0, len(d.Available))
+		for _, m := range d.Available {
+			if m.Canonical != "" && !slices.Contains(avail, m.Canonical) {
+				avail = append(avail, m.Canonical)
+			}
+		}
+		refusal.Available = avail
+	case assistantwire.LaunchFailLauncherUnknown:
+		refusal.Launcher = d.Query
+	}
+	return refusal
 }
 
 // FormatFailureWithContext translates any launch.Fail into its structured RPC/API error
@@ -241,7 +259,7 @@ func FormatFailureWithContext(f launch.Fail, c assistantwire.LaunchFailureContex
 	err, d := FormatFailureForModel(f, c.Lang, c.RawModel), InspectFailure(f)
 	switch {
 	case d.Code == assistantwire.LaunchFailRuntimeUnavailable && d.BlockReason == "readonly_unsupported":
-		ro := FormatReadonlyFailure(f, c.Lang, c.Asked, c.AgentLabel)
+		ro := formatReadonlyFailure(d, c)
 		data, _ := json.Marshal(map[string]string{"launcher": ro.Launcher, "launchers": ro.Launchers, "delivered": ro.Delivered})
 		return &rpc.Error{Code: "readonly_unsupported", Data: data, Message: ro.Message}
 	case d.Code == assistantwire.LaunchFailEffortUnsupported && len(d.SupportedEfforts) == 0 && proto.IsNoModeAgentType(d.Runtime):
@@ -281,20 +299,20 @@ func FormatSwapNote(in assistantwire.LaunchSwapNoteInput) assistantwire.LaunchFo
 	return assistantwire.LaunchFormattedText{}
 }
 
-// FormatReadonlyFailure builds the structured readonly_unsupported payload from a launch failure.
-func FormatReadonlyFailure(f launch.Fail, lang, requestedLauncher, agentLabel string) assistantwire.LaunchReadonlyErrorWire {
-	d := InspectFailure(f)
-	alts := make([]string, 0, len(d.Alternatives))
-	for _, a := range d.Alternatives {
-		if a.Runtime != "" && !slices.Contains(alts, a.Runtime) {
-			alts = append(alts, a.Runtime)
+func formatReadonlyFailure(d assistantwire.LaunchFailureDetail, c assistantwire.LaunchFailureContext) assistantwire.LaunchReadonlyErrorWire {
+	alts := c.ReadonlyLaunchers
+	if alts == nil {
+		for _, a := range d.Alternatives {
+			if a.Runtime != "" && !slices.Contains(alts, a.Runtime) {
+				alts = append(alts, a.Runtime)
+			}
 		}
 	}
 	launchers := strings.Join(alts, ", ")
-	launcher := cmp.Or(strings.TrimSpace(requestedLauncher), d.Runtime)
-	msg := i18n.T(i18n.Lang(lang), "assistant-tasks.readonly_launcher_unsupported", i18n.Args{
+	launcher := cmp.Or(strings.TrimSpace(c.Asked), d.Runtime)
+	msg := i18n.T(i18n.Lang(c.Lang), "assistant-tasks.readonly_launcher_unsupported", i18n.Args{
 		"machine": cmp.Or(string(d.Machine), "—"), "launcher": launcher,
-		"agent": cmp.Or(agentLabel, d.Runtime), "launchers": cmp.Or(launchers, "—"),
+		"agent": cmp.Or(c.AgentLabel, d.Runtime), "launchers": cmp.Or(launchers, "—"),
 	})
 	return assistantwire.LaunchReadonlyErrorWire{
 		Launcher: launcher, Launchers: launchers, Delivered: "none", Message: msg,

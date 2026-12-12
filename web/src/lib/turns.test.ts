@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { CONTEXT_TOO_LONG_CODE } from "./api-errors";
 import { PERSONA_SERVERS } from "./compatibility";
-import { chatLines, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
+import { readPersonaToolCall } from "./persona-tool-call";
+import { chatLines, foldAPIErrors, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
 import type { Item, Session } from "./types";
 
 const u = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
@@ -155,6 +157,33 @@ describe("parseUserText", () => {
     expect(q.contexts.map((c) => c.title)).toEqual(["需求文档"]);
     // only the exact interject title is dropped; another context titled differently stays
     expect(parseUserText('<persona-context kind="context" title="插话记录" url="">x</persona-context>问').contexts).toHaveLength(1);
+  });
+
+  it.each([
+    'kind="compaction-recovery"',
+    'kind="context" title="Compaction recovery" checkpoint="cp-1"',
+    'kind="context" title="压缩恢复块" checkpoint="cp-1"',
+    'kind="context" title="圧縮後の復元" checkpoint="cp-1"',
+    'title="Compaction recovery" checkpoint="cp-1"',
+    'kind="context" checkpoint="cp-1"',
+    'checkpoint="cp-1"',
+  ])("keeps only the picked quote in the bubble beside a recovery block (%s)", (attrs) => {
+    const raw = `<persona-context ${attrs}>\n[state | project] Private state\n</persona-context>\n`
+      + '<persona-context kind="context" title="Trip notes" url="">Confirmed dates</persona-context>\nWhat should I book?';
+    const shown = { text: "What should I book?", contexts: [{ kind: "context", title: "Trip notes", url: "", text: "Confirmed dates" }] };
+    expect(parseUserText(raw)).toMatchObject(shown);
+    const [seg] = segments([{ id: "u1#0", seq: 1, role: "user", kind: "text", text: raw }]);
+    expect(seg.user).toMatchObject(shown);
+  });
+
+  it.each([
+    'kind="context" title="Compaction recovery"',
+    'kind="context" title="Compaction recovery" checkpoint=" "',
+    'kind="context" title="Compaction recovery" checkpoint="cp-1" url=""',
+    'kind="context" title="Design notes" checkpoint="cp-1"',
+  ])("preserves a picked quote without the historical recovery attributes (%s)", (attrs) => {
+    const raw = `<persona-context ${attrs}>Quoted wording</persona-context>\nRevise this.`;
+    expect(parseUserText(raw)).toMatchObject({ text: "Revise this.", contexts: [{ kind: "context", text: "Quoted wording" }] });
   });
 
   it("pulls out persona-context tags, alongside older persona-context ones (#3182)", () => {
@@ -732,16 +761,31 @@ it("recognizes Antigravity single-underscore and scoped Persona MCP tool names",
     for (const prefix of [`mcp_${server}`, `mcp_${server}_0c671287`, `mcp_${server}_55a1c59d`]) {
       expect(personaToolVerb(`${prefix}_notify_user`)).toEqual(personaToolVerb("mcp__persona__notify_user"));
       expect(toolDisplayName(`${prefix}_mail_send`)).toBe("Persona · mail send");
-      expect(supervisionTool(`${prefix}_notify_user`)).toBe("notify_user");
-      expect(supervisionTool(`${prefix}_ask_user`)).toBe("ask_user");
-      expect(supervisionTool(`${prefix}_task_review`)).toBe("task_review");
-      expect(supervisionTool(`${prefix}_supervision_finish`)).toBe("supervision_finish");
+      for (const name of ["notify_user", "ask_user", "task_review", "supervision_finish"]) {
+        expect(readPersonaToolCall({ tool_name: `${prefix}_${name}` }).bareName).toBe(name);
+      }
     }
   }
-  expect(supervisionTool("mcp_persona_other_notify_user")).toBeUndefined();
+  expect(readPersonaToolCall({ tool_name: "mcp_example_notify_user" }).bareName).toBeUndefined();
   const call: Item = { id: "c1", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "call_1", tool_name: "mcp_persona_0c671287_notify_user", tool_input: { message: "Ready" } };
   const ok: Item = { id: "r1", seq: 3, role: "user", kind: "tool_result", tool_use_id: "call_1", text: "Notification sent." };
   expect(supervisionVisible([u(1, "Check"), call, ok], new Map([["call_1", ok]]), false)).toBe(true);
+});
+
+it("reads only valid Persona dispatch envelopes and keeps the original call available", () => {
+  const args = { verdict: "accepted" };
+  const input = { name: " mcp__plugin_persona__task_review ", arguments: args };
+  expect(readPersonaToolCall({ tool_name: "persona.persona_tool_call", tool_input: input }))
+    .toEqual({ bareName: "task_review", name: "mcp__persona__task_review", input: args });
+  expect(readPersonaToolCall({ tool_name: "persona_call", tool_input: { name: "ask_user", arguments: null, query: "Find the question tool" } }))
+    .toEqual({ bareName: "ask_user", name: "mcp__persona__ask_user", input: {} });
+  for (const malformed of [
+    { name: "ask_user", arguments: [] }, { name: "persona_call", arguments: {} },
+    { name: "mcp__other__ask_user" }, { name: "ask_user", query: "Wrong dispatcher" }, { name: "ask_user", extra: true },
+  ]) {
+    expect(readPersonaToolCall({ tool_name: "persona_tool_call", tool_input: malformed }))
+      .toEqual({ bareName: "persona_tool_call", name: "persona_tool_call", input: malformed });
+  }
 });
 
 describe("withSessionTurnError", () => {
@@ -783,5 +827,92 @@ describe("withSessionTurnError", () => {
     const noOut = withSessionTurnError(base, { turn_error: "This turn had no output", turn_error_kind: "no_output" });
     expect(noOut[1].kind === "apiError" && noOut[1].info.transient).toBe(true);
     expect(noOut[1].kind === "apiError" && noOut[1].info.reason).toBe("This turn had no output");
+  });
+});
+
+// Historical turns from older hubs carry Claude Code's bare "Prompt is too long" line (or its
+// "· automatic compaction failed" suffix) as the answer/notice text without an "API Error:" prefix; the turn
+// folding pipeline must turn those into context_too_long error cards, while prose discussing the phrase stays a
+// normal bubble (#24951).
+describe("foldAPIErrors with the bare context-too-long line", () => {
+  it("folds a bare assistant answer and the compaction-failed notice into context_too_long cards", () => {
+    const answerLines = foldAPIErrors(chatLines([u(1, "整理这段长对话"), a(2, "Prompt is too long")]));
+    const answerCard = answerLines.find((l) => l.kind === "apiError");
+    expect(answerCard).toBeDefined();
+    if (answerCard?.kind === "apiError") {
+      expect(answerCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(answerCard.info.transient).toBe(false);
+      expect(answerCard.item.text).toBe("Prompt is too long");
+    }
+
+    const suffix = "Prompt is too long · automatic compaction failed";
+    const noticeLines = foldAPIErrors(chatLines([
+      u(1, "继续"),
+      { id: "n1#0", seq: 2, role: "assistant", kind: "notice", text: suffix } as Item,
+    ]));
+    const noticeCard = noticeLines.find((l) => l.kind === "apiError");
+    expect(noticeCard).toBeDefined();
+    if (noticeCard?.kind === "apiError") {
+      expect(noticeCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(noticeCard.item.text).toBe(suffix);
+    }
+  });
+
+  it("leaves ordinary prose discussing the marker as a normal segment", () => {
+    const prose = 'I saw a "Prompt is too long" error and compacted the chat.';
+    const lines = foldAPIErrors(chatLines([u(1, "what happened?"), a(2, prose)]));
+    expect(lines.some((l) => l.kind === "apiError")).toBe(false);
+    const segment = lines.find((l) => l.kind === "segment");
+    expect(segment?.kind === "segment" && segment.seg.answer?.text).toBe(prose);
+  });
+
+  it("folds the full historical compaction-failed suffix with its reason into a context_too_long card", () => {
+    const fullSuffix =
+      "Prompt is too long · automatic compaction failed: no assistant message in summarization response";
+    const answerLines = foldAPIErrors(chatLines([u(1, "继续"), a(2, fullSuffix)]));
+    const card = answerLines.find((l) => l.kind === "apiError");
+    expect(card).toBeDefined();
+    if (card?.kind === "apiError") {
+      expect(card.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+      expect(card.info.transient).toBe(false);
+      expect(card.item.text).toBe(fullSuffix);
+    }
+
+    const noticeLines = foldAPIErrors(chatLines([
+      u(1, "继续"),
+      { id: "n2#0", seq: 2, role: "assistant", kind: "notice", text: fullSuffix } as Item,
+    ]));
+    const noticeCard = noticeLines.find((l) => l.kind === "apiError");
+    expect(noticeCard).toBeDefined();
+    if (noticeCard?.kind === "apiError") {
+      expect(noticeCard.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+    }
+  });
+
+  it("does not add an error card for the explanatory sentence that starts with the marker words", () => {
+    // The exact #24951 final-tuning regression sentence: a normal one-line English reply must stay a bubble even
+    // though it begins with the canonical marker's words.
+    const prose = "Prompt is too long means your request exceeds the model window.";
+    const lines = foldAPIErrors(chatLines([u(1, "what does that error mean?"), a(2, prose)]));
+    expect(lines.some((l) => l.kind === "apiError")).toBe(false);
+    const segment = lines.find((l) => l.kind === "segment");
+    expect(segment?.kind === "segment" && segment.seg.answer?.text).toBe(prose);
+  });
+
+  it("appends a context_too_long card from session.turn_error carrying the canonical line or full suffix", () => {
+    const base = chatLines([u(1, "整理这段长对话")]);
+    for (const turnError of [
+      "Prompt is too long",
+      "Prompt is too long · automatic compaction failed",
+      "Prompt is too long · automatic compaction failed: no assistant message in summarization response",
+    ]) {
+      const out = withSessionTurnError(base, { turn_error: turnError, turn_error_kind: "user" });
+      const card = out.find((l) => l.kind === "apiError");
+      expect(card).toBeDefined();
+      if (card?.kind === "apiError") {
+        expect(card.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+        expect(card.info.transient).toBe(false);
+      }
+    }
   });
 });

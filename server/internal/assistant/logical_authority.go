@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -40,7 +41,7 @@ func (s *Service) Tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	if extwire.IsWebBundleReviewSession(call.SessionID) {
 		return proto.TextResult(i18n.T(s.lang(ctx), "web-bundle.restricted_session"), true)
 	}
-	ctx = asToolCall(ctx) // a model waits on it: its node calls are bounded (tool_node_wait.go)
+	ctx = asToolCall(s.moduleRuntime.Capture(ctx)) // a model waits on it: its node calls are bounded (tool_node_wait.go)
 	if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok && caller.Machine == call.MachineID && caller.Session == call.SessionID {
 		if caller.current() {
 			return s.tool(ctx, call)
@@ -257,6 +258,9 @@ func (s *Service) NodeAnswer(ctx context.Context, machine, method string, params
 }
 
 func (s *Service) NodeRequest(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
+	if method == assistantwire.NodeTerminalReclaim {
+		return s.nodeRequest(ctx, machine, method, params)
+	}
 	// A direction or quiet-send request's session_id names the outside coding Agent it reports for (#8236) or files
 	// (#22440) or references (#22439), never the calling conversation, so it is not remapped or refused as a logical
 	// caller.

@@ -1,7 +1,10 @@
 import { api, ApiError, enc, isNetworkFailure } from "./api";
+import { answerTaken } from "./answer-taken";
 import { sameManager, stampedHeaders } from "./manager-choice";
-import { putTodo, refreshTodos } from "./store";
-import type { Todo } from "./todos";
+import { getState, putTodo, refreshTodos } from "./store";
+import { sayStillRunning } from "./still-running";
+import type { TodoStillRunning } from "./todo-view-wire";
+import { updateTodo, type Todo } from "./todos";
 
 /** How a decision is answered other than by taking its recommendation (#3804): one of its options by its label, or one
  *  of the fixed responses that say the owner cannot answer it as asked. */
@@ -22,10 +25,10 @@ function acceptGap(e: unknown): boolean {
 /** One accept, tried again only through a gap that is no answer (acceptGap), at most ACCEPT_RETRY_MS.length times. The round (asked_at) makes a repeat safe: the hub takes a round
  *  once, and a repeat of one it took is 409 (handled). The hub's own refusal (accept_not_taken, dialog_open, the store's
  *  503) is an answer and is never repeated. */
-async function postAccept(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<{ delivered?: string }> {
+async function postAccept(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<{ delivered?: string; still_running?: TodoStillRunning | null }> {
   for (let tries = 0; ; tries++) {
     try {
-      return await api<{ delivered?: string }>(`/todos/${enc(todoId)}/accept`, {
+      return await api<{ delivered?: string; still_running?: TodoStillRunning | null }>(`/todos/${enc(todoId)}/accept`, {
         method: "POST",
         json: { asked_at: askedAt, ...answer },
         headers: stampedHeaders(manager),
@@ -63,11 +66,16 @@ export function reconcileTodoAnswerRow(raw: unknown, todoId: string, manager?: s
  *  throws, since nothing was taken: the Agent's node refusing it (dialog_open: a dialog has its terminal, #7343) is 423
  *  with that code, or a 409 with it from a hub built between the two.
  *  `answer`: a decision's option or fixed response instead of its recommendation. */
-export async function acceptBrief(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<"accepted" | "recorded" | "handled"> {
+export type AcceptBriefResult = "accepted" | "recorded" | "pending" | "handled";
+
+export async function acceptBrief(todoId: string, askedAt: string, answer?: AskAnswer, manager?: string): Promise<AcceptBriefResult> {
   try {
+    const title = getState().todos.find((td) => td.id === todoId)?.title ?? "";
     const res = await postAccept(todoId, askedAt, answer, manager);
     void refreshTodos();
-    return res.delivered === "none" ? "recorded" : "accepted";
+    // a Pass that closed it while its Agent still runs something (#25811): say what, with View and Undo (reopen)
+    sayStillRunning(res?.still_running, title, true, () => void updateTodo(todoId, { done: false }, manager).then(() => refreshTodos(), () => {}));
+    return answerTaken(res.delivered);
   } catch (e) {
     if (staleRound(e)) {
       reconcileTodoAnswerRow(e.body?.todo, todoId, manager);

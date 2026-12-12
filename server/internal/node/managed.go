@@ -61,6 +61,7 @@ func (n *Node) setManaged(list []proto.ManagedLauncher) {
 	n.managed.byID, n.managed.full, n.managed.infer = m, nil, infer
 	n.managed.mu.Unlock()
 	forgetOfflineScan() // cached transcript rows include the launcher's context window
+	n.ensureCursorHooksAsync()
 }
 
 // setCatalog is launchers.catalog: the providers in this computer's scope. What was pulled stays while the provider is
@@ -91,6 +92,7 @@ func (n *Node) setCatalog(list []proto.ManagedLauncher) {
 	n.managed.byID, n.managed.full, n.managed.infer = m, full, infer
 	n.managed.mu.Unlock()
 	forgetOfflineScan()
+	n.ensureCursorHooksAsync()
 	if len(prefetch) > 0 {
 		go func() {
 			for _, name := range prefetch {
@@ -192,6 +194,21 @@ func (n *Node) launcherCommand(name string) string { return n.launcherCommandQ(n
 
 // launcherCommandQ is launcherCommand quoting with q (herdrresume.go quotes without apostrophes).
 func (n *Node) launcherCommandQ(name string, q func(string) string) string {
+	if runtime.GOOS == "windows" {
+		if proto.IsExternalLauncher(name) {
+			return "throw 'External launcher is unavailable on Windows'"
+		}
+		if _, managed := n.managedLauncher(name); managed {
+			return "& " + powerShellQuote(n.bin) + " launch " + powerShellQuote(name)
+		}
+		command := "& " + powerShellQuote(name)
+		if name == "claude" {
+			if dir := n.claudeStartDir.Load(); dir != nil && *dir != "" {
+				command = localEnvironment("CLAUDE_CONFIG_DIR", *dir, command)
+			}
+		}
+		return command
+	}
 	if proto.IsExternalLauncher(name) {
 		return "false" // only externalCLICommand may execute a locally registered adapter
 	}
@@ -368,6 +385,15 @@ func agentExecutableOnDisk(bin string) string {
 		candidates = append(candidates, filepath.Join(filepath.Dir(jsEnv), bin))
 	}
 	candidates = append(candidates, filepath.Join(home, ".local", "bin", bin))
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", bin+".exe"))
+		if bin == "codex" {
+			if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
+				candidates = append(candidates, filepath.Join(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"))
+			}
+			candidates = append(candidates, bundledCodexAppCLI())
+		}
+	}
 	for _, dir := range agentSystemDirs {
 		candidates = append(candidates, filepath.Join(dir, bin))
 	}
@@ -437,6 +463,10 @@ func shellAgentPath(ctx context.Context, bin string) string {
 	script := `if __persona_agent_path=$(builtin command -v ` + shellQuote(bin) + `); then
   builtin printf '\001persona-agent-path-begin\001%s\001persona-agent-path-end\001' "$__persona_agent_path"
 fi`
+	if runtime.GOOS == "windows" {
+		script = "$personaAgentPath = " + localCommandPath(bin) + "; [Console]::Out.Write(" +
+			powerShellQuote(begin) + " + $personaAgentPath + " + powerShellQuote(end) + ")"
+	}
 	out, err := launcherShellOutput(ctx, script)
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return ""
@@ -527,7 +557,7 @@ func (resp *launcherEnvResponse) claudeArgs(args []string, nodeDir string, warn 
 	resp.Clear = withProviderToolSearch(resp.Clear, env)
 	resp.Env, resp.Clear = sessionOutput(env, resp.Clear, resp.MaxOutput, model)
 	effort := launchEffort(resp.Effort, resp.NoEffort, model)
-	return claudeEffortArgs(argv, len(argv)-len(args), effort), nil
+	return claudePowerShellArgs(context.Background(), nodeDir, claudeEffortArgs(argv, len(argv)-len(args), effort))
 }
 
 // Launch is `personad launch [--ticket <ticket>] <name> [claude args…]`: the managed launcher's settings from the
@@ -568,6 +598,8 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 	var argv, env []string
 	nodeDir := nodeclient.DataDir()
 	if agent == "claude" {
+		if runtime.GOOS == "windows" {
+		}
 		if len(resp.Clear) == 0 {
 			resp.Clear = legacyEnvClear
 		}
@@ -704,6 +736,9 @@ func secretLaunchArgv(shell bool, argv []string, loginShellProgram func() string
 		exe, err := exec.LookPath(sh)
 		if err != nil {
 			return "", nil, fmt.Errorf("personad launch: the login shell %s: %w", sh, err)
+		}
+		if runtime.GOOS == "windows" {
+			return exe, shellCLICommand(context.Background(), sh, "& "+powerShellQuote(name), argv[1:]).Args, nil
 		}
 		return exe, append([]string{sh, shellFlag(sh), name + ` "$@"`, name}, argv[1:]...), nil
 	case name == "claude":
@@ -1053,7 +1088,11 @@ func (n *Node) launcherDefinition(ctx context.Context, name string) (string, err
 	if path := n.scriptLauncher(ctx, name); path != "" {
 		return scriptText(path, n.home)
 	}
-	out, err := loginShell(ctx, "whence -f "+name+" 2>/dev/null || type "+name).Output()
+	script := "whence -f " + name + " 2>/dev/null || type " + name
+	if runtime.GOOS == "windows" {
+		script = "(Get-Command -Name " + powerShellQuote(name) + " -ErrorAction Stop).Definition"
+	}
+	out, err := loginShell(ctx, script).Output()
 	if err != nil && len(out) == 0 {
 		return "", fmt.Errorf("no launcher %s on this machine", name)
 	}

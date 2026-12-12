@@ -224,30 +224,6 @@ func TestPendingCardUnseenResult(t *testing.T) {
 	}
 }
 
-func TestMainCardAfterSilentRound(t *testing.T) {
-	s := newFleetTestNoStore(t).s
-	at := time.Now().UTC()
-	row := proto.Session{MachineID: "mac", SessionID: "main", State: proto.StateNeedsYou, Rev: 2,
-		PendingInteractions: 1, SeenAt: at, UnseenResult: true}
-	s.applyMainConversationAttention(&row, "main", "mac")
-	if row.UnseenResult || row.State != proto.StateNeedsYou {
-		t.Fatal("a pending visibility check exposed the main conversation's silent work")
-	}
-	row.UnseenResult = true
-	s.putConversationAttention(t.Context(), "mac", "main", conversationAttentionEntry{
-		Rev: 2, Silent: true, HasVisible: true, VisibleAt: at.Add(-time.Minute),
-	})
-	s.applyMainConversationAttention(&row, "main", "mac")
-	if row.UnseenResult || row.State != proto.StateNeedsYou || row.PendingInteractions != 1 {
-		t.Fatal("a silent round revived an already read reply or cleared its pending card")
-	}
-	row.UnseenResult, row.SeenAt = true, at.Add(-time.Hour)
-	s.applyMainConversationAttention(&row, "main", "mac")
-	if !row.UnseenResult || row.State != proto.StateNeedsYou {
-		t.Fatal("a silent round hid a previous unread reply behind its pending card")
-	}
-}
-
 func TestPublishedStateMarksIgnoreReads(t *testing.T) {
 	const machine = "mac"
 	reads := []struct {
@@ -256,7 +232,7 @@ func TestPublishedStateMarksIgnoreReads(t *testing.T) {
 	}{
 		{"decoratedInto", func(_ *testing.T, s *Service) ([]proto.Session, error) {
 			kept := map[string][]proto.Session{machine: make([]proto.Session, 0, 2)}
-			s.fleetInputsInto(kept)
+			s.fleetLive().FleetInputsInto(kept)
 			return kept[machine], nil
 		}},
 		{"decorated", func(_ *testing.T, s *Service) ([]proto.Session, error) {
@@ -461,21 +437,23 @@ func TestRedactedContent(t *testing.T) {
 	}
 }
 
-// The snapshot says which conversations are the AI twin's (no finished push for them), which agents work for a quiet
-// task or a task (its cards name it), and which turns a channel answers; a snapshot that could not read a part keeps
-// the last of it.
 func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
 	ref := func(sid string) SessionRef { return SessionRef{MachineID: "mac", SessionID: sid} }
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "provisional"}}})
+	if _, ok := s.fleet.rep.sessions["provisional"]; !ok || s.fleet.rep.got {
+		t.Fatal("first partial snapshot did not provide provisional session views")
+	}
 	s.fleetTakeSnapshot(Snapshot{
-		Inbox: &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
+		Sessions: []SessionView{{MachineID: "mac", SessionID: "t1", Title: "Saved title", OpenedBy: "example"}},
+		Inbox:    &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
 		Todos: &TodoReport{Links: []TodoLink{{MachineID: "mac", SessionID: "t1", TodoID: "td1", Title: "发版", Task: true}},
 			Quiet: []SessionRef{ref("q1")}},
 		Channels: &ChannelsReport{Turns: []ChannelTurn{{MachineID: "mac", SessionID: "c1"}}},
 	})
-	if !s.isInboxAgent("in1") || s.isInboxAgent("t1") {
-		t.Fatal("isInboxAgent")
+	if !s.isInboxAgent("in1") || s.isInboxAgent("t1") || s.fleet.rep.sessions["provisional"].SessionID != "" {
+		t.Fatal("isInboxAgent, or the complete report kept the seeded cache's provisional view")
 	}
 	if !s.quietSession("mac", "q1") || s.quietSession("mac", "t1") {
 		t.Fatal("quietSession")
@@ -486,13 +464,32 @@ func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	if !s.channelAnsweredPush("c1") || s.channelAnsweredPush("t1") {
 		t.Fatal("channelAnsweredPush")
 	}
-	s.fleetTakeSnapshot(Snapshot{})
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "t1"}}})
+	if got := s.fleet.rep.sessions["t1"]; got.Title != "Saved title" || got.OpenedBy != "example" {
+		t.Fatalf("partial snapshot lost the previous view: %+v", got)
+	}
 	if !s.isInboxAgent("in1") || !s.quietSession("mac", "q1") {
 		t.Fatal("a snapshot without the parts forgot them")
 	}
 	s.fleetTakeSnapshot(Snapshot{Inbox: &assistantwire.InboxReport{}, Todos: &TodoReport{}})
-	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") {
+	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") || len(s.fleet.rep.sessions) != 0 {
 		t.Fatal("what the snapshot no longer has")
+	}
+}
+
+func TestFleetKeepSnapshotPartialDoesNotSkipSeed(t *testing.T) {
+	ctx, ft := t.Context(), newFleetTest(t)
+	if err := ft.st.PutSetting(ctx, originsKey, map[string]*convOrigin{"conv-1": {MachineID: "mac", Origin: OriginUser}}); err != nil {
+		t.Fatal(err)
+	}
+	s := ft.s
+	s.fleetKeepSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "provisional"}}})
+	if s.fleet.rep.got || s.fleet.rep.sessions["provisional"].SessionID == "" {
+		t.Fatal("the initial partial snapshot did not stay provisional")
+	}
+	s.viewMachineConversations(ctx, Device{ID: "mac"})
+	if got := s.fleet.rep.sessions["conv-1"]; got.Origin != OriginUser || !s.fleet.rep.seedComplete || s.fleet.rep.sessions["provisional"].SessionID == "" {
+		t.Fatalf("seed after partial snapshot kept no provisional view or missed the book: complete=%t view=%+v", s.fleet.rep.seedComplete, got)
 	}
 }
 

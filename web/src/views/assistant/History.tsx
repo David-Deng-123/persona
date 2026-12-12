@@ -206,7 +206,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
     return index < 0 ? undefined : { first: index === 0, last: index === orderRows.length - 1, step: (by: -1 | 1) => step(s.session_id, by) };
   };
   const { main, days, archived } = useMemo(() => arrange(visible, assistant?.main, new Date(nowMs), conversationOrder), [visible, assistant?.main, nowMs, conversationOrder]);
-  const total = all.filter((s) => !s.archived).length;
+  const total = assistant?.sidebar?.unarchived_chat_count ?? all.filter((s) => !s.archived).length;
   // The top Archived chip counts the archived rows the current search/tag/origin scope leaves (the same bucket the
   // folded heading used); the chip itself is a view switch to /history/archived (#21060).
   const archivedCount = archived.length;
@@ -290,7 +290,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1 className="min-w-0 truncate text-[14px] font-semibold text-ink">{archivedView ? t("assistant-history.archived_chip") : filter === "external" ? t("shellswitch.external") : t("sidebar.all_chats")}</h1>
-          {total > 0 && !archivedView && (
+          {(total > 0 || assistant?.sidebar?.unarchived_chat_count === 0) && !archivedView && (
             <GroupCount n={total} label={t("sidebar.unarchived_chat_count", { count: total })} className="shrink-0" />
           )}
           <InfoTip name={t("sidebar.all_chats")} text={t("assistant-history.scope_help")} className="[@media(pointer:coarse)]:size-11" />
@@ -610,6 +610,24 @@ function ConvRow({ s, main, now, said, fit, order, onRename, onArchive, onEditTa
               )}
             </span>
             {builtIn && <span data-testid="built-in" className={pill("bg-field", "text-ink-2")}>{t("assistant-history.built_in")}</span>}
+            {/* the two marks the sidebar row carries and this page did not (#25035): pinned (the sidebar says it by the
+                group a chat sits in, which a flat page has no room for) and the to-do a chat works on */}
+            {leader && (
+              <span data-testid="row-pinned" title={t("sidebar.pinned")} className="shrink-0 text-accent">
+                <Icon name="pin" size={11} stroke={2.3} />
+                <span className="sr-only">{t("sidebar.pinned")}</span>
+              </span>
+            )}
+            {s.todo && (
+              <span
+                data-testid="row-todo"
+                title={t("sidebar.todo_tag", { title: s.todo.title })}
+                aria-label={t("sidebar.todo_tag", { title: s.todo.title })}
+                className="flex shrink-0 items-center justify-center rounded-chip bg-hover px-1 py-0.5 text-ink-3"
+              >
+                <Icon name="todo" size={10} stroke={2} />
+              </span>
+            )}
             {execMachine && (
               <span
                 data-execution-machine={s.execution_machine_id}

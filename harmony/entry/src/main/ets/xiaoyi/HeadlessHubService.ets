@@ -276,6 +276,8 @@ function decodeInteractions(rows: Record<string, Object>[]): XiaoYiInteraction[]
     const hasRequiredFields = fields.some((f: Record<string, Object>): boolean => !Wire.bool(f, 'optional'));
     const hasSenderOptions = Wire.rows(data, 'sender_options').length > 0;
     const hasEditableText = Wire.has(data, 'editable_text') && typeof data['editable_text'] === 'string';
+    const lintReport = Wire.object(data, 'lint_report');
+    const hasVoiceLintHardBlocks = Wire.rows(lintReport, 'hard_blocks').length > 0;
     return {
       id: Wire.text(data, 'id', Wire.text(row, 'id')),
       machineId: Wire.text(data, 'machine_id', Wire.text(row, 'machine_id')),
@@ -291,7 +293,8 @@ function decodeInteractions(rows: Record<string, Object>[]): XiaoYiInteraction[]
       planThen: Wire.text(data, 'plan_then'),
       hasRequiredFields: hasRequiredFields,
       hasSenderOptions: hasSenderOptions,
-      hasEditableText: hasEditableText
+      hasEditableText: hasEditableText,
+      hasVoiceLintHardBlocks: hasVoiceLintHardBlocks
     };
   });
 }
@@ -372,6 +375,7 @@ export class HeadlessHubService {
       const profile = new HubProfile(Wire.text(item, 'id'), Wire.text(item, 'name'), Wire.text(item, 'baseUrl'));
       profile.addresses = Wire.strings(item, 'addresses');
       profile.viaAddresses = Wire.strings(item, 'viaAddresses');
+      profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder');
       profile.hubId = Wire.text(item, 'hubId');
       profile.pin = Wire.text(item, 'pin');
       profile.manager = Wire.text(item, 'manager');
@@ -523,7 +527,8 @@ export class HeadlessHubService {
           profile.pin,
           (): boolean => true,
           access,
-          true
+          true,
+          profile.manualAddressOrder
         );
         activeUrl = route.url;
         activePin = route.pin;

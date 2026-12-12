@@ -1,7 +1,6 @@
 package personaltodos
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -75,17 +74,26 @@ func TestPersonalRequestBodiesRejectTrailingDataAndTaskFields(t *testing.T) {
 	}
 }
 
-func TestManifestDeclaresTheChecklistRoutesToolsAndJob(t *testing.T) {
+func TestManifestDeclaresTheChecklistRoutesAndTools(t *testing.T) {
 	info := Module{}.Info()
 	if !info.DefaultOff() || info.Feature != "module."+info.ID || len(info.Needs)+len(info.Wants) != 0 {
 		t.Fatalf("manifest: %+v", info)
 	}
+	port := &spyPersonalPort{}
+	wired := &manifestHost{mux: http.NewServeMux(), todos: stubTodoPort{personal: port}}
+	if err := (Module{}).Register(wired); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(info.HubRoutes, wired.routes) || !slices.Equal(info.MCPTools, wired.tools) {
+		t.Fatalf("registered routes %v and tools %v differ from manifest %+v", wired.routes, wired.tools, info)
+	}
+
 	h := &manifestHost{mux: http.NewServeMux()}
 	if err := (Module{}).Register(h); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(info.HubRoutes, h.routes) || !slices.Equal(info.BackgroundJobs, h.jobs) || !slices.Equal(info.MCPTools, h.tools) {
-		t.Fatalf("registered routes %v, jobs %v and tools %v differ from manifest %+v", h.routes, h.jobs, h.tools, info)
+	if !slices.Equal(info.HubRoutes, h.routes) || !slices.Equal(info.MCPTools, h.tools) {
+		t.Fatalf("without runtime port: routes=%v tools=%v", h.routes, h.tools)
 	}
 	w := httptest.NewRecorder()
 	h.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, modapi.PersonalTodosPath+"/items", nil))
@@ -96,24 +104,22 @@ func TestManifestDeclaresTheChecklistRoutesToolsAndJob(t *testing.T) {
 
 type manifestHost struct {
 	modapi.Host
-	mux    *http.ServeMux
-	routes []string
-	jobs   []string
-	tools  []string
+	mux      *http.ServeMux
+	todos    modapi.TodoPort
+	routes   []string
+	tools    []string
+	mcpTools []modapi.MCPTool
 }
 
 func (h *manifestHost) Logf(string, ...any)    {}
-func (h *manifestHost) Todos() modapi.TodoPort { return nil }
+func (h *manifestHost) Todos() modapi.TodoPort { return h.todos }
 func (h *manifestHost) AddHubRoute(pattern string, serve http.HandlerFunc) error {
 	h.routes = append(h.routes, pattern)
 	h.mux.HandleFunc(pattern, serve)
 	return nil
 }
-func (h *manifestHost) AddBackgroundJob(name string, _ func(context.Context) error) error {
-	h.jobs = append(h.jobs, name)
-	return nil
-}
 func (h *manifestHost) AddMCPTool(tool modapi.MCPTool) error {
 	h.tools = append(h.tools, tool.Name)
+	h.mcpTools = append(h.mcpTools, tool)
 	return nil
 }

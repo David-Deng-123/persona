@@ -1,4 +1,4 @@
-Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/deferred_scope+follow_up_todo_id. Queryable waits: evidence.watch; chat replies: evidence.wake_on; else short timer. Non-main: accept/cancel.{{template "shared/mcp_language" .}}
+Review criteria, findings and uncovered scope. Wait: evidence.wake_on or watch/timer. See persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -36,7 +36,6 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     },
     "findings_review": {
       "type": "object",
-      "description": "findings",
       "required": ["version"],
       "properties": {
         "version": {"type":"integer","minimum":1},
@@ -49,10 +48,10 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
               "id":{"type":"string"},
               "follow_up_todo_id":{"type":"string"},
               "follow_up_todo_ids":{"type":"array","items":{"type":"string"}},
-              "needs_user_todo_id":{"type":"string","description":"needs_user"},
+              "needs_user_todo_id":{"type":"string"},
               "wait_target":{"type":"string"},
-              "done_evidence":{"type":"string","description":"proof"},
-              "owner_drop_decision_id":{"type":"string","description":"drop id"}
+              "done_evidence":{"type":"string"},
+              "owner_drop_decision_id":{"type":"string"}
             }
           }
         }
@@ -60,8 +59,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     },
     "rework_kind": {
       "type": "string",
-      "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"],
-      "description": "rework kind"
+      "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"]
     },
     "checks": {
       "type": "array",
@@ -69,17 +67,17 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
         "type": "object",
         "required": ["met"],
         "properties": {
-          "criterion": {"type": "string", "description": "Exact text or unique prefix ending in … or ..."},
+          "criterion": {"type": "string", "description": "Exact text or unique prefix + …/..."},
           "index": {"type": "integer", "minimum": 1, "description": "1-based done_when index"},
           "met": {"type": "boolean"},
-          "evidence": {"type": "string", "description": "proof"},
+          "evidence": {"type": "string"},
           "artifacts": {"type":"array","maxItems":8,"items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["pr","file","image","url","deploy"]},"url":{"type":"string"},"machine_id":{"type":"string"},"path":{"type":"string"},"label":{"type":"string"},"head_oid":{"type":"string"},"build":{"type":"string"}}}}
         }
       }
     },
     "note": {
       "type": "string",
-      "description": "{{if eq .Lang "en"}}rework: Agent instructions (English); else note{{else if eq .Lang `ja`}}rework は Agent への指示（日本語）、他はメモ{{else}}rework: Agent instructions (Chinese); else note{{end}}"
+      "description": "{{if eq .Lang "en"}}Rework instructions in English; else note{{else if eq .Lang `ja`}}rework は日本語の指示、他はメモ{{else}}Rework instructions in Chinese; else note{{end}}"
     },
     "outcome": {
       "type": "string",
@@ -100,7 +98,6 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     },
     "visual_evidence": {
       "type": "object",
-      "description": "visual proof",
       "properties": {
         "screenshots": {"type": "array", "maxItems": 4, "items": {"type": "object"}},
         "metrics": {"type": "array", "maxItems": 8, "items": {"type": "object"}},
@@ -110,11 +107,15 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (req); someone_else: prefer wake_on for chat reply"
+      "description": "parked (req); someone_else: prefer wake_on"
     },
     "until": {
       "type": "string",
       "description": "duration/RFC3339"
+    },
+    "recheck_url_if_approval_required": {
+      "type": "string",
+      "description": "Job URL for timed recheck if watch needs approval. Give until."
     },
     "link": {
       "type": "string"
@@ -124,8 +125,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     },
     "why_owner": {
       "type": "string",
-      "enum": ["irreversible", "visible_to_others", "priority", "acceptance", "only_owner_knows"],
-      "description": "owner reason"
+      "enum": ["irreversible", "visible_to_others", "priority", "acceptance", "only_owner_knows"]
     },
     "options": {
       "type": "array",
@@ -136,7 +136,8 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
         "required": ["label", "leads_to"],
         "properties": {
           "label": {"type": "string"},
-          "leads_to": {"type": "string", "maxLength": 80, "description": "effect"},
+          "leads_to": {"type": "string", "maxLength": 80},
+          "grants_execute": {"type": "boolean", "description": "Owner card choice allows default writes."},
           "follow_up_message": {
             "type": "object",
             "required": ["channel", "identity", "target", "text"],
@@ -145,8 +146,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
               "identity": {"type": "string", "enum": ["bot"]},
               "target": {"type": "string"},
               "text": {"type": "string"}
-            },
-            "description": "bot send"
+            }
           }
         }
       },
@@ -157,8 +157,7 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
       "maxLength": 80
     },
     "question_quote": {
-      "type": "string",
-      "description": "Agent question"
+      "type": "string"
     },
     "can_wait": {
       "type": "boolean",
@@ -171,46 +170,42 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
     "also_done": {
       "type": "array",
       "maxItems": 6,
-      "items": {"type": "string"},
-      "description": "extra work"
+      "items": {"type": "string"}
     },
     "withdraw_needs_user": {
       "type": "boolean",
       "description": "close silently"
     },
+    "delivery_review_key": { "type":"string", "description":"Latest changed-delivery key; keeps owner Pass" },
     "user_check": {
       "type": "boolean",
       "description": "owner Pass"
     },
     "deferred_scope": {
       "type": "string",
-      "maxLength": 600
+      "maxLength": 600,
+      "description": "Accepted only. No follow-up: leave needs_user unless user_check. Guided rejects; model-led advises."
     },
-    "follow_up_todo_id": {
-      "type": "string",
-      "description": "deferred follow-up"
-    },
+    "follow_up_todo_id": { "type": "string" },
     "reversible": {
-      "type": "boolean",
-      "description": "recommend undoable"
+      "type": "boolean"
     },
     "evidence": {
       "type": "object",
-      "required": ["kind", "target", "wake", "next_actor"],
+      "required": ["kind", "next_actor"],
       "properties": {
         "kind": {
           "type": "string",
           "enum": ["person_reply", "merge_review", "external_event", "date", "watch"]
         },
         "target": {"type": "string", "maxLength": 200},
-        "wake": {"type": "string", "maxLength": 600, "description": "change ending wait"},
-        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "owner->needs_user"},
+        "wake": {"type": "string", "maxLength": 600},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "owner: link card by ID or use needs_user"},
         "url": {"type": "string", "maxLength": 2000},
-        "interaction_id": {"type": "string", "maxLength": 200, "description": "request id"},
+        "interaction_id": {"type": "string", "maxLength": 200},
         "pr_event": {
           "type": "string",
-          "enum": ["merged", "terminal", "terminal_or_review"],
-          "description": "PR wake"
+          "enum": ["merged", "terminal", "terminal_or_review"]
         },
         "watch": {
           "type": "object",
@@ -224,11 +219,10 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048}
           },
-          "description": "read-only check: {machine,command,trigger}"
+          "description": "read-only check"
         },
         "deploy_contains": {
           "type": "object",
-          "description": "wake on deploy",
           "required": ["environment", "repository", "commit"],
           "properties": {
             "environment": {"type": "string", "enum": ["local_hub"]},
@@ -241,25 +235,24 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
           "required": ["channel", "url", "sender", "sent_at", "request", "status"],
           "properties": {
             "channel": {"type": "string", "maxLength": 100},
-            "url": {"type": "string", "maxLength": 2000, "description": "URL"},
+            "url": {"type": "string", "maxLength": 2000},
             "sender": {"type": "string", "maxLength": 200},
-            "sent_at": {"type": "string", "format": "date-time", "description": "sent time"},
+            "sent_at": {"type": "string", "format": "date-time"},
             "request": {"type": "string", "maxLength": 600},
             "status": {"type": "string", "enum": ["sent"]}
-          },
-          "description": "sent"
+          }
         },
         "ready": {"type": "boolean", "enum": [true], "description": "PR ready"},
         "wake_on": {
           "type": "object",
           "required": ["source", "chat"],
           "properties": {
-            "source": {"type": "string", "enum": ["larkx", "larkcli"]},
+            "source": {"type": "string", "enum": ["lark", "larkx", "larkcli", "whatsapp"]},
             "chat": {"type": "string"},
             "thread": {"type": "string"},
             "from": {"type": "array", "items": {"type": "string"}}
           },
-          "description": "someone_else: auto-wake on chat reply (from req in groups)"
+          "description": "someone_else: wake on reply (from req in groups)"
         },
         "reply": {
           "type": "object",
@@ -269,15 +262,15 @@ Review done_when; user_check: Pass. Confirm findings. Uncovered: needs_user/defe
             "brand": {"type": "string", "enum": ["feishu", "lark"]},
             "app_id": {"type": "string"},
             "account_open_id": {"type": "string"},
-            "person_open_id": {"type": "string", "description": "person"},
+            "person_open_id": {"type": "string"},
             "chat_id": {"type": "string"},
-            "thread_id": {"type": "string", "description": "topic id"},
+            "thread_id": {"type": "string"},
             "request_message_id": {"type": "string"}
           },
           "description": "exact lark-cli ids"
         }
       },
-      "description": "parked: kind=watch for queryable state; someone_else: prefer wake_on for Lark/IM replies"
+      "description": "watch, wake_on"
     }
   }
 }

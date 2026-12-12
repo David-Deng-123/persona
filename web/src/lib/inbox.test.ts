@@ -10,7 +10,7 @@ vi.mock("./store", () => ({
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionMuted, interactionTitle, itemPath, kindLabel, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, kindLabel, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
 import { labelIsUrgent } from "./inbox-page";
 import { bulkScope, bulkScopeName, canDraft, cardText, connectorSources, contextXML, sourceLine, docChangeLine, emojiLabel, mailAccounts, openTitle, openURL, repeatsSummary, handOffMessage, momentText, nextLarkPosition, partRuns, replyLarkMessage, sendLarkMessage, triageBanner, TRIAGE_REASONS, TRIAGE_SETTINGS, listInboxMutes, muteLine, muteShortName, muteTitle, unmuteInbox } from "./inbox-page";
 import { lineSummary, markdownBody, markdownInSummary, withoutMarks } from "./inbox-markdown";
@@ -176,6 +176,16 @@ describe("等你的 Agent", () => {
     expect(interactionAsk(ix("a", { kind: "permission", tool_name: "Bash", tool_input: { command: "swift test" } }))).toBe("swift test");
   });
 
+  it("says what a card asks in one line, a command exactly as the card shows it", () => {
+    const command = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100;\n  du -sh ~/project/* __init__.py";
+    // a tool approval asks with its command, a terminal prompt with the screen's text: neither is Markdown
+    expect(interactionAskLine(ix("a", { kind: "permission", tool_name: "Bash", summary: command }))).toBe("find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100; du -sh ~/project/* __init__.py");
+    expect(interactionAskLine(ix("a", { kind: "permission", tool_name: "Bash", tool_input: { command: "rm *.log **/*.tmp" } }))).toBe("rm *.log **/*.tmp");
+    expect(interactionAskLine(ix("a", { kind: "screen", dialog: { question: "Run `ls *.go`?" } as Interaction["dialog"] }))).toBe("Run `ls *.go`?");
+    // a question is the agent's Markdown: its marks go
+    expect(interactionAskLine(ix("a", { questions: [{ question: "Use **which**\n- framework?", options: [] }] }))).toBe("Use which framework?");
+  });
+
   it("names another agent's card by the name it carries, never the engine's id (#8142)", () => {
     // one of Paseo's providers runs under Paseo's own id; the card carries the provider's label
     expect(interactionTitle(ix("a", { agent: "paseo", agent_label: "Grok", kind: "permission" }))).toBe("Grok 等待你批准");
@@ -275,13 +285,13 @@ describe("小工具", () => {
     expect(itemPath("mail:acc/1:t 1:5")).toBe("/inbox/mail:acc%2F1:t%201:5");
   });
 
-  it("hub 的图片带上 token", () => {
-    expect(withToken("/api/v1/lark/media/k", "jd_x")).toBe("/api/v1/lark/media/k?token=jd_x");
-    expect(withToken("/api/v1/lark/media/k?size=48", "jd_x")).toBe("/api/v1/lark/media/k?size=48&token=jd_x");
+  it("keeps hub media URLs tokenless under any sub-path", () => {
+    expect(withToken("/api/v1/lark/media/k", "jd_x")).toBe("/api/v1/lark/media/k");
+    expect(withToken("/api/v1/lark/media/k?size=48", "jd_x")).toBe("/api/v1/lark/media/k?size=48");
     expect(withToken("https://example.com/a.png", "jd_x")).toBe("https://example.com/a.png");
     expect(withToken(undefined, "jd_x")).toBeUndefined();
     // under a reverse proxy's sub-path (docs/web/web.md "Subpaths")
-    expect(withToken("/api/v1/lark/media/k", "jd_x", "/persona")).toBe("/persona/api/v1/lark/media/k?token=jd_x");
+    expect(withToken("/api/v1/lark/media/k", "jd_x", "/persona")).toBe("/persona/api/v1/lark/media/k");
     expect(withToken("https://example.com/a.png", "jd_x", "/persona")).toBe("https://example.com/a.png");
   });
 
@@ -293,6 +303,8 @@ describe("小工具", () => {
     expect(shortTime(new Date(2026, 6, 1, 12, 0).toISOString(), now)).toBe("7月1日");
     expect(shortTime(new Date(2025, 0, 2, 12, 0).toISOString(), now)).toBe("2025-01-02");
     expect(shortTime("0001-01-01T00:00:00Z", now)).toBe("");
+    // the Apple reference date's zero a rewound logical conversation carries (#25251): no pseudo-date, as when() has none
+    expect(shortTime("2001-01-01T00:00:00Z", now)).toBe("");
     expect(shortTime(undefined, now)).toBe("");
   });
 });
@@ -354,7 +366,7 @@ describe("inbox deltas (#9175)", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
-    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("asks for the whole list with since=0, then only what changed since its cursor", async () => {
@@ -607,25 +619,60 @@ describe("inbox deltas (#9175)", () => {
     expect(await marked).toBe(true);
   });
 
-  it("without a cursor asks with the validator, and tries deltas again ten minutes later", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-16T10:00:00Z"));
-    // a hub or manager without deltas: the whole list, its tag, no cursor
-    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, 'W/"i1-aa"'));
+  it("recovers deltas after an incomplete reconnect response", async () => {
+    const start = Date.parse("2026-11-16T10:00:00Z");
+    // Keep the response timestamp fixed while waitFor polls for the read to settle.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], cursor: "m1.before" }));
+    needFullInbox();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    fetcher.mockResolvedValueOnce(ok({ items: [a] }));
+    hub.listeners.get("hello")?.forEach((listen) => listen({}));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(asked(1).since).toBe("m1.before");
+    expect(getInbox().items).toEqual([a]);
+
+    clock.mockReturnValue(start + 4_000);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, 'W/"i1-ready"'));
+    await reloadInbox();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(asked(2).since).toBeNull();
+
+    clock.mockReturnValue(start + 5_000);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], cursor: "m1.after" }));
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(asked(3)).toMatchObject({ folded: null, since: "0", tag: 'W/"i1-ready"' });
+
+    fetcher.mockResolvedValueOnce(ok({ items: [c], removed: [{ id: a.id, manager: a.manager }], cursor: "m1.next", delta: true }));
+    await reloadInbox();
+    expect(asked(4).since).toBe("m1.after");
+    expect(getInbox().items).toEqual([b, c]);
+  });
+
+  it("backs off cursor probes while a legacy hub answers with a validator", async () => {
+    let now = Date.parse("2026-11-16T10:00:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const tag = 'W/"i1-aa"';
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, tag)).mockResolvedValue(notModified);
     await reloadInbox();
     expect(asked(0).since).toBe("0");
-    fetcher.mockResolvedValueOnce(notModified);
-    await reloadInbox();
-    expect(asked(1)).toEqual({ path: "/api/v1/inbox", folded: "omit", since: null, tag: 'W/"i1-aa"' });
-    expect(ids(getInbox().items)).toEqual([a.id, b.id]);
-    vi.setSystemTime(new Date("2026-11-16T10:10:01Z"));
-    fetcher.mockResolvedValueOnce(ok({ items: [b], cursor: "m1.one" }));
-    await reloadInbox();
-    expect(asked(2)).toEqual({ path: "/api/v1/inbox", folded: "omit", since: "0", tag: 'W/"i1-aa"' });
-    expect(ids(getInbox().items)).toEqual([b.id]);
-    fetcher.mockResolvedValueOnce(ok({ items: [], removed: [], cursor: "m1.one", delta: true }));
-    await reloadInbox();
-    expect(asked(3).since).toBe("m1.one");
+
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+      clock.mockReturnValue(now + delay - 1);
+      await reloadInbox();
+      expect(asked(fetcher.mock.calls.length - 1)).toMatchObject({ since: null, tag });
+
+      now += delay;
+      clock.mockReturnValue(now);
+      await reloadInbox();
+      expect(asked(fetcher.mock.calls.length - 1)).toMatchObject({ since: "0", tag });
+    }
+    expect(getInbox().items).toEqual([a, b]);
   });
 
   it("keeps the cursor and the list it names over a refresh", async () => {
@@ -1377,5 +1424,23 @@ describe("an assistant row's Markdown (#9041)", () => {
     const lark = item("lark:f1:1", { summary: "10:00 - 11:00 **review** moved" });
     expect(markdownBody(lark)).toBeUndefined();
     expect(lineSummary(lark)).toBe("10:00 - 11:00 **review** moved");
+  });
+});
+
+describe("interactionAsk for web_publish confirmation cards (D16)", () => {
+  it("returns short summary instead of verbose markdown fallback text", () => {
+    expect(interactionAsk({
+      id: "art_1",
+      kind: "question",
+      machine_id: "hub",
+      session_id: "conv_1",
+      tool_name: "web_publish",
+      summary: "Review and publish: Release Notes",
+      tool_input: { title: "Release Notes" },
+      questions: [{
+        header: "Publish page",
+        question: "**Release Notes**\n\n- Files: 1 (228 B)\n- Network: Standard\n- Default expiry: 7 days",
+      }],
+    })).toBe("Review and publish: Release Notes");
   });
 });

@@ -325,7 +325,7 @@ func (h *Manager) extensionSettingsText(id string) (string, error) {
 }
 
 func assistantExtensionFields(fields []extension.Field) []extension.Field {
-	return slices.DeleteFunc(slices.Clone(fields), func(f extension.Field) bool { return f.EntryList() })
+	return slices.DeleteFunc(slices.Clone(fields), func(f extension.Field) bool { return f.EntryList() || f.ObjectList() })
 }
 
 func quotedTitle(f extension.Field) string {
@@ -485,7 +485,7 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 	}
 	for _, f := range iphoneOwnFields {
 		if _, ok := patch[f]; ok && id == iphoneExtensionID {
-			return nil, errors.New(f + " is set by each iPhone's own consent: only that iPhone's Persona app changes it (Settings › Connectors › This iPhone)")
+			return nil, errors.New(f + " is set by each iPhone's own consent: only that iPhone's Persona app changes it (Settings › Devices & Persona Server › This iPhone)")
 		}
 	}
 	if p.ReadOnly() {

@@ -310,9 +310,7 @@ func TestLeaderCanRetryItsFailedStart(t *testing.T) {
 	if _, err := s.toolTaskRetry(ctx, "lead2", args); err == nil {
 		t.Fatal("another leader retried the task")
 	}
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	if out, err := s.toolTaskRetry(ctx, "lead1", args); err != nil {
 		t.Fatalf("the current leader could not retry: %v (%s)", err, out)
 	}
@@ -338,7 +336,7 @@ func TestFailedStartSettingsWordingKeepsWordBoundaries(t *testing.T) {
 		"assistant.leaders":                   "Only needs_user escalations go to the main conversation",
 		"assistant.main_supervises_own_tasks": "failed starts with no current leader and of what",
 	}
-	for _, setting := range s.ownSettings() {
+	for _, setting := range s.ownSettings(t.Context()) {
 		fragment, ok := want[setting.Key]
 		if !ok {
 			continue
@@ -797,15 +795,16 @@ func TestRemediableFailedStartBatchesWithoutDelayingRetry(t *testing.T) {
 	if got := len(supervisionTo(f, "lead1", sigFailed)); got != 1 {
 		t.Fatalf("the remediable notification bypassed its batch: %d rounds", got)
 	}
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	raw, _ := json.Marshal(map[string]any{"todo_id": second.ID, "reason": "the startup question is answered"})
 	res, err := s.runTool(ctx, "server", "lead1", "task_retry", raw)
 	if err != nil || !strings.Contains(res, "starting again") {
 		t.Fatalf("the notification window delayed the leader's retry: %q, %v", res, err)
 	}
-	waitFor(t, "the retry to start before the notification boundary", func() bool { return len(todoNow(s, second.ID).Agents) == 1 })
+	waitFor(t, "the retry to start before the notification boundary", func() bool { // and to settle its remedy after the link
+		r := remedyState(t, s, "plan_leader_remediable")
+		return len(todoNow(s, second.ID).Agents) == 1 && (r == nil || r.State != remedying)
+	})
 	if got := len(supervisionTo(f, "lead1", sigFailed)); got != 1 {
 		t.Fatalf("the successful retry released an old failure early: %d rounds", got)
 	}
@@ -829,9 +828,7 @@ func TestFinalRetryTransitionIsNotRemedying(t *testing.T) {
 	todo, _ := remedyingTaskFrom(t, s, f, keptRefusal(proto.CodeShellWaiting), "conv1", "lead1", "plan_leader_final_retry")
 	waitFor(t, "the initial remediable notification", func() bool { return len(supervisionTo(f, "lead1", sigFailed)) == 1 })
 	s.superviseTimes.gather = time.Hour
-	f.mu.Lock()
-	f.failStart = errors.New("the kept tab closed before the agent started")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("the kept tab closed before the agent started"))
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "reason": "try the kept tab once more"})
 	if _, err := s.runTool(context.Background(), "server", "lead1", "task_retry", raw); err != nil {
 		t.Fatal(err)

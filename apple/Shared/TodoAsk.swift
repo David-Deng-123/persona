@@ -38,8 +38,53 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         case explainFirst = "explain_first"
     }
 
+    /// Sanitized client-ready visual acceptance evidence attached to an ask (`ask.visual_evidence`).
+    nonisolated struct VisualEvidence: Codable, Hashable, Sendable {
+        nonisolated struct Screenshot: Codable, Hashable, Sendable {
+            var label: String?
+            var caption: String?
+            var imgKey: String?
+            var previewURL: String?
+
+            enum CodingKeys: String, CodingKey {
+                case label, caption
+                case imgKey = "img_key", previewURL = "preview_url"
+            }
+
+            init(label: String? = nil, caption: String? = nil, imgKey: String? = nil, previewURL: String? = nil) {
+                self.label = label
+                self.caption = caption
+                self.imgKey = imgKey
+                self.previewURL = previewURL
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                label = try? c.decodeIfPresent(String.self, forKey: .label)
+                caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+                imgKey = try? c.decodeIfPresent(String.self, forKey: .imgKey)
+                previewURL = try? c.decodeIfPresent(String.self, forKey: .previewURL)
+            }
+        }
+
+        var screenshots: [Screenshot]
+        var links: [TodoCardLink]
+
+        init(screenshots: [Screenshot] = [], links: [TodoCardLink] = []) {
+            self.screenshots = screenshots
+            self.links = links
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            screenshots = (try? c.decodeIfPresent([Screenshot].self, forKey: .screenshots)) ?? []
+            links = (try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)) ?? []
+        }
+    }
+
     var link: String?
     var links: [TodoCardLink]?
+    var visualEvidence: VisualEvidence?
 
     var outcome: String?
     var verdict: String?
@@ -74,20 +119,44 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     /// The card's class and its secondary actions as the hub declares them (#24198, `CardActions`); absent from a hub
     /// before it, and from one in a shape this build cannot read.
     var card: PendingCard?
+    /// `blocked` (#25490): the round's answer is recorded, but the Agent's computer refused it before anything was typed.
+    /// The round waits until it is answered again with `chosen`, the recorded answer, which is all it takes (#25534).
+    var delivery: String?
+    var chosen: String?
+    /// The Agent's session whose terminal holds this round (a dialog there), when the hub knows it.
+    var resumeTerminal: Terminal?
+
+    nonisolated struct Terminal: Codable, Hashable, Sendable {
+        var machineID: String
+        var sessionID: String
+        enum CodingKeys: String, CodingKey { case machineID = "machine_id", sessionID = "session_id" }
+    }
 
     enum CodingKeys: String, CodingKey {
         case outcome, verdict, recommend, question, headline, detail, options, background, deadline, responses, response, suggestion, link, links, card
+        case delivery, chosen
         case askedAt = "asked_at", whyOwner = "why_owner", costOfWaiting = "cost_of_waiting", defaultAction = "default"
-        case forBriefing = "for_briefing"
+        case forBriefing = "for_briefing", visualEvidence = "visual_evidence", resumeTerminal = "resume_terminal"
+    }
+
+    /// The recorded answer of a blocked round (`delivery`), which is all it takes again; nil for any other ask.
+    var keptAnswer: String? {
+        guard delivery == "blocked", let chosen = chosen?.trimmingCharacters(in: .whitespacesAndNewlines), !chosen.isEmpty else { return nil }
+        return chosen
     }
 
     init(outcome: String? = nil, verdict: String? = nil, recommend: String? = nil, askedAt: String,
          question: String? = nil, whyOwner: String? = nil, options: [Option]? = nil, costOfWaiting: String? = nil,
          background: String? = nil, deadline: String? = nil, defaultAction: String? = nil, responses: [String]? = nil,
          response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil,
-         link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil) {
+         link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil,
+         visualEvidence: VisualEvidence? = nil, delivery: String? = nil, chosen: String? = nil, resumeTerminal: Terminal? = nil) {
+        self.delivery = delivery
+        self.chosen = chosen
+        self.resumeTerminal = resumeTerminal
         self.link = link
         self.links = links
+        self.visualEvidence = visualEvidence
         self.outcome = outcome
         self.verdict = verdict
         self.recommend = recommend
@@ -112,6 +181,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         link = try? c.decodeIfPresent(String.self, forKey: .link)
         links = try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)
+        visualEvidence = (try? c.decodeIfPresent(VisualEvidence.self, forKey: .visualEvidence)) ?? nil
         // As before #3804: an ask without its round, or with one of these in another shape, is no ask.
         outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
         verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
@@ -131,6 +201,9 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         forBriefing = (try? c.decodeIfPresent(Bool.self, forKey: .forBriefing)) ?? nil
         suggestion = (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil
         card = (try? c.decodeIfPresent(PendingCard.self, forKey: .card)) ?? nil
+        delivery = (try? c.decodeIfPresent(String.self, forKey: .delivery)) ?? nil
+        chosen = (try? c.decodeIfPresent(String.self, forKey: .chosen)) ?? nil
+        resumeTerminal = (try? c.decodeIfPresent(Terminal.self, forKey: .resumeTerminal)) ?? nil
     }
 
     /// Held for the next briefing and not pushed.

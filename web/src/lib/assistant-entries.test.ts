@@ -885,7 +885,6 @@ describe("a parked task's subtree in the Assistant's entries", () => {
     const todos = [parent, first, second];
     const got = entries(todos);
     expect(got.running).toEqual([]);
-    expect(got.runningCount).toBe(0);
     expect(keys(got.parked)).toEqual(["task:t-first", "task:t-parent", "task:t-second"]);
     // one parked tree: one row and one in Parked's count
     expect(new Set(parkedTaskRoots(got.parked, todos).values())).toEqual(new Set(["t-parent"]));
@@ -904,7 +903,6 @@ describe("a parked task's subtree in the Assistant's entries", () => {
     const agent = working("s-first");
     const got = entries([parent, on(first, agent), second], [agent]);
     expect(keys(got.running)).toEqual(["task:t-first"]);
-    expect(got.runningCount).toBe(1);
     expect(keys(got.parked)).toEqual(["task:t-parent", "task:t-second"]);
   });
 

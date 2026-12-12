@@ -225,7 +225,7 @@ import { subscriptionSourceState, type HubSubscription } from "../../lib/subscri
 import { navigate } from "../../lib/router";
 import { chooseManager, chosenManager, managerHeaderFor, resetManagerChoice } from "../../lib/manager-choice";
 import { loadRoster, resetRoster } from "../../lib/managers";
-import { Settings } from "../Settings";
+import { SettingsV2Shell as Settings } from "../settings-v2/SettingsV2Shell";
 import { Integrations, type IntegrationsProps } from "./Integrations";
 import {
   buildIntegrationCatalog,
@@ -583,6 +583,7 @@ describe("Integrations server catalog", () => {
       }
       if (path === "/api/v1/assistant/integrations") return catalog();
       if (path.startsWith("/api/v1/assistant/integrations/") && detail) return detail(path);
+      if (path === "/api/v1/assistant/modules") return json({}, 404);
       if (path.endsWith("/-/markets")) return json({ markets: [{ id: "official" }] });
       return json({});
     });
@@ -610,7 +611,7 @@ describe("Integrations server catalog", () => {
     expect(host.querySelector('[data-integration-filter="all"]')?.textContent).toContain("2");
     expect(host.querySelector('[data-integration-filter="channels"]')?.textContent).toContain("1");
     expect(host.querySelector('[data-testid="integrations-market-entry"]')).not.toBeNull();
-    expect(fetcher.mock.calls.every(([url]) => /\/managers$|\/integrations$|\/-\/markets$/.test(url))).toBe(true);
+    expect(fetcher.mock.calls.map(([url]) => url).filter((url) => !/\/managers$|\/integrations$|\/assistant\/modules$|\/-\/markets$|\/workspace-board\/settings$/.test(url))).toEqual([]);
     await act(async () => row.click());
     expect(onOpen).toHaveBeenCalledWith({ scope: { kind: "current" }, view: { kind: "extension", id: "gateway" }, filter: "all" }, "push");
   });
@@ -654,7 +655,7 @@ describe("Integrations server catalog", () => {
     await flush();
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(host.querySelector('[data-settings-group="integrations"] [data-integrations-empty]')).not.toBeNull();
-    expect(fetcher.mock.calls.every(([url]) => /\/managers$|\/integrations$|\/-\/markets$/.test(url))).toBe(true);
+    expect(fetcher.mock.calls.map(([url]) => url).filter((url) => !/\/managers$|\/integrations$|\/assistant\/modules$|\/-\/markets$|\/workspace-board\/settings$/.test(url))).toEqual([]);
   });
 
   it("keeps cached catalog rows and shows read problem banner instead of replacing the list on transient refresh failure", async () => {
@@ -1512,7 +1513,7 @@ describe("Settings navigation and historical bookmarks", () => {
     expect(host.querySelector("[data-mock-integration-detail]")?.getAttribute("data-manager")).toBe("work");
 
     const navButtons = [...host.querySelectorAll<HTMLButtonElement>("nav button")].map((b) => b.textContent ?? "");
-    expect(navButtons).toContain(t("settings-nav.tab_integrations"));
+    expect(navButtons).toContain(t("settings-v2.cat_integrations"));
     expect(navButtons).not.toContain(t("settings-nav.tab_channels"));
     expect(navButtons).not.toContain(t("settings-nav.tab_connectors"));
     expect(navButtons).not.toContain(t("settings-nav.tab_extensions"));
@@ -1679,7 +1680,7 @@ describe("Settings navigation and historical bookmarks", () => {
 
       // Sidebar folds channels/connectors/extensions/sources 4-in-1 into Integrations & Extensions (#15424).
       const navButtons = [...host.querySelectorAll<HTMLButtonElement>("nav button")].map((b) => b.textContent ?? "");
-      expect(navButtons).toContain(t("settings-nav.tab_integrations"));
+      expect(navButtons).toContain(t("settings-v2.cat_integrations"));
       expect(navButtons).not.toContain(t("settings-nav.tab_channels"));
       expect(navButtons).not.toContain(t("settings-nav.tab_connectors"));
       expect(navButtons).not.toContain(t("settings-nav.tab_extensions"));
@@ -1779,7 +1780,7 @@ describe("Settings navigation and historical bookmarks", () => {
       expect(host.textContent).toContain("My iPhone Notifications");
 
       // Tab 2 (Rules & connected work) renders InboxForwardSetting, PolicySummaryRow, ConnectedWorkGroup, and Audit & records ("Records sent as you").
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
       await flush();
       expect(host.querySelector("[data-integrations-sources-view] [data-external-source-settings]")).not.toBeNull();
       expect(host.querySelector("[data-policy-summary-row]")).not.toBeNull();
@@ -1794,7 +1795,7 @@ describe("Settings navigation and historical bookmarks", () => {
       expect(host.querySelector('[data-settings-row="flow-sent-entry"]')).not.toBeNull();
 
       // Tab 3 (All subscription sources) embeds the declarative list without a second Segmented.
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
       await flush();
       expect(host.querySelector('[data-flow-panel="sources"] [data-mock-extension-ui][data-extension="-subscriptions"]')).not.toBeNull();
       expect(host.querySelectorAll('[data-flow-panel="sources"] .seg-thumb')).toHaveLength(0);
@@ -1835,7 +1836,7 @@ describe("Settings navigation and historical bookmarks", () => {
     expect(location.pathname + location.search).toBe("/settings?tab=integrations&integration=-sources");
     expect(host.querySelector("[data-integrations-sources-view]")).not.toBeNull();
     const foldedNav = [...host.querySelectorAll<HTMLButtonElement>("nav button")].map((b) => b.textContent ?? "");
-    expect(foldedNav).toContain(t("settings-nav.tab_integrations"));
+    expect(foldedNav).toContain(t("settings-v2.cat_integrations"));
     expect(foldedNav).not.toContain(t("settings-nav.tab_sources"));
 
     // Deep link /settings/sources/<encodedState> redirects into push-source detail inside Integrations.
@@ -1855,7 +1856,7 @@ describe("Settings navigation and historical bookmarks", () => {
     expect(pushExtUI.dataset.state).toBe(pushState);
   });
 
-  it("widens the Settings container to 1680px when an extension plugin_page requests wide mode and restores 1120px on exit", async () => {
+  it("widens the Settings container when an extension page asks and restores it on exit", async () => {
     state.integrationsV2 = true;
     state.features = ["channels", "extension_manager", "connectors", "lark"];
     stubFullHubFetch();
@@ -1869,16 +1870,16 @@ describe("Settings navigation and historical bookmarks", () => {
     const extUI = host.querySelector<HTMLElement>('[data-mock-extension-ui][data-extension="demo-ext"][data-ui="topology"]')!;
     expect(extUI).not.toBeNull();
     const container = () => host.querySelector<HTMLElement>('[role="region"] > div')!;
-    expect(container().className).toContain("max-w-[1120px]");
+    expect(container().hasAttribute("data-extra-wide")).toBe(false);
 
     await act(async () => extViewMock.onWide?.(true));
-    expect(container().className).toContain("max-w-[1680px]");
+    expect(container().getAttribute("data-extra-wide")).toBe("true");
 
     await act(async () => extViewMock.onWide?.(false));
-    expect(container().className).toContain("max-w-[1120px]");
+    expect(container().hasAttribute("data-extra-wide")).toBe(false);
   });
 
-  it("forwards IntegrationDetail crosslinks through Settings to Assistant repositories and Knowledge items", async () => {
+  it("forwards IntegrationDetail crosslinks through Settings to Repositories and Knowledge items", async () => {
     state.integrationsV2 = true;
     state.twoCol = true;
     state.phone = false;
@@ -1895,8 +1896,8 @@ describe("Settings navigation and historical bookmarks", () => {
     expect(reposBtn).not.toBeNull();
     await act(async () => reposBtn.click());
     await flush();
-    expect(location.pathname + location.search).toBe("/settings?tab=persona&manager=assistant");
-    expect(host.querySelector('[data-page="persona"]')).not.toBeNull();
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=repositories#repositories");
+    expect(host.querySelector("[data-sv2-repositories-page]")).not.toBeNull();
 
     history.replaceState(null, "", "/settings?tab=integrations&integration=builtin%3Amail");
     await act(async () => root.render(null));
@@ -1909,8 +1910,8 @@ describe("Settings navigation and historical bookmarks", () => {
     expect(kbBtn).not.toBeNull();
     await act(async () => kbBtn.click());
     await flush();
-    expect(location.pathname + location.search).toBe("/settings?tab=knowledge&manager=assistant");
-    expect(host.querySelector('[data-page="knowledge-selection"]')).not.toBeNull();
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=knowledge#knowledge-items");
+    expect(host.querySelector('[data-settings-group="knowledge-topics"]')).not.toBeNull();
   });
 
   it("returns from MarketItem to extension detail after default-assistant Upgrade, while catalog-opened items return to MarketCatalog", async () => {
@@ -2193,7 +2194,7 @@ describe("assistant isolation across integration routes", () => {
     history.replaceState(null, "", v2 ? "/settings?tab=integrations&integration=-sources%40work" : "/settings?tab=sources&manager=work");
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
     await flush();
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
     await flush();
     expect(headersFor("/assistant", "GET").length).toBeGreaterThan(0);
     expect(new Set(headersFor("/assistant", "GET"))).toEqual(new Set(["work"]));
@@ -2201,7 +2202,7 @@ describe("assistant isolation across integration routes", () => {
     await act(async () => toggle.click());
     expect(headersFor("/assistant", "PUT")).toEqual(["work"]);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
     await flush();
     expect(headersFor("/subscriptions/-/ui", "POST")).toEqual(["work"]);
     expect(host.textContent).toContain("Sources for work");
@@ -2712,13 +2713,13 @@ describe("Track 1 PR 1 homepage redesign & navigation closure (#18332)", () => {
 
     // Direct entry to -sources:rules opens Tab 2 ("Rules & connected work") directly.
     expect(host.querySelector('[data-flow-panel="rules"]')).not.toBeNull();
-    expect(host.querySelector('[data-flow-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[data-flow-tabs] [data-tab="rules"]')?.getAttribute("aria-selected")).toBe("true");
 
     // Switching tabs updates the URL in-place with action="replace".
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="sources"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="sources"]')!.click());
     await flush();
     expect(opened.at(-1)).toMatchObject({ action: "replace", route: { view: { kind: "data-flow", tab: "sources" } } });
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tab="rules"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-flow-tabs] [data-tab="rules"]')!.click());
     await flush();
     expect(currentRoute.view).toEqual({ kind: "data-flow", tab: "rules" });
 

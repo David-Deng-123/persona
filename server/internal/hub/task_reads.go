@@ -2,13 +2,13 @@ package hub
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -16,12 +16,12 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-type taskConnectionKey struct{}
-
 type taskConnection struct {
-	conn       *busConn
-	bodyStream bool
-	inbox      bool
+	managerHTTPConnection
+	inbox         bool
+	decisionLater bool
+	// search: the manager's Task list takes `q` (offersTaskSearch), read under the bus lock with the rest.
+	search bool
 }
 
 // taskConnections pins each eligible connection so a replacement must advertise its own support.
@@ -46,7 +46,11 @@ func (h *Hub) taskConnections(ids []string, writes bool) ([]taskConnection, int)
 			emptyStatus = http.StatusConflict
 			continue
 		}
-		targets = append(targets, taskConnection{conn: c, bodyStream: writes && slices.Contains(c.presence.Capabilities, assistantwire.CapabilityHTTPBodyStream), inbox: writes && c.presence.offersTaskInbox()})
+		targets = append(targets, taskConnection{
+			managerHTTPConnection: managerHTTPConnection{conn: c, bodyStream: writes && slices.Contains(c.presence.Capabilities, assistantwire.CapabilityHTTPBodyStream)},
+			inbox:                 writes && c.presence.offersTaskInbox(), decisionLater: writes && c.presence.offersTaskDecisionLater(),
+			search: c.presence.offersTaskSearch(),
+		})
 	}
 	if len(targets) == 0 {
 		return nil, emptyStatus
@@ -66,7 +70,7 @@ func (h *Hub) taskTargets(w http.ResponseWriter, ids []string, writes bool) []ta
 }
 
 func withTaskConnection(r *http.Request, target taskConnection) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), taskConnectionKey{}, target))
+	return withManagerHTTPConnection(r, target.managerHTTPConnection)
 }
 
 func (h *Hub) taskReadOn(w http.ResponseWriter, r *http.Request, target taskConnection) {
@@ -92,6 +96,12 @@ func (h *Hub) taskReadAnswers(w http.ResponseWriter, r *http.Request) ([]listAns
 	}
 	targets := h.taskTargets(w, ids, false)
 	if len(targets) == 0 {
+		return nil, false
+	}
+	// A search goes only where every manager asked searches: one that ignores `q` would put its whole list into a
+	// searched page. The roster said so when the client sent it, but a manager may have connected since (#24893).
+	if strings.TrimSpace(r.URL.Query().Get("q")) != "" && slices.ContainsFunc(targets, func(t taskConnection) bool { return !t.search }) {
+		writeErrCode(w, http.StatusConflict, assistantwire.CodeTaskSearchUnavailable, i18n.Err("assistant-task_reads.search_unavailable"))
 		return nil, false
 	}
 	if len(ids) == 1 {

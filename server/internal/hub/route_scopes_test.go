@@ -54,7 +54,7 @@ func routePatterns(t *testing.T) []string {
 			})
 		}
 	}
-	for _, p := range slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes, assistantwire.SocketRoutes, devicewire.Routes, devicewire.ShareRoutes, devicewire.MetricsRoutes, devicewire.UsageRoutes, devicewire.AdminUsageRoutes, extwire.Routes) {
+	for _, p := range slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes, assistantwire.SocketRoutes, devicewire.Routes, devicewire.ShareRoutes, devicewire.MetricsRoutes, devicewire.UsageRoutes, devicewire.AdminUsageRoutes, devicewire.ContentSearchRoutes, extwire.Routes) {
 		seen[p] = true // the manager's, relayed
 	}
 	return slices.Sorted(func(yield func(string) bool) {
@@ -94,6 +94,15 @@ func patternOf(e ast.Expr) (string, bool) {
 // Every route and the scope an extension's token needs for it (extwire.RouteScopes, the manager's to check).
 func TestRouteScopes(t *testing.T) {
 	patterns := routePatterns(t)
+	t.Run("criterion_evidence_refresh_requires_full_credentials", func(t *testing.T) {
+		const pattern = "POST /api/v1/todos/{id}/evidence/refresh"
+		if !slices.Contains(patterns, pattern) {
+			t.Fatalf("missing evidence refresh route: %s", pattern)
+		}
+		if scope := extwire.RouteScopes[pattern]; scope != "" {
+			t.Fatalf("evidence refresh must require full credentials, got scope %q", scope)
+		}
+	})
 	t.Run("dictation_requires_full_credentials", func(t *testing.T) {
 		if !slices.Contains(patterns, assistantwire.DictationSocket) {
 			t.Fatal("missing dictation socket")
@@ -211,6 +220,8 @@ func TestRepoMirrorsRequireFullCredentials(t *testing.T) {
 	patterns := routePatterns(t)
 	for _, pattern := range []string{
 		"GET /api/v1/assistant/repositories/mirrors",
+		"GET /api/v1/assistant/repositories/mirrors/defaults",
+		"PUT /api/v1/assistant/repositories/mirrors/defaults",
 		"GET /api/v1/assistant/repositories/{id}/mirrors/{machine_id}",
 		"PUT /api/v1/assistant/repositories/{id}/mirrors/{machine_id}",
 		"POST /api/v1/assistant/repositories/{id}/mirrors/{machine_id}/sync",

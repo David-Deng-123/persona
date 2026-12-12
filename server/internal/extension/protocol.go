@@ -162,11 +162,23 @@ const (
 	// HubToolViews: a connector's tools.call answer may carry out-of-band declarative views (views) rendered inline
 	// alongside assistant and agent turns without inflating model text. It is listed in HubCapabilities.
 	HubToolViews = "tool_views"
+	// HubMemoryApplicability accepts and independently validates the optional where/who/when memory-entry
+	// dimensions: an invalid dimension is ignored alone while the entry and its other dimensions survive.
+	HubMemoryApplicability = "memory_applicability"
+	// HubMemoryApplicabilityReincluded accepts where.reincluded and its deepest-cover precedence semantics.
+	HubMemoryApplicabilityReincluded = "memory_applicability_reincluded"
+	// HubAssistantSessionPlaces advertises the bounded assistant.session_places batch lookup of logical roots and
+	// conversation place coordinates for extensions with assistant.read.
+	HubAssistantSessionPlaces = "assistant_session_places"
+	// HubStyleCards answers style.resolve, style.current, style.propose and style.proposal (tone cards, scopes
+	// style.read and style.write; docs/extensions/extensions.md "Tone cards (style.*)").
+	HubStyleCards = "style_cards"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
-	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities}
+	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards}
 }
 
 // ExtensionInfo is the plugin as the hub installed it.
@@ -174,6 +186,8 @@ type ExtensionInfo struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
 	Dir     string `json:"dir,omitempty"`
+	// DataDir is the extension's local data directory. See "Backup before an upgrade" in docs/extensions/extensions.md
+	// for how snapshots and rollbacks handle its top-level cache/ directory.
 	DataDir string `json:"data_dir,omitempty"`
 }
 

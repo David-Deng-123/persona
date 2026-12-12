@@ -62,6 +62,9 @@ type Run struct {
 	// external wait) and later untagged continuation or wake inputs in the conversation belong to it rather than
 	// starting a separate request.
 	FollowContinuations bool `json:"follow_continuations,omitempty"`
+	// ToneCard is the tone card the message it answers carried (a public mention's), which its answer is written with
+	// and the sent-as-user ledger names (#28985); none for no card. A fold keeps the later message's.
+	ToneCard proto.ToneCardRef `json:"tone_card,omitzero"`
 }
 
 // WaitFrom is when the turn being waited on was asked for: the message, the latest hold, or the ask for an answer.
@@ -127,7 +130,7 @@ type Folded struct {
 // PluginRunExt keeps the message's reply routing with the run, including across admission retries and restarts.
 func (m Message) PluginRunExt(v View) map[string]string {
 	ext := map[string]string{
-		"chat": m.Chat, "thread": m.Topic,
+		"chat": m.Chat, "thread": m.Topic, "chat_kind": string(m.ChatKind.Known()),
 		"chat_id": strings.TrimSpace(m.ChatID), "topic_id": strings.TrimSpace(m.TopicID),
 	}
 	for key, value := range ext {
@@ -150,6 +153,43 @@ func (m Message) PluginRunExt(v View) map[string]string {
 		}
 	}
 	return ext
+}
+
+// PrivateReply reports whether a run whose routing is ext (PluginRunExt) answers the owner alone: a direct chat, or a
+// message that names no chat kind and no chat, topic or thread either, as a channel of private chats only sends (a
+// personal WeChat bot). A mention in someone else's chat, a group, a topic, and a chat of unknown kind that has a name
+// or an id are not: what the answer carries is seen by others there (#14462). docs/extensions/channels.md ("Writing a
+// channel extension") states this default for extensions: one whose messages can come from a group or a topic names it.
+func PrivateReply(ext map[string]string) bool {
+	if ext["public"] != "" {
+		return false
+	}
+	switch ChatKind(ext["chat_kind"]) {
+	case ChatKindDirect:
+		return true
+	case ChatKindGroup, ChatKindTopic:
+		return false
+	}
+	return ext["chat"] == "" && ext["chat_id"] == "" && ext["thread"] == "" && ext["topic_id"] == "" &&
+		(ext["reply_scope"] == "" || strings.HasPrefix(ext["reply_scope"], "message:"))
+}
+
+// TrimAnswer is an answer's text without the blank space around it, as strings.TrimSpace has it, except that a first
+// line indented as code (four columns, or a tab) keeps its indent: trimmed, indented code would read as text, and a
+// Markdown picture in it as one to send (#14462).
+func TrimAnswer(text string) string {
+	rest := text
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if strings.TrimSpace(line) != "" || !more {
+			break
+		}
+		rest = after
+	}
+	if strings.HasPrefix(rest, "\t") || strings.HasPrefix(rest, "    ") {
+		return strings.TrimRight(rest, " \t\r\n")
+	}
+	return strings.TrimSpace(text)
 }
 
 // SharesReplyDestination reports whether the channel routing metadata allows one reply to cover both runs.
@@ -250,7 +290,7 @@ type Look struct {
 	Now time.Time
 	// Exists: the conversation is listed; Online: its machine is connected.
 	Exists, Online bool
-	Working        bool      // working, or starting
+	Working        bool      // working, starting, or running standalone compaction
 	Waiting        bool      // blocked on the owner, or a card waits for an answer
 	Offline        bool      // the conversation's own status is offline
 	Background     int       // background work still running (commands, Monitors, subagents)
@@ -540,6 +580,12 @@ func StopReason(text string) string {
 		text = string(r[:StoppedMost]) + "…"
 	}
 	return text
+}
+
+// Working reports whether the conversation is starting, turning, or running standalone compaction. A done/idle
+// status during compaction is not the end of the wait: the substantive answer can follow the compaction.
+func Working(s proto.Session) bool {
+	return s.Status != proto.StatusOffline && (s.Status == proto.StatusWorking || s.Starting || s.Compaction.Running())
 }
 
 // Background is how much background work a conversation still runs (commands, Monitors, subagents).

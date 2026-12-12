@@ -18,6 +18,7 @@ export type InboxMode = "" | "worthy" | "every";
 
 /** The hub feature that says it takes Task.inbox; without it the editor leaves the setting out. */
 export const TASK_INBOX_FEATURE = "task_inbox";
+export const INBOX_SOURCE_LABELS_FEATURE = "inbox_source_labels";
 
 /** The hub feature that says it takes Task.push; without it the editor leaves the setting out. */
 export const TASK_PUSH_FEATURE = "task_push";
@@ -56,6 +57,7 @@ export interface TaskExecution {
 }
 
 export interface Task {
+  tags?: string[];
   id: string;
   title: string;
   prompt: string;
@@ -95,6 +97,8 @@ export interface Task {
   push?: Push;
   /** "When done, put it in the Inbox" (hubs with the task_inbox feature); independent of push (docs/assistant/assistant.md "Put it in the Inbox when done"). */
   inbox?: InboxMode;
+  inbox_source?: string;
+  inbox_folder?: string;
   /** Optional end time (RFC 3339). After it, a daily or interval task turns itself off. Ignored for once; omitted when unset. */
   until?: string;
   created_by?: string;
@@ -119,6 +123,10 @@ export interface Task {
    *  ("machine|folder|read" or "…|edit", as Settings › Assistant's remembered rules). Only the owner adds to it, by
    *  ticking it on one of its runs' cards; the editor shows it and removes kinds (DELETE …/start-grant), never saves it. */
   start_grant?: StartGrant | null;
+  /** The domain space (track slug) the task runs in (#13529): "" is the assistant's own space, "health" the health
+   *  space, any other slug a track with a directory. Sent on POST/PUT as `space`; `topic_policy` (`new`/`continue`) is
+   *  the write-only name for `fresh_each_run`. */
+  space?: string;
 }
 
 export interface StartGrant {
@@ -339,29 +347,31 @@ export interface ModeOption {
 }
 
 /** Besides "Default" (""): the hub's permission modes (proto.PermissionModes). */
-export const PERMISSION_MODES: ModeOption[] = [
-  // the same names as the chat's ⋯ menu (session-actions.ts)
-  { id: "acceptEdits", title: t("lib-session-actions.mode_accept_edits"), detail: t("lib-session-actions.mode_accept_edits_detail") },
-  { id: "plan", title: t("lib-session-actions.mode_plan"), detail: t("lib-session-actions.mode_plan_detail") },
-  { id: "auto", title: t("lib-session-actions.mode_auto"), detail: t("lib-session-actions.mode_auto_detail") },
-  { id: "bypassPermissions", title: t("lib-session-actions.mode_bypass_permissions"), detail: t("lib-routines.bypass_detail") },
-];
+export function permissionModeOptions(): ModeOption[] {
+  // the same names as the chat's ⋯ menu (session-actions.ts); translate when read, after the catalog arrives
+  return [
+    { id: "acceptEdits", title: t("lib-session-actions.mode_accept_edits"), detail: t("lib-session-actions.mode_accept_edits_detail") },
+    { id: "plan", title: t("lib-session-actions.mode_plan"), detail: t("lib-session-actions.mode_plan_detail") },
+    { id: "auto", title: t("lib-session-actions.mode_auto"), detail: t("lib-session-actions.mode_auto_detail") },
+    { id: "bypassPermissions", title: t("lib-session-actions.mode_bypass_permissions"), detail: t("lib-routines.bypass_detail") },
+  ];
+}
 
-export const EFFORTS: ModeOption[] = [
-  ...["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, title: t(`lib-session-actions.effort_${id}`), detail: t(`lib-session-actions.effort_${id}_detail`) })),
-];
+export function effortOptions(): ModeOption[] {
+  return ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, title: t(`lib-session-actions.effort_${id}`), detail: t(`lib-session-actions.effort_${id}_detail`) }));
+}
 
 export const BYPASS = "bypassPermissions";
 
 /** "Auto-edit" for a known mode, the raw value otherwise; "" for the default. */
 export function modeLabel(id?: string): string {
   if (!id || id === "default") return "";
-  return PERMISSION_MODES.find((m) => m.id === id)?.title ?? id;
+  return permissionModeOptions().find((m) => m.id === id)?.title ?? id;
 }
 
 export function effortLabel(id?: string): string {
   if (!id) return "";
-  return EFFORTS.find((e) => e.id === id)?.title ?? id;
+  return effortOptions().find((e) => e.id === id)?.title ?? id;
 }
 
 type TaskLauncherName = Named & { agent?: string; agent_type?: string };
@@ -455,6 +465,7 @@ export function validateTask(d: Task, now: Date, saved?: Task | null): string | 
 /** Whether two versions differ in anything the user edits (the hub's own fields and, outside its rule, the fields
  *  another rule uses don't count). */
 export function sameTask(a: Task, b: Task): boolean {
+  if (JSON.stringify(a.tags ?? []) !== JSON.stringify(b.tags ?? [])) return false;
   if (a.title.trim() !== b.title.trim() || a.prompt.trim() !== b.prompt.trim() || a.repeat !== b.repeat || a.enabled !== b.enabled) return false;
   if (Boolean(a.prompt_selections) !== Boolean(b.prompt_selections)) return false;
   if ((a.session_id ?? "") !== (b.session_id ?? "")) return false;
@@ -464,6 +475,8 @@ export function sameTask(a: Task, b: Task): boolean {
   if ((a.permission_mode ?? "") !== (b.permission_mode ?? "")) return false;
   if ((a.push ?? "") !== (b.push ?? "")) return false;
   if ((a.inbox ?? "") !== (b.inbox ?? "")) return false;
+  if ((a.inbox_source ?? "").trim() !== (b.inbox_source ?? "").trim() ||
+      (a.inbox_folder ?? "").trim() !== (b.inbox_folder ?? "").trim()) return false;
   if (a.repeat !== "once" && (
     !sameInstant(a.until, b.until) ||
     Boolean(a.fresh_each_run) !== Boolean(b.fresh_each_run) ||
@@ -528,6 +541,7 @@ export function taskBody(d: Task, saved?: Task | null): Record<string, unknown> 
   const body: Record<string, unknown> = {
     ...taskInputSettings(d, saved),
     title: d.title.trim(),
+    ...(d.tags !== undefined ? { tags: d.tags } : {}),
     [promptField]: prompt,
     enabled: d.enabled,
     time: d.repeat === "daily" ? d.time ?? "" : "",
@@ -541,6 +555,10 @@ export function taskBody(d: Task, saved?: Task | null): Record<string, unknown> 
   if (until !== undefined) body.until = until;
   // Only when changed: an older hub never receives the optional setting.
   if ((d.inbox ?? "") !== (saved?.inbox ?? "")) body.inbox = d.inbox ?? "";
+  for (const key of ["inbox_source", "inbox_folder"] as const) {
+    const value = (d[key] ?? "").trim();
+    if (value !== (saved?.[key] ?? "").trim()) body[key] = value;
+  }
   if (d.repeat !== "once") {
     if ((d.state_note?.text ?? "") !== (saved?.state_note?.text ?? "")) {
       body.state_text = d.state_note?.text ?? "";

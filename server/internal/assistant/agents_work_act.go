@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -19,16 +20,13 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // ---- acting ----
 
-// accountExhaustionRetryAllowed applies the separate, opt-in budget for an
-// exhausted upstream account pool to every conversation. Selecting another
-// launcher cannot help when no account is eligible, whether the stopped turn is
-// a coding Agent's or an Assistant conversation's. retries counts continuations
-// already sent in the transient run.
+// accountExhaustionRetryAllowed applies the opt-in account-pool budget across all conversations.
 func accountExhaustionRetryAllowed(c proto.Session, retries, limit int) bool {
 	return !modelretry.AccountExhausted(c.TurnError) || retries < max(limit, 0)
 }
@@ -41,6 +39,12 @@ func stoppedTransientLine(l i18n.Lang, c proto.Session, errText string) string {
 			return workT(l, "rate_limit_switch_launcher")
 		}
 		return workT(l, "rate_limit_stopped")
+	}
+	if capacityUnavailableTurn(c) {
+		if !c.Assistant {
+			return workT(l, "capacity_queued_switch_launcher")
+		}
+		return workT(l, "capacity_queued_stopped")
 	}
 	if sessionTurnErrorCode(c) == proto.TurnErrorUpstreamUnavailable || c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable ||
 		modelretry.GatewayOrUpstreamFailure(c.TurnError) {
@@ -61,9 +65,11 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 	if limited {
 		w.Attempts, w.Max = e.RateLimitRetries, min(maxRateLimitRetries, maxRetries)
 	}
-	errText := cmp.Or(w.Wait, c.TurnError)
+	errText, fullErr := cmp.Or(w.Wait, c.TurnError), cmp.Or(c.TurnError, w.Wait)
 	var reason string
 	switch {
+	case modelretry.LocalNetworkFailure(fullErr):
+		reason = "local network or DNS failure"
 	case !accountExhaustionRetryAllowed(c, e.Retries, cfg.AccountExhaustionMaxRetries):
 		reason = fmt.Sprintf("account pool exhausted (budget %d, sent %d)", cfg.AccountExhaustionMaxRetries, e.Retries)
 	case !desyncRetryAllowed(c, e.Retries):
@@ -86,7 +92,7 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 	e.WakeAt, w.WakeAt = nil, time.Time{}
 	w.Line = stoppedTransientLine(s.lang(ctx), c, errText)
 	s.logf("work %s/%s: not continued: %s", machine, short(c.SessionID), reason)
-	return true, c.Assistant && !modelretry.AccountExhausted(c.TurnError) && modelretry.GatewayOrUpstreamFailure(c.TurnError)
+	return true, c.Assistant && !modelretry.AccountExhausted(c.TurnError) && !modelretry.LocalNetworkFailure(fullErr) && modelretry.GatewayOrUpstreamFailure(c.TurnError)
 }
 
 // A policy stop keeps its retry budget in the work state. A sent or cancelled
@@ -155,9 +161,18 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 		if stopped, backup := s.stopTransientRetry(ctx, machine, c, e, cfg); stopped {
 			return backup
 		}
-		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, 15), 1800))*time.Second, e.Retries, rateLimitError(c.TurnError) || transientRateLimited(c))
+		capacityQueued := capacityUnavailableTurn(c)
+		defaultBase := 15
+		if capacityQueued {
+			defaultBase = int(models.AgyCapacityCooldownInitial / time.Second)
+		}
+		ceiling := modelretry.Ceiling(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, modelretry.RateLimited(c.TurnError) || transientRateLimited(c))
+		after := modelretry.DelayWithHint(ceiling, 0, modelretry.MaxDelay, 0, transcript.ProviderRetryAfter(c.TurnError, now), true)
 		at := now.Add(after).UTC()
 		e.WakeAt, w.WakeAt = &at, at
+		if capacityQueued {
+			w.Line = workT(l, "capacity_queued_until", i18n.Args{"time": limitClock(at, now, s.location(ctx))})
+		}
 		s.logf("work %s/%s: auto-continue: transient model error, attempt %d in %s: %s", e.MachineID, short(e.SessionID),
 			e.Retries+1, after, clip(w.Wait, 120))
 		return
@@ -211,6 +226,9 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 	// An unlinked orphan session inside a Persona-allocated dedicated task workspace whose
 	// to-do is already closed or has another active linked agent must not open Needs-You cards.
 	if s.isSupersededWorkspaceOrphan(ctx, machine, c) {
+		return
+	}
+	if s.supervisedWorkerLauncherFailure(ctx, c) {
 		return
 	}
 	// On the user: a card. Without the triage none: the session shows its error and the apps' Retry as before.

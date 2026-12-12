@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -67,6 +68,8 @@ type UIPlace struct {
 	NavIconURL string                  `json:"nav_icon_url,omitempty"`
 	WebBundle  *extwire.WebBundlePlace `json:"web_bundle,omitempty"`
 	FallbackUI string                  `json:"fallback_ui,omitempty"`
+	// DefaultHidden is a producer annotation for new entries that are discovered through the placement protocol.
+	DefaultHidden bool `json:"-"`
 }
 
 // uiPlaces are the plugins' UI of placement (every slot's but launcher sections' when it is empty); for launcher
@@ -87,6 +90,8 @@ func (ps *extensions) localizeUI(l i18n.Lang, places []UIPlace) []UIPlace {
 	return places
 }
 
+func (hp *hubExtension) hasUI() bool { return hp != nil && (hp.proc != nil || hp.builtinUI != nil) }
+
 func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 	out := []UIPlace{}
 	if ps == nil {
@@ -103,7 +108,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 			continue
 		}
 		hp := ps.get(p.Record.ID)
-		hasProcess := hp != nil && hp.proc != nil
+		hasUI := hp.hasUI()
 		items := p.Manifest.UIs()
 		var navIconURL string
 		if (placement == "" || placement == "nav_page") &&
@@ -112,7 +117,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 			navIconURL = installedNavIconURL(p.Record.ID, p.Record.Version)
 		}
 		for _, u := range items {
-			if !hasProcess && u.WebBundle.Tier == "" {
+			if !hasUI && u.WebBundle.Tier == "" {
 				continue
 			}
 			slot, known := extension.Slot(u.Placement)
@@ -125,7 +130,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 				continue
 			case u.Placement == "launcher_section" && (host == "" || (len(u.Hosts) > 0 && !hostMatches(host, u.Hosts)) || !p.Record.Granted.LauncherKeys):
 				continue
-			case u.Placement == "inbox_item" && !ps.servesConnector(hp, u.Connector):
+			case u.Placement == "inbox_item" && (hp == nil || !ps.servesConnector(hp, u.Connector)):
 				continue
 			}
 			selected, available := p.Manifest.UIFor(items, u, platform)
@@ -137,7 +142,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 				selected, available = p.Manifest.DeclarativeUIFor(items, u, platform)
 				custom = false
 			}
-			if !available || (!hasProcess && !custom) {
+			if !available || (!hasUI && !custom) {
 				continue
 			}
 			// The saved navigation entry and route keep the primary page's ID.
@@ -145,7 +150,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 				Size: slot.Size, Icon: u.Icon, Opens: u.Opens, Connector: u.Connector, Group: u.Group, IconColor: u.IconColor}
 			if custom {
 				place.WebBundle = &extwire.WebBundlePlace{Tier: extwire.WebBundleTier(selected.WebBundle.Tier), Entry: selected.WebBundle.Entry}
-				if fallback, ok := p.Manifest.DeclarativeUIFor(items, u, platform); ok && hasProcess {
+				if fallback, ok := p.Manifest.DeclarativeUIFor(items, u, platform); ok && hasUI {
 					place.FallbackUI = fallback.ID
 				}
 			}
@@ -315,13 +320,27 @@ func (h *Manager) uiParams(item extension.UIItem, slot extension.UISlot, in uiRe
 	return out
 }
 
+// viewerDeviceID returns the authenticated viewing device's credential id (dev_<12hex>, matching
+// device.relay.devices) for UIParams, or "" when the caller is not a signed-in full-access device.
+func viewerDeviceID(ctx context.Context) wire.ViewerDeviceID {
+	p := principalOf(ctx)
+	if p.Paired || p.Extension != "" || p.Role != roleFull {
+		return ""
+	}
+	id := strings.TrimSpace(p.ID)
+	if !strings.HasPrefix(id, "dev_") {
+		return ""
+	}
+	return wire.ViewerDeviceID(id)
+}
+
 // withUI checks the same contribution, context and permissions for every UI path.
 // The callback runs while temporary gateway capabilities remain scoped and live.
 func (h *Manager) withUI(ctx context.Context, id, uiID string, in uiRequest, call func(*extension.Extension, *hubExtension, extension.UIItem, extension.UISlot, extension.UIParams) (extension.ActionResult, error)) (extension.ActionResult, error) {
 	var res extension.ActionResult
 	p := h.extensions.reg.Get(id)
 	hp := h.extensions.get(id)
-	if p == nil || !p.Record.Enabled || hp == nil || hp.proc == nil {
+	if p == nil || !p.Record.Enabled || !hp.hasUI() || hp.builtinUI != nil && principalOf(ctx).Extension != "" {
 		return res, errNoExtension
 	}
 	items := p.Manifest.UIs()
@@ -342,6 +361,7 @@ func (h *Manager) withUI(ctx context.Context, id, uiID string, in uiRequest, cal
 		return res, errUseWidget
 	}
 	params := h.uiParams(item, slot, in)
+	params.ViewerDeviceID = viewerDeviceID(ctx)
 	if platform != "" && (p.Manifest.Clients != nil || item.Clients != nil || item.ID != uiID) {
 		params.Platform = platform
 	}
@@ -423,6 +443,12 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 	unsupported := sanitizeUnsupported(in.Context.Unsupported)
 	return h.withUI(ctx, id, uiID, in, func(p *extension.Extension, hp *hubExtension, item extension.UIItem, slot extension.UISlot, params extension.UIParams) (extension.ActionResult, error) {
 		var res extension.ActionResult
+		if in.Action != "" {
+			// Stop an old Hub-side package before Check again can fall back to its quiet metadata refresh.
+			if err := onePasswordUIActionGate(p.Record.ID, item.ID, in.Action, p.Record.Version); err != nil {
+				return res, err
+			}
+		}
 		if result, handled, err := h.pageLegacy(ctx, p, hp, item, slot, params, in); handled {
 			return result, err
 		}
@@ -430,12 +456,31 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 		if in.Action != "" {
 			method = "ui.action"
 			// The owner acts on a full-access device: a write this action makes may be stored as theirs.
-			params.OwnerUIToken = h.ownerUITokenFor(id)
+			if hp.builtinUI == nil {
+				params.OwnerUIToken = h.ownerUITokenFor(id)
+			}
 		}
-		cctx, cancel := context.WithTimeout(ctx, uiTimeout)
+		budget := uiTimeout
+		if in.Action != "" {
+			budget = uiActionCallBudget(p.Record.ID, item.ID, in.Action)
+		}
+		cctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		var out json.RawMessage
-		if err := hp.proc.Call(cctx, method, params, &out); err != nil {
+		var err error
+		if hp.builtinUI != nil {
+			// The built-in renderer only receives the public UI parameters.
+			params.OwnerUIToken = ""
+			view := hp.builtinUI(cctx, params)
+			if method == "ui.render" {
+				out, err = json.Marshal(view)
+			} else {
+				out, err = json.Marshal(extension.ActionResult{View: view})
+			}
+		} else {
+			err = hp.proc.Call(cctx, method, params, &out)
+		}
+		if err != nil {
 			var re *rpc.Error
 			if errors.As(err, &re) {
 				if re.Code == extension.CodeUnsupported {
@@ -535,11 +580,11 @@ func checkPushes(m *extension.Manifest, from extension.UIItem, v *extension.View
 
 // checkOpenURL holds what extension id's action opens to https; an inbox_item may also open its item's own source page
 // (extension.InboxSourceURL), that item's only, any of its pages its own settings (extension.SettingsURL), its own
-// only, and any page one of its own declared quick prompts in the assistant's composer
-// (persona://compose?prompt=<id>&text=<text>).
+// only, the phone's own settings (extension.PhoneSettingsURL, exactly), and any page one of its own declared quick
+// prompts in the assistant's composer (persona://compose?prompt=<id>&text=<text>).
 // space-conversations may also open one assistant conversation (spaceConversationLink).
 func checkOpenURL(id string, m *extension.Manifest, ui extension.UIItem, itemID, raw string) error {
-	if raw == "" || raw == extension.SettingsURL(id) {
+	if raw == "" || raw == extension.SettingsURL(id) || raw == extension.PhoneSettingsURL {
 		return nil
 	}
 	if strings.HasPrefix(raw, extension.SettingsURL(id)+"?") {
@@ -619,7 +664,7 @@ func ordinarySettingsFields(fields []extension.Field, patch map[string]json.RawM
 			return false
 		}
 		f := fields[i]
-		if f.EntryList() || f.Secret != nil {
+		if f.EntryList() || f.ObjectList() || f.Secret != nil {
 			return false
 		}
 		if f.Type == "object" {
@@ -664,6 +709,9 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 		places := h.extensions.localizeUI(h.requestLang(r), h.extensions.uiPlaces(placement, base, discoveryUIPlatform(r)))
 		pagesOverview := r.URL.Query().Get("pages_overview") == "1"
 		places = append(places, h.pagesPlaces(r, placement, pagesOverview)...) // the assistant's pages, after the extensions' own (pages_hook.go)
+		if h.opts.LegacyUIPlaces != nil {
+			places = h.opts.LegacyUIPlaces(places)
+		}
 		writeJSON(w, map[string]any{"ui": uiPlacesOut(r, places)})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/ui/{ui}", func(w http.ResponseWriter, r *http.Request) {
@@ -695,6 +743,8 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 			writeExtensionResponseError(w, r, http.StatusForbidden, "forbidden", err)
 		case errors.Is(err, errUseWidget):
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", err)
+		case errors.Is(err, errOnePasswordHubTooOld):
+			writeExtensionResponseError(w, r, http.StatusConflict, proto.CodeExtensionUpdateRequired, err)
 		case errors.Is(err, errOffline):
 			writeExtensionResponseError(w, r, http.StatusServiceUnavailable, "offline", err)
 		case err != nil:

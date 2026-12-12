@@ -8,10 +8,26 @@ struct PersonaApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
+    #if DEBUG
+    private static let streamScrollScenario = UserDefaults.standard.string(forKey: "streamScrollFixture")
+        .flatMap(StreamScrollFixture.Scenario.init(rawValue:))
+    #endif
+
+    @ViewBuilder private var appRoot: some View {
+        #if DEBUG
+        if let scenario = Self.streamScrollScenario {
+            StreamScrollFixture.Launch(scenario: scenario)
+        } else {
+            RootView()
+        }
+        #else
+        RootView()
+        #endif
+    }
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            appRoot
                 #if os(iOS)
                 .personaCallCover() // the call to Persona's page and the bar back to it (#9290, CallScreen.swift)
                 .urgentCallCover() // an answered urgent call's page, over everything (UrgentCallView.swift)
@@ -25,6 +41,9 @@ struct PersonaApp: App {
                 .modifier(TreeSwapFlip()) // `-swapTreeAway YES` (#2836)
                 .overlay { HomeGalleryOverlay() } // `-showHomeWidgets YES`: every widget, every size (docs/apple/home-widgets.md)
                 .overlay { ButtonContrastOverlay() } // `-showButtonContrast YES`: secondary buttons on every surface (#6157)
+                #endif
+                #if os(iOS)
+                .modifier(WorkspacePresenter())
                 #endif
                 .environment(model)
                 // A link to one of Persona's pages opens in the app on every screen that has no link handling of its own
@@ -61,6 +80,7 @@ struct PersonaApp: App {
                     }
                     #if os(iOS)
                     if ShortcutCallbacks.shared.handle(url) { return } // a shortcut Persona ran came back (#2283)
+                    if let action = HomeQuickAction(url: url) { model.openHomeQuickAction(action); return }
                     #endif
                     if Modules.registry.handle(url) { return } // a module's own URL, as the Meta AI app's callback (docs/apple/ios.md, "Modules")
                     #if os(iOS)
@@ -76,10 +96,11 @@ struct PersonaApp: App {
                     if SentSettingsLink.matches(url) { model.openSentRecords(); return }
                     if let link = ProviderImportLink.text(url) { model.openProviderImport(link); return } // a gateway's or a shared provider import link (#5428)
                     if IPhoneSetupLink.matches(url) { model.openIPhoneSetup(); return }
-                    // The web sign-in page's code, read by the Camera app: only the scanner in Settings › Advanced › Devices & Pairing › Devices
-                    // approves a browser (#10293), so a link says where to scan it and does nothing else.
+                    // The web sign-in page's code, read by the Camera app: the in-app scanner on the Settings root
+                    // ("Scan to sign in on the web", #26595; the Devices page keeps the same entry) approves a
+                    // browser (#10293), so this link only says where to scan it and does nothing else.
                     if BrowserLoginLink.matches(url) {
-                        model.toast = Toast(String(localized: "To sign in a browser, scan its code in Settings › Advanced › Devices & Pairing › Devices › Scan Browser Sign-in Code."))
+                        model.toast = Toast(String(localized: "To sign in a browser, open Settings › Scan to sign in on the web and scan its code there."))
                         return
                     }
                     #if os(iOS)
@@ -153,6 +174,9 @@ struct PersonaApp: App {
                 Task { await HealthIntakeSync.shared.refresh(model: model) }
                 SiriCalls.askOnce(paired: model.hub != nil) // a build with app.siri_calls only (#9290)
                 BackgroundLocation.shared.cameToFront() // offers Always once after a read refused in the background
+                // A system call this app or an earlier process of it left on the call UI (the in-call screen, the Dynamic
+                // Island) ends now (#28350); with nothing left over no call manager is made.
+                PersonaCalls.shared.recoverLeftovers()
                 #endif
             } else if new == .background {
                 #if os(iOS)
@@ -176,7 +200,7 @@ struct PersonaApp: App {
                 QuickAction.publish() // the home screen menu with the conversations' titles as they are now (#2191)
                 RecordingDayCatchUp.scheduleIfNeeded() // transcribe and upload the day's backlog while charging
                 #endif
-                CacheBudget.runOnce() // chat pictures, Feishu media and WebKit's cache back under their budgets (#8341)
+                CacheBudget.trimIfNeeded() // keep chat media and WebKit caches bounded on background transitions
             }
         }
         #if os(visionOS)
@@ -355,6 +379,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #if os(iOS)
         // `-openMeetingsPage YES`: the Meetings page in front (with `-openSpeechSetup YES|key`, the hub's speech setup over it).
         if d.bool(forKey: "openMeetingsPage") { MeetingRecorder.openRecordings() }
+        // `-openPublishedPages YES`: Published Pages in front (with `-showPublishedPagesDeleteConfirm YES`, its delete confirmation).
+        if d.bool(forKey: "openPublishedPages") { AppModel.shared.showShellPage(.publishedPages) }
         #endif
         // "machine/session", or "group|machine/session" for another group.
         if let open = d.string(forKey: "openSession") {
@@ -442,6 +468,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #if DEBUG
         RecordingSamples.showMeetingIfAsked() // `-showMeetingSample recording|paused|interrupted|minutes|pending|overview`
         #if os(iOS)
+        RecordingSamples.installArtifactSampleIfAsked() // `-showArtifactSample full|legacy|after|readonly|readonly-overview`
+        #endif
+        #if os(iOS)
         MeetingReminders.showIfAsked() // `-showMeetingReminder start|open`, after the made-up meetings are cleared
         #endif
         #if os(iOS)
@@ -472,7 +501,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let config = UISceneConfiguration(name: nil, sessionRole: session.role)
-        if session.role == .windowApplication { config.delegateClass = QuickActionSceneDelegate.self }
+        if session.role == .windowApplication {
+            let delegateClass: AnyClass = QuickActionSceneDelegate.self
+            config.delegateClass = delegateClass
+        }
         return config
     }
     #endif
@@ -664,6 +696,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let endMeeting = MeetingGuardPush.endRequest(category: response.notification.request.content.categoryIdentifier,
                                                      action: action, info: info)
         let endMeetingRouting = endMeeting == nil ? [:] : MeetingGuardPush.routing(info) // its hub, as Sendable strings
+        let workspaceRoute = action == UNNotificationDefaultActionIdentifier && ref == nil && !extensionNotice
+            ? WorkspaceRoute.notification(info) : nil
         #endif
         let pushedLink = PushLink.url(info) // the page the push opens (#19126)
         let noteID = response.notification.request.identifier
@@ -753,6 +787,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     let model = AppModel.shared
                     model.openExternal(machineID: ref.machine, sessionID: ref.session, group: ref.sourceGroup(model), latestAnswer: ixID == nil)
                 }
+                #if os(iOS)
+                if let workspaceRoute {
+                    WorkspaceStore.shared.openNotification(workspaceRoute, origin: waterOrigin, model: AppModel.shared)
+                }
+                #endif
                 done()
             }
         }

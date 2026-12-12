@@ -34,6 +34,8 @@ type Launcher struct {
 	// PromptOptional: a Codex launcher this node starts with no first message too (docs/integrations/codex.md
 	// "Starting without a first message"). Older nodes leave it out: their Codex starts need the first message.
 	PromptOptional bool `json:"prompt_optional,omitempty"`
+	// ReadonlyUnsupported reports a Codex launcher whose arguments conflict with a read-only start.
+	ReadonlyUnsupported bool `json:"readonly_unsupported,omitempty"`
 	// RunHere: a Codex launcher this node starts in a shell pane the user picked (Run Agent Here) and never closes or
 	// queues that pane for cleanup when the start fails (#5504; docs/integrations/terminal.md, section 21). Older
 	// nodes leave it out: Run Agent Here offers them Claude Code only.
@@ -70,6 +72,11 @@ type Launcher struct {
 	// BuiltinCompanion: this runtime launcher is backed by the node's own built-in Antigravity companion (wrapping the
 	// local `agy` CLI), not an external runtime. Set only by the node when the verified built-in companion registers.
 	BuiltinCompanion bool `json:"builtin_companion,omitempty"`
+	// ModelRun: an API purpose's model.run may run on this runtime launcher: the node answers it with its own local
+	// CLI (docs/assistant/model-config.md "Running API purposes on a launcher"). Set only by the node, for the built-in
+	// Antigravity companion's launcher and for an external Antigravity companion's that is the node's own local agy
+	// sign-in (#28936). Older nodes leave it out: BuiltinCompanion alone then says it.
+	ModelRun bool `json:"model_run,omitempty"`
 	// RemoteAgent: an Antigravity CLI launcher whose conversations run on remote agents (`agy --remote-agent`): the
 	// node's built-in agy-remote-cli row, or a wrapper or alias that passes the flag (docs/integrations/launchers.md
 	// "Work agents: pi, the Cursor CLI, the Antigravity CLI"). It starts only in a terminal pane: never on a companion,
@@ -208,11 +215,40 @@ type LocalCLIDefault struct {
 	Orchestrator   *OrchestratorConfig `json:"orchestrator,omitempty"`
 }
 
+// EffortRuleMode declares how clients determine selectable thinking efforts for models in a LauncherModels catalog:
+//   - "any":    a model's listed efforts, or all standard levels when a model does not list any
+//   - "listed": only the efforts explicitly listed on the selected model (none when empty)
+//   - "none":   this launcher does not accept a thinking effort
+type EffortRuleMode string
+
+const (
+	EffortRuleAny    EffortRuleMode = "any"
+	EffortRuleListed EffortRuleMode = "listed"
+	EffortRuleNone   EffortRuleMode = "none"
+)
+
+// EffortID names a selectable thinking effort level on the wire (e.g. "minimal", "low", "medium", "high", "xhigh", "max").
+type EffortID string
+
+// ModelEffortOption is one selectable thinking effort advertised by the server for an AgentModel, in display order
+// (weakest first). When picking this effort runs a distinct concrete model ID (for example Cursor effort variants
+// folded into one row), Model names that concrete ID; empty means the row's own ID is used.
+type ModelEffortOption struct {
+	ID    EffortID `json:"id"`
+	Model string   `json:"model,omitempty"`
+}
+
 // LauncherModels is what a launcher's agent offers in its /model menu, for "New agent"'s model picker
 // (node/launcher_models.go). No models: its agent has no list to ask for (a compatible CLI, a runtime's).
 type LauncherModels struct {
 	Agent  string       `json:"agent"`
 	Models []AgentModel `json:"models"`
+	// ModelPolicy is how this launcher's channel treats models not in Models: "fixed" (listed models only) or
+	// "passthrough" (any model ID accepted; Models are recommendations). Omitted by older nodes/hubs.
+	ModelPolicy ModelPolicyMode `json:"model_policy,omitempty"`
+	// EffortRule declares how clients determine selectable efforts for models in Models ("any", "listed", or "none").
+	// Optional for backward compatibility: when omitted, clients fall back to their legacy per-agent rule.
+	EffortRule EffortRuleMode `json:"effort_rule,omitempty"`
 	// Locked: why a model picked here would not reach the agent (the launcher fixes its own --model); empty: it would.
 	Locked string `json:"locked,omitempty"`
 	// SupportsStartModel: the node verified a new native omp session can take a model in this host.
@@ -248,6 +284,10 @@ type AgentModel struct {
 	// Efforts: the thinking efforts it takes, weakest first; none: no effort setting.
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
+	// EffortOptions: ordered server-supplied thinking effort choices for this model, each optionally naming the concrete
+	// model ID run when that effort is selected. Clients display these verbatim when present without deriving per-agent
+	// effort rules; older clients continue reading Efforts and EffortModels.
+	EffortOptions []ModelEffortOption `json:"effort_options,omitempty"`
 	// ServiceTiers: the speed choices this model natively advertises (Codex's serviceTiers), unchanged.
 	ServiceTiers []ServiceTier `json:"service_tiers,omitempty"`
 	// Custom: an id the user typed that the agent's own list does not have, remembered on the hub for this machine

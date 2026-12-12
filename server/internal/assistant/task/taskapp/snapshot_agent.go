@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,16 +32,7 @@ func SetSnapshotAgent(task *prompts.SnapshotTask, last proto.Session, now time.T
 		}
 	}
 	task.Workflows = SnapshotRunningWorkflows(last, now)
-	task.Plan = SnapshotAgentPlan(last)
-}
-
-// SnapshotAgentPlan is c's own task list as the snapshot tells it, nil when it keeps none (docs/integrations/agent-goal.md "Plan").
-func SnapshotAgentPlan(c proto.Session) *prompts.SnapshotAgentPlan {
-	p := c.Plan
-	if p == nil || p.Total == 0 {
-		return nil
-	}
-	return &prompts.SnapshotAgentPlan{Done: p.Done, Total: p.Total, Current: textfmt.Clip(textfmt.OneLine(p.Current), 60)}
+	task.Plan = livesnapshot.Plan(last)
 }
 
 // SnapshotRunningWorkflows are c's background workflow runs still running, as the snapshot tells them (#2935).

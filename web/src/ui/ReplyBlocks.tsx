@@ -1,7 +1,8 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { copyText, cx } from "./atoms";
 import { Icon } from "./icons";
+import { clipboardHtml, copyRichClipboard } from "./richClipboard";
 
 /** The reply around these blocks is still being written: its quotes do not fold yet (they would fold and open as the
  *  words came). Markdown provides it. */
@@ -40,20 +41,87 @@ export function copyInlineCode(e: React.MouseEvent<HTMLElement> | React.Keyboard
 /** About four lines of a quote show while it is folded. */
 const FOLD_PX = 104;
 
+/** Read the mounted body even when CSS clips it. Markdown's DOM marks hard breaks and block boundaries explicitly,
+ *  so the same text is available with or without a layout engine. */
+function quoteText(root: Element): string {
+  const parts: string[] = [];
+  let inline = "";
+  const block = (text: string, gap = "\n\n") => {
+    if (!text) return;
+    if (parts.length) parts.push(gap);
+    parts.push(text);
+  };
+  const flush = () => {
+    block(inline.replace(/ +/g, " ").replace(/ *\n */g, "\n").trim());
+    inline = "";
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      inline += (node.nodeValue ?? "").replace(/[\t\n\f\r ]+/g, " ");
+      return;
+    }
+    if (!(node instanceof Element) || node.matches("button, [data-code-bar], [data-code-notice], [aria-hidden='true']")) return;
+    if (node.localName === "br") {
+      inline += "\n";
+    } else if (node.localName === "pre") {
+      flush();
+      block((node.textContent ?? "").replace(/\n$/, ""));
+    } else if (node.matches("p, blockquote, h1, h2, h3, h4, h5, h6")) {
+      flush();
+      block(quoteText(node));
+    } else if (node.matches("ol, ul")) {
+      flush();
+      const items = [...node.children].filter((item): item is HTMLLIElement => item instanceof HTMLLIElement);
+      const ordered = node instanceof HTMLOListElement ? node : undefined;
+      let number = ordered?.reversed && !ordered.hasAttribute("start") ? items.length : ordered?.start ?? 1;
+      const lines = items.map((item) => {
+        if (ordered && item.hasAttribute("value")) number = item.value;
+        const marker = ordered ? `${number}. ` : "- ";
+        number += ordered?.reversed ? -1 : 1;
+        return marker + quoteText(item).replace(/\n(?=.)/g, `\n${" ".repeat(marker.length)}`);
+      });
+      block(lines.join("\n"), root.localName === "li" ? "\n" : "\n\n");
+    } else if (node instanceof HTMLTableElement) {
+      flush();
+      block(Array.from(node.rows, (row) => Array.from(row.cells, quoteText).join("\t")).join("\n"));
+    } else {
+      node.childNodes.forEach(walk);
+    }
+  };
+  root.childNodes.forEach(walk);
+  flush();
+  return parts.join("");
+}
+
 /** A reply's quote, as Telegram draws it (#2984): a bar in the accent on the left of a faint accent card, a quote mark
- *  at its top right (styles.css `.prose-j blockquote`). A long one is folded to about four lines, fading out; a click on
- *  it opens it, its chevron folds it again. */
-export function ReplyQuote({ children }: { children?: ReactNode }) {
+ *  at its top right that gives way to Copy. A long reply quote folds to about four lines and opens on a click. */
+export function ReplyQuote({ children, foldable = true }: { children?: ReactNode; foldable?: boolean }) {
   const streaming = useContext(ReplyStreaming);
   const body = useRef<HTMLDivElement>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
+  const [copied, setCopied] = useState(false);
   const [long, setLong] = useState(false);
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     const el = body.current;
-    if (el) setLong(el.scrollHeight > FOLD_PX + 24);
-  }, [children]);
-  const folds = long && !streaming;
+    if (el && foldable) setLong(el.scrollHeight > FOLD_PX + 24);
+  }, [children, foldable]);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  const folds = foldable && long && !streaming;
   const folded = folds && !open;
+  const copyLabel = t("ui-markdown.copy_quote");
+  const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const el = body.current;
+    if (!el) return;
+    const text = quoteText(el).replace(/^\n+|\n+$/g, "");
+    if (!text.trim()) return;
+    const ok = await copyRichClipboard({ text, html: clipboardHtml(el) });
+    if (!ok || body.current !== el) return;
+    window.clearTimeout(copyTimer.current);
+    setCopied(true);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
   return (
     <blockquote className="relative" data-reply-quote>
       <div
@@ -64,7 +132,19 @@ export function ReplyQuote({ children }: { children?: ReactNode }) {
       >
         {children}
       </div>
-      <Icon name="quote" size={14} className="absolute top-2 right-2 text-accent-ink" aria-hidden />
+      <button
+        type="button"
+        aria-label={copyLabel}
+        title={copyLabel}
+        onClick={handleCopy}
+        className={cx("top-1 right-1 flex size-6 touch-hit items-center justify-center rounded-chip bg-surface shadow-btn hover:bg-hover-2",
+          copied ? "text-green" : "text-ink-3 hover:text-ink focus-visible:text-ink")}
+        data-quote-copy
+        data-copied={copied ? "" : undefined}
+      >
+        <Icon name={copied ? "check" : "copy"} size={14} />
+      </button>
+      <Icon name="quote" size={14} className="quote-mark pointer-events-none absolute top-2 right-2 text-accent-ink" />
       {folds && (
         <button
           type="button"

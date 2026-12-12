@@ -37,6 +37,15 @@ const busHTTPLimit = 32 << 20
 var hopHeaders = map[string]bool{"Connection": true, "Keep-Alive": true, "Te": true, "Trailer": true, "Transfer-Encoding": true,
 	"Upgrade": true, "Proxy-Authorization": true, "Proxy-Connection": true, "Content-Length": true}
 
+// strippedRelayHeaders are never forwarded from callers: only the authenticated hub supplies caller metadata,
+// and hub credentials (Authorization, Cookie, CSRF tokens) never leave the hub boundary.
+var strippedRelayHeaders = []string{
+	"Authorization", "Cookie", "X-Persona-Csrf", compat.HeaderName("X-Persona-CSRF"),
+	assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
+	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
+	assistantwire.UIPlacementHubHeader,
+}
+
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
 func (h *Hub) forwardHTTP(w http.ResponseWriter, r *http.Request, id string) {
 	h.relayHTTP(w, r, id, false, false)
@@ -67,12 +76,21 @@ func readRelayed(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 }
 
 func relayLimit(r *http.Request) int64 {
+	if isUIPlacementsRoute(r.Pattern) {
+		return assistantwire.UIPlacementBodyMax
+	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
 		case assistantwire.StarredImportPath, assistantwire.StarredImportPreviewPath:
 			return assistantwire.StarredImportBodyMax
 		case assistantwire.AiSearchPath:
 			return assistantwire.AiSearchBodyMax
+		case assistantwire.ModelOverrideResetPath:
+			return assistantwire.ModelOverrideResetBodyMax
+		case assistantwire.ModelOverrideRestorePath:
+			return assistantwire.ModelOverrideRestoreBodyMax
+		case assistantwire.ModelSwitchAllPath:
+			return assistantwire.ModelSwitchAllBodyMax
 		}
 	}
 	return busHTTPLimit
@@ -257,9 +275,8 @@ func readsBusReply(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // decodeBusReplyGzip restores identity before any headers are committed. A partial response's range is in encoded
-// bytes, and a bodyless response has no gzip member to decode.
-func decodeBusReplyGzip(res *assistantwire.HTTPResponse) error {
-	h := http.Header(res.Header)
+// bytes, and a bodyless response has no gzip member to decode. h must already be canonicalized.
+func decodeBusReplyGzip(res *assistantwire.HTTPResponse, h http.Header) error {
 	codings := h.Values("Content-Encoding")
 	if len(codings) != 1 || !strings.EqualFold(strings.TrimSpace(codings[0]), "gzip") ||
 		len(res.Body) == 0 || res.Status == http.StatusPartialContent || h.Get("Content-Range") != "" {
@@ -286,6 +303,7 @@ func decodeBusReplyGzip(res *assistantwire.HTTPResponse) error {
 	if tag := h.Get("ETag"); tag != "" && !strings.HasPrefix(tag, "W/") {
 		h.Set("ETag", "W/"+tag)
 	}
+	res.Header = h
 	res.Body = body
 	return nil
 }
@@ -297,7 +315,7 @@ func relayQuery(raw string) string {
 	kept := parts[:0]
 	for _, part := range parts {
 		key, _, _ := strings.Cut(part, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil && decoded == "token" {
+		if decoded, err := url.QueryUnescape(key); err == nil && (decoded == "token" || decoded == urlSignParam) {
 			continue
 		}
 		kept = append(kept, part)
@@ -332,32 +350,25 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		writeBodyErr(w, err, err)
 		return
 	}
-	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: relayQuery(r.URL.RawQuery), Header: make(map[string][]string, len(r.Header)+2), Body: body}
-	readReply := readsBusReply(w, r)
-	// Check actual size too: an upload without a declared length may still go through http.request_streamed.
-	// Body readers always get identity bytes, independently of the app's encoding negotiation.
-	req.AcceptBodyGzip = !admin && !large && len(body) < bodyStreamMin && encodable(r) &&
-		(readReply || acceptsGzip(r.Header.Values("Accept-Encoding")))
-	for k, v := range r.Header {
-		name := http.CanonicalHeaderKey(k)
-		if hopHeaders[name] {
-			continue
-		}
-		switch name {
-		case "Authorization", "Cookie", assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
-			assistantwire.DeviceNameHeader, http.CanonicalHeaderKey(assistantwire.DeviceIDHeader), assistantwire.ClientHeader, assistantwire.PersonHeader:
-			continue // only the authenticated hub supplies caller metadata
-		}
-		req.Header[k] = v
+	hdr := assistantwire.CanonicalizeHeader(r.Header)
+	acceptsClientGzip := acceptsGzip(hdr.Values("Accept-Encoding"))
+	for name := range hopHeaders {
+		hdr.Del(name)
+	}
+	for _, name := range strippedRelayHeaders {
+		hdr.Del(name)
+	}
+	if isUIPlacementsRoute(r.Pattern) {
+		hdr.Set(assistantwire.UIPlacementHubHeader, h.hubID())
 	}
 	ctx := r.Context()
 	p := principalOf(ctx)
 	set := func(key, value string) {
 		if value != "" {
-			req.Header[key] = []string{value}
+			hdr.Set(key, value)
 		}
 	}
-	req.Header[assistantwire.RoleHeader] = []string{p.Role}
+	hdr.Set(assistantwire.RoleHeader, p.Role)
 	set(assistantwire.DeviceNameHeader, p.Name)
 	set(assistantwire.DeviceIDHeader, originDeviceID(ctx))
 	if rc := requestClientOf(ctx); rc.Platform != "" {
@@ -365,17 +376,23 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		if rc.Version != "" {
 			v += "/" + rc.Version
 		}
-		req.Header[assistantwire.ClientHeader] = []string{v}
+		hdr.Set(assistantwire.ClientHeader, v)
 	}
 	if personSent(ctx) { // and whether a person's own app asks: what may change a held message (#10661)
-		req.Header[assistantwire.PersonHeader] = []string{"1"}
+		hdr.Set(assistantwire.PersonHeader, "1")
 	}
 	if admin {
-		req.Header[assistantwire.AdminHeader] = []string{"1"}
+		hdr.Set(assistantwire.AdminHeader, "1")
 	}
 	if p.Role == roleExtension {
 		set(assistantwire.ExtensionHeader, p.Extension)
 	}
+	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: relayQuery(r.URL.RawQuery), Header: hdr, Body: body}
+	readReply := readsBusReply(w, r)
+	// Check actual size too: an upload without a declared length may still go through http.request_streamed.
+	// Body readers always get identity bytes, independently of the app's encoding negotiation.
+	req.AcceptBodyGzip = !admin && !large && len(body) < bodyStreamMin && encodable(r) &&
+		(readReply || acceptsClientGzip)
 	req.ModeActor = modesActor(ctx)
 	req.OwnerAnswer = devicewire.IsOwnerAnswer(ctx)
 	req.ClarificationProof = clarificationRequestProof(ctx)
@@ -438,8 +455,10 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("the manager answered HTTP status %d", res.Status))
 		return
 	}
-	if readReply || !acceptsGzip(r.Header.Values("Accept-Encoding")) {
-		if err := decodeBusReplyGzip(&res); err != nil {
+	replyHeader := res.CanonicalHeader()
+	res.Header = replyHeader
+	if readReply || !acceptsClientGzip {
+		if err := decodeBusReplyGzip(&res, replyHeader); err != nil {
 			if capture, ok := w.(*bufferedWriter); ok {
 				capture.busDecodeFailed = true
 			}
@@ -455,10 +474,13 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		return
 	}
 	w = h.relayConversationWriter(w, r, id)
-	for k, v := range res.Header {
-		if name := http.CanonicalHeaderKey(k); !hopHeaders[name] {
+	for name, v := range replyHeader {
+		if !hopHeaders[name] {
 			w.Header()[name] = v
 		}
+	}
+	if signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", signedNoStoreHeader)
 	}
 	if res.Status >= http.StatusBadRequest && strings.HasPrefix(r.URL.Path, "/api/v1/machines/") && strings.HasSuffix(r.URL.Path, "/deploy") {
 		res.Body = localizedDeploymentError(h.requestLang(r), res.Body)
@@ -515,7 +537,7 @@ func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 	err := json.Unmarshal(params, &p)
 	if err == nil {
 		var event managerBroadcast
-		event.typ, event.data, err = h.rewriteManagerMessage(c.managerID(), p.Message)
+		event.typ, event.data, err = h.rewriteBusMessage(c, p.Message)
 		if err == nil {
 			// A single oversized projection occupies the entire byte budget.
 			event.weight = min(int64(len(event.data)), int64(h.busMaxMessage()))

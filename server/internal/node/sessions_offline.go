@@ -1,10 +1,10 @@
 package node
 
 import (
-	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -14,16 +14,39 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 const offlineWindow = 7 * 24 * time.Hour
 
+const (
+	// offlineCacheTTL is how long the offline transcript list is reused on a normal machine.
+	offlineCacheTTL = 20 * time.Second
+	// offlineCacheMaxTTL bounds the adaptive extension: a very slow scan must not make the list stale for minutes.
+	offlineCacheMaxTTL = 2 * time.Minute
+)
+
+// offlineRefreshTTL paces full rescans by their measured cost. A fixed short TTL lets a scan that takes longer than
+// the TTL be immediately repeated by the next list rebuild (pollAgents builds the list every second): on a machine
+// with thousands of automation-generated transcripts that becomes a near-continuous filesystem walk and parse,
+// saturating the node. Reuse the result for at least the scan's own duration (capped) so a slow scan cannot chain
+// back-to-back, while keeping the 20s freshness floor on ordinary machines.
+func offlineRefreshTTL(lastScan time.Duration) time.Duration {
+	ttl := offlineCacheTTL
+	if lastScan > ttl {
+		ttl = lastScan
+	}
+	if ttl > offlineCacheMaxTTL {
+		ttl = offlineCacheMaxTTL
+	}
+	return ttl
+}
+
 var offlineCache struct {
 	sync.Mutex
-	at   time.Time
-	home string // whose scan it is: another node's (tests run many in one process) scans its own
-	list []proto.Session
+	at      time.Time
+	scanDur time.Duration // wall cost of the last full refresh, drives offlineRefreshTTL
+	home    string        // whose scan it is: another node's (tests run many in one process) scans its own
+	list    []proto.Session
 	// parents: the desktop app's side sessions and the sessions that started them, read with the scan
 	// (claudeDesktopIndex.parents, linkSideSessions); replaced whole, never changed in place.
 	parents map[string]string
@@ -38,11 +61,12 @@ var offlineCache struct {
 }
 
 // appendOffline appends to dst the recent transcripts without a live agent, straight into the caller's list (sessionList's);
-// the directory scan is cached for 20s.
+// the directory scan is cached, with a refresh interval that grows with the scan's own cost (see offlineRefreshTTL).
 func (n *Node) appendOffline(dst []proto.Session, live map[string]bool) []proto.Session {
 	offlineCache.Lock()
 	defer offlineCache.Unlock()
-	if time.Since(offlineCache.at) > 20*time.Second || offlineCache.home != n.offlineCacheKey() {
+	if time.Since(offlineCache.at) > offlineRefreshTTL(offlineCache.scanDur) || offlineCache.home != n.offlineCacheKey() {
+		started := time.Now()
 		offlineCache.list = n.scanOffline()
 		desktop := readClaudeDesktopIndex(n.home) // its files were just read: unchanged ones are not parsed again
 		offlineCache.parents, offlineCache.origins = desktop.parents, desktop.origins
@@ -59,6 +83,7 @@ func (n *Node) appendOffline(dst []proto.Session, live map[string]bool) []proto.
 			}
 		}
 		offlineCache.archived = archived
+		offlineCache.scanDur = time.Since(started)
 		offlineCache.at, offlineCache.home = time.Now(), n.offlineCacheKey()
 	}
 	for i := range offlineCache.list {
@@ -69,9 +94,13 @@ func (n *Node) appendOffline(dst []proto.Session, live map[string]bool) []proto.
 	return dst
 }
 
+// maxRuntimeKeepSessions caps the kept session list forwarded to runtime companions.
+const maxRuntimeKeepSessions = 512
+
 // setKept replaces the sessions that are always listed; the next list has them. A runtime's session ("agy-<uuid>")
-// is one too: its rows are bounded by the same keep (agyassistants_bound.go, agy_idle_compact.go).
-func (n *Node) setKept(ids []string) {
+// is one too: its rows are bounded by the same keep (agyassistants_bound.go, agy_idle_compact.go) and forwarded to
+// connected runtimes so their recent-session caps do not evict active conversations.
+func (n *Node) setKept(ids []string) bool {
 	m := map[string]bool{}
 	for _, id := range ids {
 		if validID(id) || runtimeSessionID(id) {
@@ -79,9 +108,34 @@ func (n *Node) setKept(ids []string) {
 		}
 	}
 	n.mu.Lock()
+	changed := n.kept == nil || !maps.Equal(n.kept, m)
 	n.kept = m
+	rh := n.runtimeHost
 	n.mu.Unlock()
 	forgetOfflineScan()
+	if changed && rh != nil {
+		rh.setKeepSessions(n.keptSessionList())
+	}
+	return changed
+}
+
+// keptSessionList returns a deterministic, bounded slice of the node's kept session IDs.
+func (n *Node) keptSessionList() []string {
+	n.mu.Lock()
+	if len(n.kept) == 0 {
+		n.mu.Unlock()
+		return nil
+	}
+	out := make([]string, 0, len(n.kept))
+	for id := range n.kept {
+		out = append(out, id)
+	}
+	n.mu.Unlock()
+	slices.Sort(out)
+	if len(out) > maxRuntimeKeepSessions {
+		out = out[:maxRuntimeKeepSessions]
+	}
+	return out
 }
 
 // offlineDesktop is what the last offline scan of this node's home read of the desktop app's index: the side sessions'
@@ -175,13 +229,12 @@ func (n *Node) scanOffline() []proto.Session {
 	n.mu.Lock()
 	forked := maps.Clone(n.forked) // "Branch to New Chat"'s copies (fork.go)
 	n.mu.Unlock()
-	own := n.lazyOwnPersona() // this node's assistant directories, under every spelling of its data directory (#22961)
-	persona := n.personaProjectDirs()
 	unlisted := n.runtimes.unlistedTranscripts() // sessions of a runtime's own that it no longer lists (runtimeunlisted.go)
 	// The desktop app's sessions as its sidebar lists them (claudedesktop.go).
 	desktop := readClaudeDesktopIndex(n.home)
 	desktopProjects := map[string]string{}
 	ownedOnly := n.personaStartedSessionsOnly.Load()
+	elig := n.newEligCtx(keep, forked, unlisted, desktop)
 	for _, p := range files {
 		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
 		if !validID(id) || n.isRoundFork(id) {
@@ -201,18 +254,18 @@ func (n *Node) scanOffline() []proto.Session {
 			(st.Size() < 2048 && !forked[id] && (!ownedOnly || !n.state.ownsLaunch(id)))) {
 			continue
 		}
-		if own().assistantProject(filepath.Base(filepath.Dir(p))) {
+		// Whether p is this node's own assistant conversation, another platform's run (agentfilters.go) or a
+		// program's one-shot run (`claude -p`, claude_oneshot.go) — those go before the newest are counted: hundreds
+		// a day would crowd out the user's own, unless the desktop app's sidebar lists the transcript: a session New
+		// Agent starts there is written by `claude -p` and taken over by the app (claudedesktop_new.go), and says
+		// only sdk-cli until the app ends a turn in it (#15522). agent_session_eligible.go.
+		base := filepath.Base(filepath.Dir(p))
+		assistant, ok := n.claudeCandidateAllowed(elig, id, base, p, st, inDesktop)
+		if !ok {
+			continue
+		}
+		if assistant {
 			cands = append(cands, cand{p, st, assistants})
-			continue
-		}
-		// Another platform's runs (agentfilters.go) go before the newest are counted: hundreds a day would crowd out
-		// the user's own. So do a program's one-shot runs (`claude -p`, claude_oneshot.go), unless the desktop app's
-		// sidebar lists the transcript: a session New Agent starts there is written by `claude -p` and taken over by the
-		// app (claudedesktop_new.go), and says only sdk-cli until the app ends a turn in it (#15522).
-		if !forked[id] && n.agentFiltered("claude", p) {
-			continue
-		}
-		if !forked[id] && !unlisted[id] && !inDesktop && n.oneShotRun(id, filepath.Base(filepath.Dir(p)), p, st, persona) {
 			continue
 		}
 		if inDesktop { // counted on their own: they neither take the others' 80 nor are pushed out by them
@@ -247,49 +300,11 @@ func (n *Node) scanOffline() []proto.Session {
 			continue
 		}
 		m := n.meta(c.path, c.st)
-		if isLauncherCheckRun(c.path, m) {
-			continue // a launcher health check's run, a hundred a day on each computer: no session of the user's (#2959)
-		}
-		if m.surface == transcript.SurfaceDesktop && !keep[id] && !forked[id] && desktop.gone(id, c.st.ModTime()) {
-			continue // a session deleted in the desktop app: its entry is gone, its transcript stays (claudedesktop.go, #8314)
-		}
-		// Where the session is: an assistant conversation's start directory, before the filters look at it. A desktop
-		// app's session whose transcript says nothing yet (it just began, or went on in a new transcript) has the
-		// directory and the title its entry gives.
-		title, cwd := m.title, m.cwd
-		if about, ok := desktop.about[id]; ok {
-			title, cwd = cmp.Or(title, about.title), cmp.Or(cwd, about.cwd)
-		}
-		cwd = n.assistantHome(id, cwd)
-		if c.count == assistants && !identity.IsAssistantDir(cwd) && !identity.InSpace(cwd) {
-			base := filepath.Base(filepath.Dir(c.path))
-			if dir := n.assistantDirOfProject(base); dir != "" {
-				cwd = dir
-			} else if !isMeetingRoomProject(base) {
-				if strings.HasSuffix(base, "-health") {
-					cwd = identity.HealthDir(n.home)
-				} else if strings.HasSuffix(base, "-assistant") {
-					cwd = identity.AssistantDir(n.home)
-				}
-			}
-		}
-		if !n.sessionScopeAllows(cwd) {
-			continue
-		}
-		// Another Persona's assistant conversation on this computer: its own node lists it to its own hub (#22961).
-		if n.foreignAssistantRow(id, "", cwd, own) {
-			continue
-		}
-		// A blocked Agent folder never takes the assistant's own conversations or the sessions the hub keeps out, at
-		// rest as in the live list (sessions.go); a blocked Claude config folder still does here.
-		if n.restBlocked(id, cwd, keep) {
-			continue
-		}
-		// Sessions that never produced output (hook probes): small files read whole with no title and no words. A bigger
-		// one only had its tail read, and a tail of tool calls under one huge line says nothing; the main conversation is
-		// listed whatever its tail holds. Dropping it left the app and the web with no session for the main chat, and its composer
-		// disabled (#1163: its last turn stopped mid tool call, under a 377 KB line).
-		if m.lastText == "" && m.lastTextAt.IsZero() && m.title == "" && !keep[id] && !forked[id] && c.count != desktopOnes && c.count != desktopFolded && c.st.Size() <= quickTail {
+		// Whether the transcript belongs in this node's Agent work at all, and where it is listed: a launcher health
+		// check's run, a session deleted in the desktop app, a directory outside this node's scope or blocked, and
+		// another Persona's assistant conversation on this computer are all left out here (agent_session_eligible.go).
+		title, cwd, ok := n.claudeAgentEligible(elig, id, c.path, c.st, m, c.count == assistants, c.count == desktopOnes || c.count == desktopFolded)
+		if !ok {
 			continue
 		}
 		n.setPath(id, c.path)
@@ -299,7 +314,7 @@ func (n *Node) scanOffline() []proto.Session {
 			Subagents: subagentsIn(id, filepath.Join(strings.TrimSuffix(c.path, ".jsonl"), "subagents")),
 			LastText:  snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		n.setSessionContext(&s, m)
 		m.turnErr.set(&s) // Preserve the full gateway error and its reset after the terminal Agent exits.
 		s.ModelFallback = m.modelFallback
@@ -309,6 +324,7 @@ func (n *Node) scanOffline() []proto.Session {
 		if m.agentIntroduced {
 			s.SetAgentIntroduced(true)
 		}
+		n.orcaHeads.note(id, m.first, c.path) // a worker Orca dispatched (orcaworkers.go)
 		n.decorateClaudeDesktop(&s, desktop, desktopProjects)
 		out = append(out, s)
 		shown[id] = true
@@ -379,12 +395,12 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 			SessionID: c.id, Title: m.title, Cwd: c.cwd, Status: proto.StatusOffline, Model: m.model, Agent: "codex",
 			LastText: snippet(m.lastText), UpdatedAt: lastUsed(m, c.st), Rev: c.st.Size(),
 		}
-		s.Activity, s.ActivityAt = m.activityOf()
+		m.putActivity(&s)
 		setContext(&s, m)
 		s.ModelFallback = m.modelFallback
 		s.PermissionMode, s.Effort = n.currentModes(c.id, m)
 		untitled(&s, m)
-		n.decorate(&s)
+		n.decorateIn(&s, pass)
 		out = append(out, s)
 	}
 	return out
@@ -429,11 +445,18 @@ func (n *Node) assistantHome(id, cwd string) string {
 	return cwd
 }
 
+var formerProjectPrefix = sync.OnceValue(func() string {
+	return "-" + nonAlnum.ReplaceAllString(compat.StateDir, "-")
+})
+
+var meetingProjectMarkers = sync.OnceValue(func() [2]string {
+	return [2]string{"--persona-guest-meeting-", formerProjectPrefix() + "-guest-meeting-"}
+})
+
 // isMeetingRoomProject: base is the projects folder of a meeting room's directory (guest-meeting/<recording id> in the
 // node's state directory, either spelling).
 func isMeetingRoomProject(base string) bool {
-	former := "-" + nonAlnum.ReplaceAllString(compat.StateDir, "-")
-	for _, mark := range []string{"--persona-guest-meeting-", former + "-guest-meeting-"} {
+	for _, mark := range meetingProjectMarkers() {
 		if i := strings.LastIndex(base, mark); i >= 0 && uuidRe.MatchString(base[i+len(mark):]) {
 			return true
 		}

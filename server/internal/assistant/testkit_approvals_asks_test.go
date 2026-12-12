@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -27,6 +28,17 @@ import (
 // Test helpers of the approvals_asks tests that tests in other files also use. A testkit_*_test.go file
 // holds helpers only (no Test, Benchmark, Fuzz or Example functions) and carries no shard
 // build tag, so every shard build of this package compiles it.
+
+func answerOutboundSettingsCard(s *Service, id string, owner bool, answer string) *httptest.ResponseRecorder {
+	ctx := context.Background()
+	if owner {
+		ctx = devicewire.WithOwnerAnswer(ctx)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/interactions/"+id+"/resolve", strings.NewReader(answer))
+	w := httptest.NewRecorder()
+	s.fleetHandler(s).ServeHTTP(w, r)
+	return w
+}
 
 type preparedTestResult struct {
 	out approvalops.Outcome
@@ -418,13 +430,11 @@ func newRouteEnvBuilt(t *testing.T, st Store, leaders bool, server func(convs []
 	if server != nil {
 		server(convs)
 	}
-	ft.sessions("server", convs...)
-	f.setSessions("server", convs...)
+	ft.listed("server", convs...)
 	agents := []proto.Session{
 		{SessionID: "worker-1", MachineID: "mac", Title: "修登录", Cwd: "/code/app", Status: proto.StatusBlocked, UpdatedAt: time.Now().UTC()},
 		{SessionID: "worker-2", MachineID: "mac", Title: "补测试", Cwd: "/code/app", Status: proto.StatusBlocked, UpdatedAt: time.Now().UTC()}}
-	ft.sessions("mac", agents...)
-	f.setSessions("mac", agents...)
+	ft.listed("mac", agents...)
 	supervisor := "conv1"
 	setSettings(t, s, func(v *Settings) {
 		v.Main, v.MachineID = "conv1", "server"
@@ -593,8 +603,7 @@ func (e *routeEnv) supervisorState(main, lead string) {
 	convs := []proto.Session{
 		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: main},
 		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: lead}}
-	e.sessions("server", convs...)
-	e.f.setSessions("server", convs...)
+	e.listed("server", convs...)
 }
 
 const askUserArgs = `{"why_owner":"priority","questions":[{"question":"Push it to beta?","options":[{"label":"Yes"},{"label":"No"}]}]}`
@@ -1016,4 +1025,32 @@ func requestTestSetup(t *testing.T, env *todoEnv) Todo {
 	env.f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
 	setSettings(t, env.s, func(settings *Settings) { settings.Main = "conv1" })
 	return env.create("Search")
+}
+
+type toolSendResult struct {
+	out string
+	err error
+}
+
+func startMessageSendCard(t *testing.T, s *Service, machine, session, raw string) (proto.Interaction, <-chan toolSendResult) {
+	t.Helper()
+	done := make(chan toolSendResult, 1)
+	go func() {
+		out, err := s.runTool(context.Background(), machine, session, "message_send", json.RawMessage(raw))
+		done <- toolSendResult{out, err}
+	}()
+	card, ok := awaitCard(s)
+	if !ok {
+		t.Fatal("missing message_send card")
+	}
+	return card, done
+}
+
+// lastAudit is the last sent-as-user row the store kept, with its let_through.
+func (st *outboundMemoryStore) lastAudit() (db.SentAsUser, map[string]string) {
+	st.auditMu.Lock()
+	defer st.auditMu.Unlock()
+	var lt map[string]string
+	_ = json.Unmarshal(st.audit[len(st.audit)-1].LetThrough, &lt)
+	return st.audit[len(st.audit)-1], lt
 }

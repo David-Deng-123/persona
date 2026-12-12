@@ -1,6 +1,8 @@
 package launch
 
 import (
+	"slices"
+
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/domainkit/fail"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
@@ -219,10 +221,11 @@ func (b LauncherBinding) WithDefaultEffort(effort Effort) LauncherBinding {
 // MachinePairOffer holds the live/cached model catalog observed on one computer for one (runtime, channel) pair.
 // The zero MachinePairOffer is unset; only NewMachinePairOffer makes one.
 type MachinePairOffer struct {
-	runtime RuntimeName
-	channel ChannelName
-	state   CatalogState
-	offers  ModelOfferList
+	runtime        RuntimeName
+	channel        ChannelName
+	state          CatalogState
+	offers         ModelOfferList
+	runtimeAliases ModelQueryList
 }
 
 // NewMachinePairOffer builds a validated per-machine (runtime, channel) live catalog snapshot.
@@ -240,6 +243,13 @@ func NewMachinePairOffer(
 		return out.Err(invalidParts(parts))
 	}
 	return out.Ok(MachinePairOffer{runtime: runtime, channel: channel, state: state, offers: offers})
+}
+
+// WithRuntimeAliases attaches the names the pair's runtime resolves itself on this computer and the catalog pins to
+// no model (ModelCandidatesBuilder.WithRuntimeAliases).
+func (o MachinePairOffer) WithRuntimeAliases(aliases ModelQueryList) MachinePairOffer {
+	o.runtimeAliases = aliases
+	return o
 }
 
 // UnhealthyPair marks one (optional runtime, channel) pair on a computer as actively failing (same source as
@@ -268,6 +278,14 @@ func (u UnhealthyPair) matches(r RuntimeName, c ChannelName) bool {
 	return unwrapRuntimeName(u.runtime) == r
 }
 
+// LauncherAliasList holds launcher aliases. The zero LauncherAliasList is empty.
+type LauncherAliasList struct{ launcherAliasList []LauncherAlias }
+
+// NewLauncherAliasList makes an independent copy of the launcher aliases.
+func NewLauncherAliasList(items []LauncherAlias) LauncherAliasList {
+	return LauncherAliasList{launcherAliasList: slices.Clone(items)}
+}
+
 // MachineFact captures one computer's live readiness, installed runtimes, ready/not-logged-in channels, pools, catalogs, and unhealthy pairs.
 // The zero MachineFact is unset; only MachineFactBuilder.Build makes one.
 type MachineFact struct {
@@ -281,6 +299,7 @@ type MachineFact struct {
 	pools               PoolNameList
 	pairOffers          MachinePairOfferList
 	unhealthyPairs      UnhealthyPairList
+	readonlyUnsupported LauncherAliasList
 }
 
 // MachineFactBuilder builds a MachineFact. The zero MachineFactBuilder is an incomplete builder that Build refuses.
@@ -339,6 +358,13 @@ func (b MachineFactBuilder) WithPairOffers(offers MachinePairOfferList) MachineF
 func (b MachineFactBuilder) WithUnhealthyPairs(unhealthy UnhealthyPairList) MachineFactBuilder {
 	m := b.machineFactBuilder
 	m.unhealthyPairs = unhealthy
+	return MachineFactBuilder{machineFactBuilder: m}
+}
+
+// WithReadonlyUnsupported sets the launchers that cannot enforce read-only on this computer.
+func (b MachineFactBuilder) WithReadonlyUnsupported(aliases LauncherAliasList) MachineFactBuilder {
+	m := b.machineFactBuilder
+	m.readonlyUnsupported = aliases
 	return MachineFactBuilder{machineFactBuilder: m}
 }
 
@@ -686,15 +712,6 @@ func (f LaunchFacts) findLauncher(alias LauncherAlias) (LauncherBinding, bool) {
 		}
 	}
 	return LauncherBinding{}, false
-}
-
-func (f LaunchFacts) launcherAliasFor(runtime RuntimeName, channel ChannelName) opt.Option[LauncherAlias] {
-	for _, b := range f.launchers.launcherBindingList {
-		if b.runtime == runtime && b.channel == channel {
-			return opt.Some(b.alias)
-		}
-	}
-	return opt.None[LauncherAlias]()
 }
 
 func (f LaunchFacts) findMachine(id agentref.MachineID) (MachineFact, bool) {

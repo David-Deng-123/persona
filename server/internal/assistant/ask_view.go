@@ -2,9 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -58,10 +55,10 @@ func (s *Service) ixRoute(ctx context.Context, ix proto.Interaction) assistantwi
 	return out
 }
 
-// ixSensitive protects automatic broadcasts when a card is sensitive or its attached evidence cannot be tagged in full.
+// ixSensitive protects automatic broadcasts when a card is sensitive or its supporting content cannot be tagged in full.
 func (s *Service) ixSensitive(ctx context.Context, ix proto.Interaction) bool {
 	text := interactionText(ix)
-	return (len(ix.ContextView) > 0 && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
+	return ((len(ix.ContextView) > 0 || ix.HasQuestionBody()) && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
 }
 
 // ixState is the core's live record of interaction id: ended (interaction.ended came, maybe while its card was
@@ -100,17 +97,6 @@ func (s *Service) interactionRuns(ix proto.Interaction) (private, topic *channel
 	return private, topic
 }
 
-// dotJoin joins the parts that are not empty with " · ".
-func dotJoin(parts ...string) string {
-	var out []string
-	for _, p := range parts {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return strings.Join(out, " · ")
-}
-
 // ixTask is the task ix's agent works on as the cards name it: its direction and title; "" when it works on none. same:
 // the agent's own title is the task's, so the label is the direction alone, to go before the agent. A card closing after
 // its task ended or its session moved on keeps the task it was posted for when that name is available.
@@ -132,33 +118,6 @@ func (s *Service) ixTask(ctx context.Context, ix proto.Interaction) (label strin
 		return direction, true
 	}
 	return direction + task, false
-}
-
-// jsonStrings are the string values in raw (a tool's input, its secrets already redacted), not its keys or braces.
-func jsonStrings(raw string) []string {
-	var v any
-	if json.Unmarshal([]byte(raw), &v) != nil {
-		return nil
-	}
-	var out []string
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case string:
-			out = append(out, v)
-		case []any:
-			for _, e := range v {
-				walk(e)
-			}
-		case map[string]any:
-			keys := slices.Sorted(maps.Keys(v))
-			for _, k := range keys {
-				walk(v[k])
-			}
-		}
-	}
-	walk(v)
-	return out
 }
 
 // pendingQuestion is one line saying what a pending interaction waits for; "" when it says nothing.

@@ -20,6 +20,8 @@ import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.generated.TodoCounts
 import persona.core.contracts.generated.TodoBoardProjection
 import persona.core.contracts.generated.TodoChildSummary
+import persona.core.contracts.generated.TodoClosedCursor
+import persona.core.contracts.generated.TodoSharedBlocker
 import persona.core.contracts.generated.TodoSummary
 import persona.core.contracts.generated.TodoWait
 
@@ -52,6 +54,10 @@ data class PlanTask(
     val queue: TaskStartQueue? = null,
     /** Optional reasoning effort override carried by planned tasks and second-opinion drafts. */
     val effort: String? = null,
+    /** The hub's resolved launch, available before the session appears. */
+    val resolved: TaskResolvedLaunch? = null,
+    /** Candidate chosen by hubs that publish dispatch metadata. */
+    val dispatch: TaskDispatch? = null,
 ) {
     val placementWait get() = queue?.takeIf { it.key == "pending_placement" }?.reason?.takeIf(String::isNotBlank)
     /** The directory's last part: how the user names a project. */
@@ -60,6 +66,19 @@ data class PlanTask(
 
 @Serializable
 data class TaskStartQueue(val key: String? = null, val reason: String = "")
+
+@Serializable
+data class TaskResolvedLaunch(
+    val agent: String? = null,
+    val runtime: String? = null,
+    @SerialName("legacy_launcher") val legacyLauncher: String? = null,
+    val preset: String? = null,
+    @SerialName("requested_preset") val requestedPreset: String? = null,
+    @SerialName("preset_display_name") val presetDisplayName: String? = null,
+)
+
+@Serializable
+data class TaskDispatch(val tier: String? = null, val launcher: String? = null)
 
 @KeepGeneratedSerializer
 @Serializable(with = TaskPlanSerializer::class)
@@ -415,6 +434,7 @@ data class TodoPRStatus(
     val checks: String = "",
     val conflicts: Boolean = false,
     @WireTime @SerialName("checked_at") val checkedAt: String? = null,
+    val title: String? = null,
 )
 
 /**
@@ -607,14 +627,14 @@ fun todoHandOffPrompt(title: String, notes: String, instruction: String): String
 @Serializable(with = TodosResponseSerializer::class)
 data class TodosResponse(val todos: List<Todo> = emptyList())
 
-/**
- * Streaming wire envelope for `GET /api/v1/todos` (complete or paginated with `?limit`/`?cursor`).
- * Uses the generated serializer so the whole payload is never materialized into a `JsonObject` DOM;
- * each [Todo] element still decodes through [TodoSerializer].
- */
 /** Hub hello capability announcing every manager attaches server-authoritative `view` and `counts` to to-do reads. */
 const val TODO_VIEW_FEATURE = "todo_view"
 
+/**
+ * Streaming wire envelope for `GET /api/v1/todos` (complete, bounded by closed rows, or paginated).
+ * Uses the generated serializer so the whole payload is never materialized into a `JsonObject` DOM;
+ * each [Todo] element still decodes through [TodoSerializer].
+ */
 @Serializable
 data class TodosPageResponse(
     val todos: List<Todo> = emptyList(),
@@ -623,7 +643,15 @@ data class TodosPageResponse(
     @SerialName("boards_by_manager") val boardsByManager: Map<String, TodoBoardProjection>? = null,
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("has_more") val hasMore: Boolean? = null,
+    @SerialName("shared_blockers") val sharedBlockers: List<TodoSharedBlocker>? = null,
+    @SerialName("closed_cursors") val closedCursors: Map<String, TodoClosedCursor>? = null,
+    @SerialName("closed_next_cursor") val closedNextCursor: String? = null,
+    @SerialName("closed_has_more") val closedHasMore: Boolean? = null,
 )
+
+/** A single to-do's row, streamed without decoding the detail's rounds and results. */
+@Serializable
+data class TodoItemRead(val todo: Todo? = null)
 
 /** A lifecycle card's stable identity; incremental feeds upsert these without replacing the held set. */
 @Serializable
@@ -706,7 +734,8 @@ data class AssistantSurfaceStreamEvent(
 ) : ServerEvent
 
 object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerializer()) {
-    override fun serialize(encoder: Encoder, value: PlanTask) = super.serialize(encoder, value.copy(brief = null, queue = null))
+    override fun serialize(encoder: Encoder, value: PlanTask) =
+        super.serialize(encoder, value.copy(brief = null, queue = null, resolved = null, dispatch = null))
 }
 object TaskPlanSerializer : WireSerializer<TaskPlan>(TaskPlan.generatedSerializer())
 object FeedItemSerializer : WireSerializer<FeedItem>(FeedItem.generatedSerializer())

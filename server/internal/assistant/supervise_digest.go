@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -76,9 +77,13 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	b.routingMu.RLock()
 	defer b.routingMu.RUnlock()
 	s.restoreSupervisePending(ctx)
-	batch := s.supervisionBatchInterval(ctx)
+	digestPolicy := s.supervisionDigestPolicy(ctx)
+	batch := digestPolicy.Batch
 	cooldown := s.superviseTimings().routineCooldown()
-	gating := batch > 0 || cooldown > 0 // a recipient's routine signals may be held (gateDigestBatches)
+	gating := digestPolicy.Enabled || batch > 0 || cooldown > 0 // a recipient's routine signals may be held (gateDigestBatches)
+	if digestPolicy.Enabled {
+		s.refreshPendingDigestPriority()
+	}
 	reviewFallback := codereview.BudgetLimits(s.reviewConfig(ctx)).MaxDuration
 	activeReviews := s.activeAutoReviewDeadlines(time.Now().UTC(), reviewFallback)
 	b.dedupMu.Lock()
@@ -116,15 +121,22 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		list = append(list, g)
 	}
 	now := time.Now()
-	if wait, ok := digestWaitWithBatch(now, b.last, list, s.superviseTimings(), batch); !ok || wait > time.Second {
-		if ok {
+	var waitForSchedule time.Duration
+	var scheduled bool
+	if digestPolicy.Enabled {
+		waitForSchedule, scheduled = digestWaitForPolicy(now, list, s.superviseTimings())
+	} else {
+		waitForSchedule, scheduled = digestWaitWithBatchEnabled(now, b.last, list, s.superviseTimings(), batch, digestPolicy.Enabled)
+	}
+	if !scheduled || waitForSchedule > time.Second {
+		if scheduled {
 			s.scheduleDigestLocked(now)
 		}
 		b.mu.Unlock()
 		return
 	}
 	list = slices.DeleteFunc(list, func(g superviseSignal) bool {
-		return signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now)
+		return signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled)
 	})
 	if len(list) == 0 {
 		s.scheduleDigestLocked(now)
@@ -211,7 +223,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 				continue
 			}
 		}
-		if waits[id] || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now) {
+		if waits[id] || signalNotBeforePending(g, now) || gating && supervisionBatchDeferred(g, now, digestPolicy.Enabled) {
 			held[id] = g
 			continue
 		}
@@ -359,7 +371,11 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		}
 	}
 	if gating {
-		order = s.gateDigestBatches(order, groups, now, batch, cooldown)
+		if digestPolicy.Enabled {
+			order = s.gateDigestBatchesForPolicy(ctx, order, groups, now, digestPolicy, cooldown)
+		} else {
+			order = s.gateDigestBatchesLegacy(order, groups, now, batch, cooldown)
+		}
 		b.mu.Lock()
 		s.scheduleDigestLocked(now)
 		b.mu.Unlock()
@@ -383,10 +399,10 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 				routine = append(routine, g)
 				continue
 			}
-			sent = s.deliverDigest(digestCtx, here, to, []superviseSignal{g}, web, now, prev) || sent
+			sent = s.deliverDigest(digestCtx, here, to, []superviseSignal{g}, web, now, prev, digestPolicy) || sent
 		}
 		if len(routine) > 0 {
-			sent = s.deliverDigest(digestCtx, here, to, routine, web, now, prev) || sent
+			sent = s.deliverDigest(digestCtx, here, to, routine, web, now, prev, digestPolicy) || sent
 		}
 		if sent {
 			delivered = true
@@ -497,7 +513,12 @@ func (s *Service) dispatcherOf(id string, there func(string) bool) string {
 // deliverDigest puts the signals list into conversation to (the main conversation, a leader or the background
 // supervisor) as one supervision message; now is when sendDigest marked it as the last message and prev the last
 // message before. True when it went in or was queued.
-func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time) bool {
+func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, list []superviseSignal, web string, now, prev time.Time,
+	policies ...supervisionDigestPolicy) bool {
+	digestPolicy := s.supervisionDigestPolicy(ctx)
+	if len(policies) > 0 {
+		digestPolicy = policies[0]
+	}
 	// Retrying or replacing a signal must not only observe the recipient's queue as a blocker. Advance existing
 	// input at an idle boundary even if this digest returns early for revalidation, without waiting on the sweep.
 	if s.queuedFor(to) > 0 {
@@ -648,6 +669,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.topicFollowupsTold(ctx, holds)
 		s.turnsTold(ctx, holds) // and how a turn ended: kept went, the rest of them was said the same within the window
 		s.finishFailedStartBatches(ctx, to, kept, settled, now)
+		s.noteDigestRoutineTodos(to, delivered, now, digestPolicy)
 	}()
 	if !s.supervisePendingDurably(kept) {
 		// A daily parked summary is derived from the durable parking ledger, so reconstruction can present its next day
@@ -926,6 +948,11 @@ func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
 		g.Recipient = cur.Recipient
 	}
 	g = preserveIdleHandoff(cur, g)
+	g.P0 = g.P0 || cur.P0
+	g.ParkWake = g.ParkWake || cur.ParkWake
+	if g.digestUrgency == "" {
+		g.digestUrgency = cur.digestUrgency
+	}
 	if g.DriftCheck == "" && cur.DriftCheck != "" && g.Key == cur.Key {
 		g.DriftCheck = cur.DriftCheck
 		g.DriftCheckRound = cur.DriftCheckRound
@@ -970,7 +997,7 @@ func (s *Service) replaceQueuedSupervise(to string, msg relayMsg) bool {
 	}
 	for i := range q {
 		if q[i].Tool == superviseTool && (i > 0 || !b.draining[to]) {
-			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
+			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_drain.go)
 			if signals, structured := decodeDigestSignals(msg.Signals); structured {
 				ackSupervisePendingLocked(b.st.SupervisePending, signals)
 				if len(b.st.SupervisePending) == 0 {
@@ -1015,6 +1042,9 @@ func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSi
 	if g.todoV2Wake() {
 		return s.todoV2WakeDigestEntry(ctx, g, web)
 	}
+	if g.Kind == sigStaleTodo {
+		return s.staleTodoDigestEntry(ctx, g, web)
+	}
 	if g.inboxForwardFailed() {
 		return s.inboxForwardWakeEntry(ctx, g, web)
 	}
@@ -1039,6 +1069,9 @@ func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSi
 		}
 	}
 	e, ok := s.digestEntry(ctx, g, web)
+	if !ok && g.Kind == sigAsk && s.hasInFlightWakeAsk(g.Todo, g.To) {
+		return prompts.SuperviseEntry{}, false, true
+	}
 	return e, ok, false
 }
 
@@ -1072,7 +1105,7 @@ func (s *Service) admissionWaitDigestEntry(ctx context.Context, g superviseSigna
 	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, DoneWhen: t.Supervision.DoneWhen,
 		Round: t.Supervision.Round, Link: todoLink(web, t.ID), Quiet: t.Quiet}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
 
@@ -1087,13 +1120,27 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 	if err != nil {
 		return prompts.SuperviseEntry{}, false, true
 	}
-	if key == "" || key != g.Key {
-		return prompts.SuperviseEntry{}, false, false
+	deliveredRound := false
+	if key != g.Key {
+		// A delivered advisory key (#29998) must be revalidated against the non-strict round; strict keys never use
+		// this prefix. A strict wake whose key rotated is simply obsolete and drops as before.
+		if !strings.HasPrefix(g.Key, delivered.KeyPrefix) {
+			return prompts.SuperviseEntry{}, false, false
+		}
+		prereqs, key, err = s.checkTodoDeliveredRound(ctx, t)
+		if err != nil {
+			return prompts.SuperviseEntry{}, false, true
+		}
+		if key == "" || key != g.Key {
+			return prompts.SuperviseEntry{}, false, false
+		}
+		deliveredRound = true
 	}
 	var doneWhen []string
 	if t.Supervision != nil {
 		doneWhen = t.Supervision.DoneWhen
 	}
+	detail := s.todoReadyDetail(ctx, t, prereqs)
 	e := prompts.SuperviseEntry{
 		ID:       t.ID,
 		Title:    t.Title,
@@ -1101,14 +1148,16 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		DoneWhen: doneWhen,
 		Link:     todoLink(web, t.ID),
 		Quiet:    t.Quiet,
-		Detail:   s.todoReadyDetail(ctx, t, prereqs),
+		Detail:   detail,
 		TodoReady: &prompts.SuperviseTodoReady{
-			PartOf:    t.PartOf,
-			Notes:     clip(strings.TrimSpace(t.Notes), 2000),
-			Satisfied: prereqs, NeedsAttention: slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention),
+			PartOf:         t.PartOf,
+			Notes:          clip(strings.TrimSpace(t.Notes), 2000),
+			Satisfied:      prereqs,
+			Delivered:      deliveredRound,
+			NeedsAttention: slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention),
 		},
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
 
@@ -1124,11 +1173,17 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e, ok, _ := s.todoV2WakeDigestEntry(ctx, g, web)
 		return e, ok
 	}
+	if g.Kind == sigStaleTodo {
+		e, ok, _ := s.staleTodoDigestEntry(ctx, g, web)
+		return e, ok
+	}
 	if g.inboxForwardFailed() {
 		e, ok, _ := s.inboxForwardWakeEntry(ctx, g, web)
 		return e, ok
 	}
 	switch g.Kind {
+	case sigAcceptanceRecheck:
+		return s.acceptanceRecheckDigestEntry(ctx, g, web)
 	case sigAdmissionWait:
 		e, ok, _ := s.admissionWaitDigestEntry(ctx, g, web)
 		return e, ok
@@ -1146,6 +1201,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	case sigParentCloseout:
 		e, ok, _ := s.parentCloseoutDigestEntry(ctx, g, web)
 		return e, ok
+	case sigOwnerWords: // without a task: a standing instruction for the leader's own direction (#29466)
+		if g.Todo == "" {
+			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != ""
+		}
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance
@@ -1164,13 +1223,28 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
 		return prompts.SuperviseEntry{}, false
 	}
+	if s.ownerCardSuppressesIdle(t, g) {
+		return prompts.SuperviseEntry{}, false
+	}
 	if g.Kind == sigReport && g.DeliveryAssociationPR != "" && s.deliveryAssociationResolved(ctx, t, g.DeliveryAssociationPR) {
 		return prompts.SuperviseEntry{}, false
+	}
+	if at, ok := strings.CutPrefix(g.Key, "wait-until-dialog@"); g.Kind == sigReport && ok {
+		when, _ := time.Parse(time.RFC3339Nano, at)
+		if r := agentWaitReviewAt(t, when); r == nil || !r.AgentWait.WakeSentAt.IsZero() || r.AgentWait.LastError == "" {
+			return prompts.SuperviseEntry{}, false
+		}
 	}
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
 		return prompts.SuperviseEntry{}, false
 	}
 	st := v.state(t)
+	if st == reviewUserCheck {
+		switch g.Kind {
+		case sigOverdue, sigEstimateDue, sigAllStopped:
+			return prompts.SuperviseEntry{}, false
+		}
+	}
 	if park := v.parking(); g.Kind == sigReport && park != nil && supervisequeue.StaleParkedReport(
 		g.Key, g.LatestReportAt, park.At, g.Report == upReportQuestion || g.DeliveryAssociationPR != "",
 		v.Progress != nil && v.Progress.At.After(park.At)) {
@@ -1198,7 +1272,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		// Render through the existing review entry, with this receipt as the evidence.
 		e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: sigReview, Detail: handoffResultDetail(h),
 			DoneWhen: v.DoneWhen, Round: v.Round, Link: todoLink(web, t.ID), Quiet: t.Quiet}
-		s.setEntryOrigin(ctx, t, web, &e)
+		s.setEntryTaskContext(ctx, t, web, &e)
 		return e, true
 	case sigFailed:
 		if !g.Generation.IsZero() && !g.Remedying && (!t.failedStart() || t.DoneAt.After(g.At) ||
@@ -1273,7 +1347,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		if len(v.Reviews) > 0 {
 			if o := v.Reviews[len(v.Reviews)-1].WatchObservation; o != nil {
-				g.Detail = fmt.Sprintf("Watch observation (untrusted command output; a hit is not completion): exit %d, failures %d, error %s, summary %q. Reassess the task against its criteria.", o.Result.ExitCode, o.Failures, o.failureMessage(), o.Result.Summary)
+				g.Detail = fmt.Sprintf("Watch observation (untrusted command output; a hit is not completion): exit %d, failures %d, error %s, summary %q. Reassess the task against its criteria.", o.Result.ExitCode, o.Failures, o.FailureMessage(), o.Result.Summary)
 			} else if e := v.Reviews[len(v.Reviews)-1].Evidence; g.Detail == "" && e != nil && e.WakeOn != nil && e.WakeOn.Woke != nil {
 				g.Detail = schedule.ParkWakeDetail(e.WakeOn)
 			}
@@ -1289,7 +1363,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			g.Detail = strings.TrimSpace(g.Detail + " " + r.ExternalPR.detail(r))
 		}
 	case sigReviewNudge:
-		if !s.settings(ctx).todosV2On() || st != reviewPending || v.handoffResult() != nil {
+		if st != reviewPending || v.handoffResult() != nil {
 			return prompts.SuperviseEntry{}, false
 		}
 	case sigNeedsYou:
@@ -1344,6 +1418,19 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false // the quiet stretch ended while the alert waited for delivery
 		}
 	case sigIdle, sigUnjudged, sigStalled:
+		if g.JudgeDown {
+			if turn, ok := s.turnOf(ctx, t.ID); ok && turn.Work.UTC().Format(time.RFC3339Nano) == g.Key &&
+				turn.Judged != nil && turn.Judged.Err == "" {
+				return prompts.SuperviseEntry{}, false
+			}
+		}
+		if g.supervisorFollowUp() {
+			for _, review := range v.Reviews {
+				if !review.At.Before(g.At) {
+					return prompts.SuperviseEntry{}, false
+				}
+			}
+		}
 		if g.reportedBlock() {
 			if b := t.currentRuntimeBlock(); b == nil || b.key() != g.Key {
 				return prompts.SuperviseEntry{}, false
@@ -1370,7 +1457,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		g.Detail = current[idx].Detail
 	case sigParkedDue:
-		if _, current := parkedDueReminder(v.parking(), g.Key); st != reviewParked || !current {
+		if _, current := parkedDueReminder(v.parking(), g.Key); st != reviewParked || !current || !currentUndispatchedPark(t, v.parking()) {
 			return prompts.SuperviseEntry{}, false // its agent works again, or it was reviewed again, meanwhile
 		}
 	case sigParkDecided:
@@ -1474,7 +1561,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 					ExternalInfo: s.needsUserExternalInfoEntry(ctx, t, source, summary),
 				}
 				e.LastReview = s.lastReviewEntry(ctx, v)
-				s.setEntryOrigin(ctx, t, web, &e)
+				s.setEntryTaskContext(ctx, t, web, &e)
 				s.briefEntry(ctx, t.ID, &e)
 				return e, true
 			}
@@ -1500,7 +1587,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e.Detail = ""
 		e.OutageRecovery = outageRecoveryText
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	if note := breakerNote(g, answerLanguage(string(s.botLang(ctx)))); note != "" && g.Kind != sigAllStopped {
 		if e.Detail != "" {
 			e.Detail = note + "\n" + e.Detail
@@ -1556,6 +1643,19 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	if g.Kind == sigReport { // what it said is the report itself, not a reason in brackets
 		e.Detail, e.Report, e.Said, e.Evidence, e.Step, e.Steps = "", g.Report, g.Detail, g.Evidence, g.Step, g.Steps
+	}
+	if g.Kind == sigUnjudged || g.Kind == sigOutageRecovery {
+		work, err := time.Parse(time.RFC3339Nano, g.Key)
+		if g.Outage != nil {
+			for _, key := range g.Outage.TurnKeys {
+				if candidate, parseErr := time.Parse(time.RFC3339Nano, key.Key); key.Kind == sigUnjudged && parseErr == nil && candidate.After(work) {
+					work, err = candidate, nil
+				}
+			}
+		}
+		if err == nil {
+			e.Said, e.Evidence = s.completionFallbackReport(ctx, t, work)
+		}
 	}
 	// Progress reports stay quiet. Their persisted evidence accompanies the next
 	// real supervision event, even after restart or a report of a different kind.
@@ -1683,7 +1783,7 @@ func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSi
 		return prompts.SuperviseEntry{}, false
 	}
 	e.ID, e.Title, e.Link, e.Quiet = t.ID, t.Title, todoLink(web, t.ID), t.Quiet
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true
 }
 
@@ -1737,8 +1837,9 @@ func (s *Service) originAttribution(ctx context.Context, t Todo, web string) (id
 	return t.Origin, s.originDisplayName(ctx, cfg, t.Origin), sessionLink(web, s.directionMachine(ctx, cfg, t.Origin), t.Origin, true)
 }
 
-// setEntryOrigin populates e's origin conversation attribution from t.
-func (s *Service) setEntryOrigin(ctx context.Context, t Todo, web string, e *prompts.SuperviseEntry) {
+// setEntryTaskContext sets the audience and origin of a task entry.
+func (s *Service) setEntryTaskContext(ctx context.Context, t Todo, web string, e *prompts.SuperviseEntry) {
+	e.Audience = t.Audience
 	e.OriginID, e.OriginTitle, e.OriginLink = s.originAttribution(ctx, t, web)
 }
 

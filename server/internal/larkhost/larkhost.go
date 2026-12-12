@@ -241,6 +241,8 @@ type Chat interface {
 	// (feishu.card_action, or a companion's), action being the owner's action for it; Owner is feishu.owner,
 	// Recalled feishu.recalled and View feishu.view.
 	Message(ctx context.Context, p assistantwire.FeishuMessage) error
+	// Menu takes the owner's press on the bot's menu (feishu.menu), in line with the messages.
+	Menu(ctx context.Context, p assistantwire.FeishuMenu) error
 	Action(ctx context.Context, a *botcard.CardAction, action string) *botcard.CardResponse
 	Owner(ctx context.Context, p assistantwire.FeishuOwner)
 	Recalled(p assistantwire.FeishuRecalled)
@@ -341,7 +343,9 @@ type Host interface {
 	Location(ctx context.Context) *time.Location
 	ClipFallback(text string) string
 	WorkbenchAgents(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent)
-	WorkbenchInbox() []assistantwire.WorkbenchItem
+	// WorkbenchInbox returns the open non-noise Inbox in workbench order; projectLimit controls read-time
+	// task status projection (0 skips projection, >0 projects the first projectLimit items, <0 projects all).
+	WorkbenchInbox(ctx context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem
 	WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool)
 	WorkbenchBoard(ctx context.Context, l i18n.Lang, web string, now time.Time) []assistantwire.WorkbenchBoardRow
 	NextMeeting(ctx context.Context, now time.Time) *assistantwire.WorkbenchMeeting
@@ -438,7 +442,7 @@ type Host interface {
 	EndedText(l i18n.Lang, status, fallback string) string
 	ResolutionText(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string
 	ResolveInteraction(ctx context.Context, id string, r proto.Resolution, action string) (bool, error)
-	ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (bool, error)
+	ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error)
 	ValidateClarifyQuestion(text string) error
 	ClarifyInteraction(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string) (bool, error)
 	ClarifyInteractionAt(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string, expected *time.Time) (bool, error)
@@ -565,6 +569,7 @@ func (None) Message(context.Context, assistantwire.FeishuMessage) error { return
 func (None) DecideTopicTodo(context.Context, channel.Run, string, string) (string, error) {
 	return "", ErrNoChannel
 }
+func (None) Menu(context.Context, assistantwire.FeishuMenu) error { return nil }
 func (None) Action(context.Context, *botcard.CardAction, string) *botcard.CardResponse {
 	return nil
 }

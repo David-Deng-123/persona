@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -18,6 +20,10 @@ import (
 const askLaterContext = `{"title":"Rollout comparison","fallback":"Canary covers one region.","sections":[{"items":[{"type":"text","text":"One region"}]}]}`
 
 var askLaterWithContext = `{"context_view": ` + askLaterContext + `,` + askLaterArgs[1:]
+
+const askLaterBody = "**Rollout draft**\n\nPilot one region."
+
+var askLaterWithBody = strings.Replace(askLaterWithContext, `"header":`, `"body":"**Rollout draft**\n\nPilot one region.","body_format":"markdown","header":`, 1)
 
 // With wait false the card keeps its usual expiry and sends exactly one answer back to the conversation (#4928).
 func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
@@ -42,6 +48,10 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 	got := e.told("c1x1x1")
 	if len(got) != 1 {
 		t.Fatalf("%d messages to the conversation, want 1: %q", len(got), got)
+	}
+	src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]})
+	if src == nil || src.Kind != proto.SourceNotice || !src.OwnerSubscribed || src.OwnerQuoted {
+		t.Fatalf("owner answer lost its provenance in the transcript: %+v", src)
 	}
 	when := ix.CreatedAt.In(e.s.location(context.Background())).Format("01-02 15:04")
 	for _, want := range []string{when, "Merge the release PR now? → Wait", "wait: false"} {
@@ -141,6 +151,9 @@ func TestAskUserNoWaitClosedCardIsToldOnce(t *testing.T) {
 			if !strings.Contains(got[0], "Merge the release PR now?") || !strings.Contains(got[0], "没有得到回答") || strings.Contains(got[0], "→") {
 				t.Fatalf("message:\n%s", got[0])
 			}
+			if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]}); src != nil && src.OwnerSubscribed {
+				t.Fatalf("unanswered close marked as owner-visible: %+v", src)
+			}
 			if list := e.askTodos(); len(list) != 0 {
 				t.Fatalf("to-dos: %+v", list)
 			}
@@ -159,6 +172,9 @@ func TestAskUserNoWaitExpiredCardBecomesATodoAndSaysSo(t *testing.T) {
 	got := e.told("c1x1x1")
 	if len(got) != 1 || !strings.Contains(got[0], todo.ID) || !strings.Contains(got[0], "Merge the release PR now?") {
 		t.Fatalf("told %q", got)
+	}
+	if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]}); src != nil && src.OwnerSubscribed {
+		t.Fatalf("expiry marked as owner-visible: %+v", src)
 	}
 	e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`)
 	waitFor(t, "told the to-do was closed", func() bool { return len(e.told("c1x1x1")) == 2 })
@@ -197,21 +213,39 @@ func TestAskUserNoWaitSaysWhichQuestionsGotNoAnswer(t *testing.T) {
 // reports the same card (same id, so the queue claims it again instead of asking anew), and takes its answer. Once
 // told, the record is gone.
 func TestAskUserNoWaitSurvivesAManagerRestart(t *testing.T) {
-	st := &memStore{}
-	e := newAskTodoEnv(t, st)
-	ix, _ := e.askLater(askLaterWithContext)
-	again := newAskTodoEnv(t, st) // a new manager on the same store
-	qs := again.s.pendingQuestions()
-	if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) || len(qs[0].Questions) != 1 || string(qs[0].ContextView) != askLaterContext {
-		t.Fatalf("the restarted manager reports %+v, want card %s back", qs, ix.ID)
+	check := func(t *testing.T, st Store) {
+		e := newAskTodoEnv(t, st)
+		ix, _ := e.askLater(askLaterWithBody)
+		var savedArgs struct {
+			Questions []map[string]json.RawMessage `json:"questions"`
+		}
+		if err := json.Unmarshal(ix.ToolInput, &savedArgs); err != nil || len(savedArgs.Questions) != 1 ||
+			savedArgs.Questions[0]["body"] != nil || savedArgs.Questions[0]["body_format"] != nil {
+			t.Fatalf("saved arguments should keep the question without a duplicate body: %s, %v", ix.ToolInput, err)
+		}
+		again := newAskTodoEnv(t, st)
+		qs := again.s.pendingQuestions()
+		if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) || len(qs[0].Questions) != 1 {
+			t.Fatalf("the restarted manager reports %+v, want card %s back", qs, ix.ID)
+		}
+		q := qs[0].Questions[0]
+		if q.Question != "Merge the release PR now?" || q.Body != askLaterBody || q.BodyFormat != "markdown" {
+			t.Fatalf("restored question = %+v", q)
+		}
+		view, _, err := wire.ParseContextView(qs[0].ContextView)
+		if err != nil || view.Fallback != "Canary covers one region." {
+			t.Fatalf("restored context_view = %s, %v", qs[0].ContextView, err)
+		}
+		again.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
+		if got := again.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "Merge the release PR now? → Wait") {
+			t.Fatalf("told %q", got)
+		}
+		if qs := newAskTodoEnv(t, st).s.pendingQuestions(); len(qs) != 0 {
+			t.Fatalf("an answered question is back after another restart: %+v", qs)
+		}
 	}
-	again.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
-	if got := again.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "→ Wait") {
-		t.Fatalf("told %q", got)
-	}
-	if qs := newAskTodoEnv(t, st).s.pendingQuestions(); len(qs) != 0 {
-		t.Fatalf("an answered question is back after another restart: %+v", qs)
-	}
+	t.Run("memory", func(t *testing.T) { check(t, &memStore{}) })
+	t.Run("postgres", func(t *testing.T) { check(t, todoTestDB(t)) })
 }
 
 // A card whose time ran out while no manager was there is ended by the next one with a bare dismiss (the history says

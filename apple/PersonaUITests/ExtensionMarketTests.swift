@@ -77,10 +77,7 @@ final class ExtensionMarketTests: XCTestCase {
 
     @MainActor func testInstallFromTheMarket() throws {
         let app = try launch()
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no settings advanced:\n\(app.debugDescription)")
-        let entry = app.settingsAdvancedRow("settings-plugins")
-        XCTAssertTrue(entry.exists, "no settings-plugins:\n\(app.debugDescription)")
-        entry.tap()
+        try app.settingsLegacyIntegrationRow("extensions").tap()
 
         // Extension Market is there: the hub has markets.
         let market = app.buttons["plugins-market"]
@@ -110,7 +107,7 @@ final class ExtensionMarketTests: XCTestCase {
         // The preview: what it may do, then Install.
         let confirm = app.buttons["market-confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), "no preview:\n\(app.debugDescription)")
-        XCTAssertTrue(app.staticTexts["在 hub 机器上运行程序"].exists)
+        XCTAssertTrue(app.staticTexts["在运行 Persona 服务器的电脑上运行程序"].exists)
         shot(app, "preview")
         confirm.tap()
         let remove = app.buttons["market-uninstall"]

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // ---- the Agents business: the manager's (docs/assistant/agent-work.md "Responsibilities") ----
@@ -46,16 +47,42 @@ type AgentsConfig struct {
 // list narrows that scope. PublicURL enables the authenticated HTTP interface.
 // Launch defaults to enabled (nil or true) within the allowed machine scope;
 // set Launch to false to keep A2A messaging while disabling new session launches.
+// PriorityQueue, UrgentInterrupt, and QueueAlertMinutes are opt-in and default
+// off/0 so existing FIFO delivery and silent waiting stay unchanged.
 type A2AConfig struct {
-	Machines  []string `json:"machines,omitzero"`
-	PublicURL string   `json:"public_url,omitempty"`
-	Launch    *bool    `json:"launch,omitempty"`
+	Machines          []string `json:"machines,omitzero"`
+	PublicURL         string   `json:"public_url,omitempty"`
+	Launch            *bool    `json:"launch,omitempty"`
+	PriorityQueue     bool     `json:"priority_queue,omitempty"`
+	UrgentInterrupt   bool     `json:"urgent_interrupt,omitempty"`
+	QueueAlertMinutes int      `json:"queue_alert_minutes,omitempty"`
 }
 
 // LaunchAllowed reports whether A2A may start new subagent sessions in scope (default true).
 func (c A2AConfig) LaunchAllowed() bool { return c.Launch == nil || *c.Launch }
 
+// PriorityQueueEnabled reports whether urgent A2A requests may jump ahead of normal queued tasks.
+func (c A2AConfig) PriorityQueueEnabled() bool { return c.PriorityQueue }
+
+// UrgentInterruptEnabled reports whether authorized urgent A2A requests with interrupt: true
+// may preempt busy non-owner turns.
+func (c A2AConfig) UrgentInterruptEnabled() bool { return c.UrgentInterrupt }
+
+// QueueAlertAfter returns the wait threshold before reminding a queued A2A sender (0 disables alerts).
+func (c A2AConfig) QueueAlertAfter() time.Duration {
+	if c.QueueAlertMinutes <= 0 {
+		return 0
+	}
+	return time.Duration(c.QueueAlertMinutes) * time.Minute
+}
+
 const ScopeA2A = "agents.a2a"
+
+const ReadonlyReportsToolSet = "readonly_reports"
+
+func IsReadonlyReportTool(name string) bool {
+	return name == "a2a_report" || name == "report_to_supervisor"
+}
 
 // A2AToolNames are the A2A tools every session in scope gets, whatever its harness: the node binds their caller
 // (node.callerTools) and the A2A-only catalogs (session MCP tickets, daemons, `personad tool`) keep exactly these.
@@ -237,7 +264,14 @@ const WorkCardTool = "persona_triage"
 // command line of the Claude Agents it starts (--allowedTools), the Paseo bridge for the Agents it creates
 // (integrations/paseo/lib/map.js OWN_TOOLS). Not the phone's tools, the connectors' or dispatch_start / dispatch_read:
 // they act outside Persona, or start and read an Agent on another computer, and still ask.
-var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "todo_visual", "task_plan", "task_review"}
+// AgentCommunicationTool is the outbound exception: every call is bounded by a live owner-confirmed grant on the manager.
+var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "todo_visual", "task_plan", "task_review", AgentCommunicationTool}
+
+// WaitUntilTool lets an opted-in execution Agent yield until a durable external condition or its timeout.
+const WaitUntilTool = "wait_until"
+
+// AgentCommunicationTool uses only the owner-confirmed messaging scope of the verified calling Agent.
+const AgentCommunicationTool = "agent_communication"
 
 // ExpandEventTool reads a payload delivered to the node-verified Persona session.
 const ExpandEventTool = "expand_event"
@@ -247,7 +281,7 @@ const ExpandEventTool = "expand_event"
 // for the agent calling it, so the node names the session of the caller's pane for every one of them (node
 // callerTools). One list for both sides: a tool added here cannot reach the hub without its caller (#9089).
 var AgentToolNames = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "todo_visual",
-	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add"}
+	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", WaitUntilTool}
 
 const (
 	// MethodAgentStartParams: AgentStartParams → {params}: an Agent the app starts (POST /api/v1/sessions), with what
@@ -261,6 +295,8 @@ const (
 	MethodAgentTabName = "agents.tab_name"
 	// MethodAgentManualTitle reads the current user-set title of an Agent.
 	MethodAgentManualTitle = "agents.manual_title"
+	// MethodAgentExternalOrigin records that a non-owner credential (extension or scoped token) started an Agent session.
+	MethodAgentExternalOrigin = "agents.external_origin"
 	// EventAgentTabNameStarted: AgentTabNameStart, one way: a start has its session, so its model name can finish off the caller's path.
 	EventAgentTabNameStarted = "agents.tab_name_started"
 	// EventSessionSeen: SessionSeen, one way: the user looked at a session in an app.
@@ -272,6 +308,30 @@ var AgentTabNameMethod = buswire.Method[AgentTabNameParams, AgentTabNameResult]{
 
 // AgentManualTitleMethod asks the owning manager for an Agent's manual title.
 var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{Name: MethodAgentManualTitle}
+
+// AgentExternalOriginRole classifies a non-owner token role that started an Agent session.
+type AgentExternalOriginRole string
+
+const (
+	AgentExternalRoleExtension AgentExternalOriginRole = "extension"
+	AgentExternalRoleScoped    AgentExternalOriginRole = "scoped"
+)
+
+func (r AgentExternalOriginRole) Valid() bool {
+	return r == AgentExternalRoleExtension || r == AgentExternalRoleScoped
+}
+
+// AgentExternalOriginParams records that a non-owner token started a new Agent session so
+// owner-only drafting tools (such as web_publish) fail closed on externally initiated Agents.
+type AgentExternalOriginParams struct {
+	MachineID wireids.MachineID       `json:"machine_id"`
+	SessionID wireids.SessionID       `json:"session_id"`
+	Role      AgentExternalOriginRole `json:"role"`
+	Extension wireids.ExtensionID     `json:"extension,omitempty"`
+}
+
+// AgentExternalOriginMethod records an externally initiated Agent session with its manager.
+var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, buswire.None]{Name: MethodAgentExternalOrigin}
 
 // AgentManualTitleResult carries the user-set title, or an empty string when there is none.
 type AgentManualTitleResult struct {

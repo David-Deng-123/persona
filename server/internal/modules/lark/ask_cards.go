@@ -27,6 +27,8 @@ const (
 	maxFormQuestions            = 6     // more questions than this are answered in the app (keeps the form under ~200 components)
 	maxFormOptions              = 20    // options shown per question
 	maxQuestionRunes            = 600   // runes of one question's text
+	maxQuestionBodyJSONBytes    = 1200  // serialized text budget per question preview
+	maxQuestionBodiesJSONBytes  = 3600  // serialized text budget across the form
 	maxContextFallbackRunes     = 800   // reserve room in the card for the question and its options
 	maxOptionDescRunes          = 150   // runes of one option's description
 	maxOptionDescBudget         = 800   // runes of all option descriptions of one question
@@ -37,7 +39,7 @@ const (
 	minScreenBytes              = 64    // below this the screen is not what makes the card too big: safeCard's fallback is used
 	maxPermissionReason         = 1000  // runes of a permission's reason
 	maxEditInputRunes           = 1000  // matches botcard.Input max_length (Feishu Card 2.0 input cap)
-	maxCardOutboundMessageBytes = 16000 // matches assistant.maxOutboundMessageBytes for message_send edited text
+	maxCardOutboundMessageBytes = 16000 // matches outboundtext.MaxMessageBytes for message_send edited text
 	maxPlanRunes                = 5000  // runes of a plan shown on its card (clipPlan)
 	maxAnsweredQuestions        = 3     // questions shown on an answered card
 	maxAnsweredQRunes           = 150   // runes per question on an answered card
@@ -92,7 +94,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		}
 		if len(ix.Questions) == 1 && !ix.Questions[0].MultiSelect && len(ix.Questions[0].Options) <= 4 {
 			q := ix.Questions[0]
-			c.Markdown(questionText(l, q))
+			c.Body.Elements = append(c.Body.Elements, questionBlocks(l, q, maxQuestionBodyJSONBytes)...)
 			var bs []botcard.Button
 			submit := botcard.Primary // the card's one primary: the recommended option, else the written answer
 			for _, o := range q.Options {
@@ -121,7 +123,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		} else {
 			var fields []any
 			for i, q := range ix.Questions {
-				fields = append(fields, botcard.MarkdownBlock(questionText(l, q)))
+				fields = append(fields, questionBlocks(l, q, min(maxQuestionBodyJSONBytes, maxQuestionBodiesJSONBytes/len(ix.Questions)))...)
 				var opts []botcard.Option
 				for j, o := range q.Options {
 					if j >= maxFormOptions {
@@ -163,6 +165,9 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 			fmt.Fprintf(&b, "\n%s", botcard.EscapeMarkdown(clip(ix.Reason, maxPermissionReason)))
 		}
 		c.Markdown(b.String())
+		if warnMD := voiceLintHardBlocksMarkdown(l, ix.LintReport); warnMD != "" {
+			c.Markdown(warnMD)
+		}
 		if sum := strings.TrimSpace(ix.Summary); sum != "" {
 			if !v.ExactProposal {
 				sum = clip(sum, 2500)
@@ -175,6 +180,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		} else if in := proto.RedactArgs(ix.ToolInput); in != "" { // a credential's value never goes to the chat (#4734)
 			c.Markdown("```json\n" + strings.ReplaceAll(clip(in, 2500), "```", "'''") + "\n```")
 		}
+		appendVoiceLintSoftCollapsible(l, c, ix.LintReport)
 		if len(ix.Fields) > 0 {
 			if ix.CanClarify && !ix.Private {
 				// Question-only form: no Resolution.Values, Allow or Deny travels with
@@ -189,7 +195,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 			}
 			return safeCard(l, c.Buttons(open), open)
 		}
-		if len(ix.SenderOptions) > 0 || ix.EditableText != "" {
+		if len(ix.SenderOptions) > 0 || ix.EditableText != "" || ix.HasVoiceLintHardBlocks() {
 			renderInteractivePermission(l, c, ix, val)
 			if ix.CanClarify && !ix.Private {
 				c.Form("clarify", []any{botcard.Input("question", "", i18n.T(l, "assistant-feishu_cards.question_placeholder"), false)},
@@ -350,9 +356,9 @@ func defaultAvailableSender(ix proto.Interaction) (proto.SenderOption, bool) {
 }
 
 // permissionAlwaysLabel returns the "Always allow" button label when the interaction supports it,
-// or "" when Always allow must be hidden (including all cards with SenderOptions).
+// or "" when Always allow must be hidden (including all cards with SenderOptions or voice-lint hard blocks).
 func permissionAlwaysLabel(l i18n.Lang, ix proto.Interaction) string {
-	if len(ix.SenderOptions) > 0 {
+	if len(ix.SenderOptions) > 0 || ix.HasVoiceLintHardBlocks() {
 		return ""
 	}
 	// As the app's card (InteractionViews.swift's BUIPermissionForm, web's PermissionCard): Always allow for this session for
@@ -524,6 +530,25 @@ func renderInteractivePermission(l i18n.Lang, c *botcard.Card, ix proto.Interact
 
 	fields = append(fields, botcard.Input("deny_reason", i18n.T(l, "assistant-feishu_cards.deny_reason_label"), i18n.T(l, "assistant-feishu_cards.deny_reason_placeholder"), false))
 
+	if canAllow && ix.HasVoiceLintHardBlocks() {
+		ackSel := botcard.Select(
+			"ack_hard_blocks",
+			i18n.T(l, "assistant-feishu_cards.voice_lint_ack_placeholder"),
+			[]botcard.Option{{Label: i18n.T(l, "assistant-feishu_cards.voice_lint_ack_option"), Value: "ack"}},
+			false,
+		)
+		fields = append(fields, ackSel)
+	}
+	if ix.EditableText != "" || ix.HasVoiceLintHardBlocks() {
+		reasonSel := botcard.Select(
+			"edit_reason",
+			i18n.T(l, "assistant-feishu_cards.edit_reason_placeholder"),
+			editReasonSelectOptions(l),
+			false,
+		)
+		fields = append(fields, reasonSel)
+	}
+
 	var submits []botcard.Button
 	if canAllow {
 		allowExtra := map[string]any{"allow": "1"}
@@ -531,7 +556,9 @@ func renderInteractivePermission(l i18n.Lang, c *botcard.Card, ix proto.Interact
 			allowExtra["edit_input"] = "1"
 		}
 		allowBtn := botcard.Submit(i18n.T(l, "assistant-feishu_cards.allow"), botcard.Primary, "permission_allow", val(allowExtra))
-		if onlyUserAvailable {
+		if ix.HasVoiceLintHardBlocks() {
+			allowBtn = botcard.Confirm(allowBtn, i18n.T(l, "assistant-feishu_cards.voice_lint_confirm_title"), i18n.T(l, "assistant-feishu_cards.voice_lint_confirm_text"))
+		} else if onlyUserAvailable {
 			allowBtn = botcard.Confirm(allowBtn, i18n.T(l, "assistant-feishu_cards.confirm_send_as_user_title"), i18n.T(l, "assistant-feishu_cards.confirm_send_as_user_text"))
 		}
 		submits = append(submits, allowBtn)
@@ -550,6 +577,89 @@ func renderInteractivePermission(l i18n.Lang, c *botcard.Card, ix proto.Interact
 	}
 
 	c.Form("permission", fields, submits...)
+}
+
+func voiceLintHardBlocksMarkdown(l i18n.Lang, report *proto.VoiceLintReport) string {
+	if report == nil || len(report.HardBlocks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "<font color='red'>**%s**</font>",
+		botcard.EscapeMarkdown(i18n.T(l, "assistant-feishu_cards.voice_lint_hard_block_title", i18n.Args{"count": len(report.HardBlocks)})))
+	limit := min(len(report.HardBlocks), 6)
+	for _, hb := range report.HardBlocks[:limit] {
+		msg := strings.TrimSpace(hb.Msg)
+		if msg == "" {
+			msg = string(hb.Code)
+		}
+		fmt.Fprintf(&b, "\n- <font color='red'>%s</font>", botcard.EscapeMarkdown(clip(oneLine(msg), 220)))
+		src := strings.TrimSpace(hb.SourceClause)
+		out := strings.TrimSpace(hb.OutClause)
+		if src != "" || out != "" {
+			var parts []string
+			if src != "" {
+				parts = append(parts, i18n.T(l, "assistant-feishu_cards.voice_lint_source_clause", i18n.Args{"clause": clip(oneLine(src), 140)}))
+			}
+			if out != "" {
+				parts = append(parts, i18n.T(l, "assistant-feishu_cards.voice_lint_out_clause", i18n.Args{"clause": clip(oneLine(out), 140)}))
+			}
+			fmt.Fprintf(&b, "\n  <font color='grey'>%s</font>", botcard.EscapeMarkdown(strings.Join(parts, " → ")))
+		}
+	}
+	if len(report.HardBlocks) > limit {
+		b.WriteString(i18n.T(l, "assistant-feishu_cards.clipped"))
+	}
+	return b.String()
+}
+
+func appendVoiceLintSoftCollapsible(l i18n.Lang, c *botcard.Card, report *proto.VoiceLintReport) {
+	if report == nil || (len(report.SoftHints) == 0 && len(report.AutoFixes) == 0) {
+		return
+	}
+	var lines []string
+	limit := min(len(report.SoftHints), 8)
+	for _, sh := range report.SoftHints[:limit] {
+		msg := strings.TrimSpace(sh.Msg)
+		if msg == "" {
+			msg = string(sh.Code)
+		}
+		lines = append(lines, "- "+botcard.EscapeMarkdown(clip(oneLine(msg), 180)))
+	}
+	if len(report.AutoFixes) > 0 {
+		fixLabels := make([]string, 0, len(report.AutoFixes))
+		for _, fix := range report.AutoFixes {
+			fixLabels = append(fixLabels, botcard.EscapeMarkdown(voiceLintAutoFixLabel(l, fix)))
+		}
+		lines = append(lines, fmt.Sprintf("**%s**: %s",
+			botcard.EscapeMarkdown(i18n.T(l, "assistant-feishu_cards.voice_lint_auto_fixes_heading")),
+			strings.Join(fixLabels, "; ")))
+	}
+	title := i18n.T(l, "assistant-feishu_cards.voice_lint_auto_fixes_heading")
+	if len(report.SoftHints) > 0 {
+		title = i18n.T(l, "assistant-feishu_cards.voice_lint_soft_hints_title", i18n.Args{"count": len(report.SoftHints)})
+	}
+	c.Collapsible(title, strings.Join(lines, "\n"))
+}
+
+func voiceLintAutoFixLabel(l i18n.Lang, code proto.VoiceAutoFixCode) string {
+	switch code {
+	case proto.VoiceAutoFixCodeCjkLatinSpace:
+		return i18n.T(l, "assistant-feishu_cards.voice_lint_auto_fix_cjk_latin_space")
+	case proto.VoiceAutoFixCodeTrailingPeriod:
+		return i18n.T(l, "assistant-feishu_cards.voice_lint_auto_fix_trailing_period")
+	default:
+		return string(code)
+	}
+}
+
+func editReasonSelectOptions(l i18n.Lang) []botcard.Option {
+	return []botcard.Option{
+		{Label: i18n.T(l, "assistant-feishu_cards.edit_reason_too_long"), Value: string(proto.VoiceLintEditReasonTooLong)},
+		{Label: i18n.T(l, "assistant-feishu_cards.edit_reason_tone"), Value: string(proto.VoiceLintEditReasonTone)},
+		{Label: i18n.T(l, "assistant-feishu_cards.edit_reason_fact_error"), Value: string(proto.VoiceLintEditReasonFactError)},
+		{Label: i18n.T(l, "assistant-feishu_cards.edit_reason_overstepped"), Value: string(proto.VoiceLintEditReasonOverstepped)},
+		{Label: i18n.T(l, "assistant-feishu_cards.edit_reason_other"), Value: string(proto.VoiceLintEditReasonOther)},
+	}
 }
 
 // clipPlan is a plan longer than maxPlanRunes cut to its first channel.Split piece, then note. The piece ends at a line
@@ -719,12 +829,20 @@ func firstQuestion(ix proto.Interaction) string {
 	return ""
 }
 
-func questionText(l i18n.Lang, q proto.Question) string {
+func questionBlocks(l i18n.Lang, q proto.Question, bodyBudget int) []any {
 	s := ""
 	if q.Header != "" {
 		s = "**" + botcard.EscapeMarkdown(clip(q.Header, 60)) + "**\n"
 	}
 	s += botcard.EscapeMarkdown(clip(q.Question, maxQuestionRunes))
+	var blocks []any
+	if body := questionBodyText(q, bodyBudget); body != "" {
+		blocks = append(blocks, botcard.MarkdownBlock(s), map[string]any{
+			"tag":  "div",
+			"text": map[string]any{"tag": "plain_text", "content": body},
+		})
+		s = ""
+	}
 	descBudget := maxOptionDescBudget
 	clippedOptions := 0
 	for i, o := range q.Options {
@@ -744,7 +862,26 @@ func questionText(l i18n.Lang, q proto.Question) string {
 	if clippedOptions > 0 {
 		s += i18n.T(l, "assistant-feishu_cards.clipped")
 	}
-	return s
+	if len(blocks) > 0 {
+		s = strings.TrimPrefix(s, "\n")
+	}
+	if s != "" {
+		blocks = append(blocks, botcard.MarkdownBlock(s))
+	}
+	return blocks
+}
+
+// Feishu receives a plain-text excerpt so the preview cannot create mentions, links or media in a decision card.
+func questionBodyText(q proto.Question, budget int) string {
+	body := strings.TrimSpace(q.Body)
+	if q.BodyFormat == "markdown" {
+		body = textfmt.PlainDisplayMarkdown(body)
+	}
+	if body = textfmt.ClipBytes(body, budget); jsonCost(body) > budget {
+		// A byte may need at most six bytes of JSON escaping.
+		body = textfmt.ClipBytes(body, budget/6)
+	}
+	return body
 }
 
 // ixKindTags are the tags that say what an interaction's card is.

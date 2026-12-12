@@ -181,6 +181,8 @@ func (r ResolvedLaunch) Accept(v ResolvedLaunchVisitor) {
 
 func isExplicitSource(s Source) bool { return s != (Source{}) && s.IsExplicit() }
 
+func isPinnedSource(s Source) bool { return isExplicitSource(s) || s == SourcePreset() }
+
 // SameExplicitChoices reports whether r and other agree on every dimension that was explicitly chosen by the caller.
 // Used when re-resolving a persisted launch after live facts change: an explicit drift must fail rather than silently change.
 func (r ResolvedLaunch) SameExplicitChoices(other ResolvedLaunch) bool {
@@ -331,12 +333,17 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 	if !pairNotice.IsNone() {
 		notices = append(notices, unwrapNotice(pairNotice))
 	}
+	legacyLauncher := launcherForPair(machine, rtDecl, chDecl, merged.launcher, finalCap, facts).alias
 
 	// Step 5: Match model via MatchModel.
 	// If a non-explicit default pair was swapped to a fallback pair, discard non-explicit model/effort from the old default.
 	pairSwapped := rtSrc == SourceLauncherDefault() && chSrc == SourceLauncherDefault() &&
 		((!merged.channel.val.IsNone() && unwrapChannelName(merged.channel.val) != chDecl.name) ||
 			(!merged.runtime.val.IsNone() && unwrapRuntimeName(merged.runtime.val) != rtDecl.name))
+	if finalCap == CapabilityReadonly() && !merged.launcher.val.IsNone() && legacyLauncher != merged.launcher.val &&
+		slices.Contains(machine.readonlyUnsupported.launcherAliasList, unwrapLauncherAlias(merged.launcher.val)) {
+		pairSwapped = true
+	}
 	if pairSwapped {
 		if !isExplicitSource(merged.model.src) {
 			merged.model = sourcedModel{}
@@ -351,6 +358,7 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 	finalTier := EdgeTierNative()
 	finalEffortWire := rtDecl.effortVia
 	var modelEfforts EffortList
+	var modelEffortModels EffortModelList
 	modelSrc := merged.model.src
 	resolvedEffort := merged.effort.val
 	effortSrc := merged.effort.src
@@ -367,12 +375,13 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 				return out.Err(matchErr)
 			}
 			// Non-explicit default model cannot run on this machine/pair: replace with pair default and record notice.
-			fbModel, fbWire, fbTier, fbEfforts, fbEffWire, hasFB := fallbackPairModel(candidates, chDecl)
+			fbModel, fbWire, fbTier, fbEfforts, fbEffWire, fbEffModels, hasFB := fallbackPairModel(candidates, chDecl)
 			if hasFB {
 				finalCanonical = opt.Some(fbModel)
 				finalWireModel = opt.Some(fbWire)
 				finalTier = fbTier
 				modelEfforts = fbEfforts
+				modelEffortModels = fbEffModels
 				if fbEffWire != (EffortWire{}) {
 					finalEffortWire = fbEffWire
 				}
@@ -394,6 +403,7 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 			finalWireModel = matched.wireModel
 			finalTier = matched.tier
 			modelEfforts = matched.efforts
+			modelEffortModels = matched.effortModels
 			if matched.effortWire != (EffortWire{}) {
 				finalEffortWire = matched.effortWire
 			}
@@ -410,12 +420,13 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 		}
 	} else {
 		// No model specified in draft/preset/defaults: use channel default model if declared.
-		fbModel, fbWire, fbTier, fbEfforts, fbEffWire, hasFB := fallbackPairModel(candidates, chDecl)
+		fbModel, fbWire, fbTier, fbEfforts, fbEffWire, fbEffModels, hasFB := fallbackPairModel(candidates, chDecl)
 		if hasFB {
 			finalCanonical = opt.Some(fbModel)
 			finalWireModel = opt.Some(fbWire)
 			finalTier = fbTier
 			modelEfforts = fbEfforts
+			modelEffortModels = fbEffModels
 			if fbEffWire != (EffortWire{}) {
 				finalEffortWire = fbEffWire
 			}
@@ -443,29 +454,28 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 		eff := unwrapEffort(resolvedEffort)
 		if eff != EffortAuto() {
 			supported := effectiveSupportedEfforts(modelEfforts, rtDecl.efforts)
+			requireSupported := rtDecl.effortPolicy == EffortPolicyRequireSupported()
 			noEffortSupport := rtDecl.effortVia == EffortWireNone() && finalEffortWire != EffortWireModelSuffix()
+			if requireSupported && finalEffortWire == EffortWireNone() {
+				noEffortSupport = true
+				supported = EffortList{}
+			}
 			unsupportedLevel := len(supported.effortList) > 0 && !containsEffort(supported.effortList, eff)
 			if noEffortSupport || unsupportedLevel {
-				if isExplicitSource(effortSrc) {
-					switch rtDecl.effortPolicy {
-					case EffortPolicyRefuseExplicit():
-						return out.Err(effortUnsupportedFailure{
-							Refusal:   fail.NewRefusal(fail.NewCode("launch.effort.unsupported")),
-							runtime:   rtDecl.name,
-							effort:    eff,
-							supported: supported,
-						})
-					case EffortPolicyPassthroughExplicit():
-						// Keep explicit effort verbatim on the wire for downstream node validation.
-					default:
-						finalEffort = opt.None[Effort]()
-						wireEffort = opt.None[Effort]()
-						notices = append(notices, ResolutionNotice{
-							kind:          NoticeKindDefaultEffortDropped(),
-							droppedEffort: opt.Some(eff),
-						})
-					}
-				} else {
+				switch {
+				case requireSupported || rtDecl.effortPolicy == EffortPolicyRefuseExplicit() && isExplicitSource(effortSrc):
+					return out.Err(effortUnsupportedFailure{
+						Refusal:   fail.NewRefusal(fail.NewCode("launch.effort.unsupported")),
+						runtime:   rtDecl.name,
+						channel:   chDecl.name,
+						model:     finalCanonical,
+						machine:   machine.id,
+						effort:    eff,
+						supported: supported,
+					})
+				case rtDecl.effortPolicy == EffortPolicyPassthroughExplicit() && isExplicitSource(effortSrc):
+					// Keep explicit effort verbatim on the wire for downstream node validation.
+				default:
 					finalEffort = opt.None[Effort]()
 					wireEffort = opt.None[Effort]()
 					notices = append(notices, ResolutionNotice{
@@ -474,8 +484,12 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 					})
 				}
 			} else if finalEffortWire == EffortWireModelSuffix() && !finalWireModel.IsNone() && eff != EffortNone() {
-				baseWire := unwrapModelID(finalWireModel)
-				finalWireModel = opt.Some(ModelID{modelID: baseWire.modelID + "-" + eff.word()})
+				if mapped, ok := modelEffortModels.lookup(eff); ok {
+					finalWireModel = opt.Some(mapped)
+				} else {
+					baseWire := unwrapModelID(finalWireModel)
+					finalWireModel = opt.Some(ModelID{modelID: baseWire.modelID + "-" + eff.word()})
+				}
 				wireEffort = opt.None[Effort]()
 				folded = FoldedYes()
 			}
@@ -532,18 +546,6 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 		effort:     effortSrc,
 		speed:      speedSrc,
 		capability: capSrc,
-	}
-	legacyLauncher := facts.launcherAliasFor(rtDecl.name, chDecl.name)
-	if !merged.launcher.val.IsNone() {
-		alias := unwrapLauncherAlias(merged.launcher.val)
-		if b, ok := facts.findLauncher(alias); ok && b.runtime == rtDecl.name && b.channel == chDecl.name {
-			legacyLauncher = opt.Some(alias)
-		}
-	}
-	if legacyLauncher.IsNone() && chDecl.kind == ChannelKindNative() {
-		if la, lf := outcome.Unpack(ParseLauncherAlias(rtDecl.name.runtimeName)); lf == nil {
-			legacyLauncher = opt.Some(la)
-		}
 	}
 	return out.Ok(ResolvedLaunch{
 		machine:        machine.id,
@@ -703,6 +705,66 @@ func runtimeSupportsCapability(rt RuntimeDecl, cap Capability, promptRO PromptRe
 	return true
 }
 
+type launcherChoice struct {
+	alias    opt.Option[LauncherAlias]
+	readonly Readonly
+}
+
+func (c launcherChoice) blocksReadonly() bool { return c.readonly == ReadonlyUnsupported() }
+
+// launcherForPair selects the legacy launcher that will actually run and records whether its arguments block read-only.
+func launcherForPair(machine MachineFact, rt RuntimeDecl, ch ChannelDecl, asked sourcedLauncher, cap Capability, facts LaunchFacts) launcherChoice {
+	readonly := func(alias LauncherAlias) Readonly {
+		if cap == CapabilityReadonly() && slices.Contains(machine.readonlyUnsupported.launcherAliasList, alias) {
+			return ReadonlyUnsupported()
+		}
+		return ReadonlyEnforced()
+	}
+	if !asked.val.IsNone() {
+		alias := unwrapLauncherAlias(asked.val)
+		if b, ok := facts.findLauncher(alias); ok && b.runtime == rt.name && b.channel == ch.name {
+			choice := launcherChoice{alias: asked.val, readonly: readonly(alias)}
+			if !choice.blocksReadonly() || isExplicitSource(asked.src) {
+				return choice
+			}
+		}
+	}
+	var rejected opt.Option[LauncherAlias]
+	for _, b := range facts.launchers.launcherBindingList {
+		if b.runtime == rt.name && b.channel == ch.name {
+			if readonly(b.alias) != ReadonlyUnsupported() {
+				return launcherChoice{alias: opt.Some(b.alias), readonly: ReadonlyEnforced()}
+			}
+			rejected = opt.Some(b.alias)
+		}
+	}
+	if ch.kind == ChannelKindNative() {
+		if alias, err := outcome.Unpack(ParseLauncherAlias(rt.name.runtimeName)); err == nil {
+			return launcherChoice{alias: opt.Some(alias), readonly: readonly(alias)}
+		}
+	}
+	if !rejected.IsNone() {
+		return launcherChoice{alias: rejected, readonly: ReadonlyUnsupported()}
+	}
+	return launcherChoice{}
+}
+
+func readonlyLauncherFailure(machine MachineFact, rt RuntimeDecl, facts LaunchFacts) Fail {
+	var alts []ExecAlternative
+	for _, ch := range facts.channels.channelDeclList {
+		if !machine.hasChannel(ch.name) || !channelReadyOnMachine(machine, ch) || !pairCompatible(rt, ch) || machine.isPairUnhealthy(rt.name, ch.name) {
+			continue
+		}
+		if choice := launcherForPair(machine, rt, ch, sourcedLauncher{}, CapabilityReadonly(), facts); !choice.alias.IsNone() && !choice.blocksReadonly() {
+			alts = append(alts, NewExecAlternative(rt.name, ch.name, EdgeTierNative()))
+		}
+	}
+	return runtimeUnavailableFailure{
+		Refusal: fail.NewRefusal(fail.NewCode("launch.runtime.readonly_unsupported")), machine: machine.id,
+		runtime: rt.name, reason: RuntimeBlockReadonlyUnsupported(), alternatives: NewExecAlternativeList(alts),
+	}
+}
+
 func resolvePlacement(merged mergedDraft, finalCap Capability, facts LaunchFacts) (MachineFact, Fail) {
 	switch merged.placement.kind {
 	case PlacementKindMachine():
@@ -818,11 +880,29 @@ func resolveRuntimeChannel(
 		chName := unwrapChannelName(merged.channel.val)
 		rtDecl, chDecl, blockFail := validatePairOnMachine(machine, rtName, chName, merged.model.val, finalCap, facts)
 		if blockFail == nil {
-			// Skip non-explicit runtime that cannot enforce the required capability (e.g. readonly).
-			if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) && !isExplicitSource(merged.runtime.src) {
+			// #24899 launcher-level read-only preflight: a launcher alias the machine marks as unable to enforce
+			// read-only blocks the pair. A default-layer choice may reroute to a capable pair with a switch notice;
+			// a caller-named launcher/channel or a tier preset is a named selection and fails closed with the
+			// structured readonly_unsupported alternatives, never a silent reroute.
+			if launcherForPair(machine, rtDecl, chDecl, merged.launcher, finalCap, facts).blocksReadonly() {
+				// The reroute below is for an implicit/derived legacy launcher alias. A launcher the caller named
+				// directly or via a tier preset (merged.launcher pinned) is the caller's selection and must fail
+				// closed; a preset that only pins runtime/channel (e.g. the Codex gw-codex alias conflict in
+				// TestResolveReadonlyCodexLauncherConflicts) keeps main's reroute-to-the-runtime behavior.
+				if !isPinnedSource(merged.launcher.src) && !isExplicitSource(merged.channel.src) {
+					req := pairRequest{runtime: opt.Some(rtName), model: merged.model.val, capability: finalCap}
+					if fbRT, fbCH, fbNotice, ok := selectBestPair(machine, req, facts); ok {
+						n := ResolutionNotice{kind: NoticeKindPairSwitchedReadonly(), skippedRuntime: opt.Some(rtName), skippedChannel: opt.Some(chName)}
+						return fbRT, fbCH, SourceLauncherDefault(), SourceLauncherDefault(), preferSwitchNotice(n, fbNotice), nil
+					}
+				}
+				return RuntimeDecl{}, ChannelDecl{}, Source{}, Source{}, noNotice, readonlyLauncherFailure(machine, rtDecl, facts)
+			}
+			// Skip default runtime that cannot enforce the required capability (e.g. readonly).
+			if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) && !isPinnedSource(merged.runtime.src) {
 				req := pairRequest{model: merged.model.val, capability: finalCap}
 				chSrc := SourceLauncherDefault()
-				if isExplicitSource(merged.channel.src) {
+				if isPinnedSource(merged.channel.src) {
 					req.channel = opt.Some(chName)
 					chSrc = merged.channel.src
 				}
@@ -836,15 +916,20 @@ func resolveRuntimeChannel(
 					return fbRT, fbCH, SourceLauncherDefault(), chSrc, preferSwitchNotice(n, fbNotice), nil
 				}
 			}
-			// Skip non-explicit actively unhealthy pair when a healthy alternative exists.
-			if machine.isPairUnhealthy(rtDecl.name, chDecl.name) && (!isExplicitSource(merged.runtime.src) || !isExplicitSource(merged.channel.src)) {
+			// Skip a non-pinned actively unhealthy pair when a healthy alternative exists. A pinned
+			// runtime+channel (fully explicit, or a preset expansion) is intentionally passed through to the
+			// downstream launcher-health recovery / placement / agent-start state machines, which probe recovery
+			// or detour to another machine; hard-refusing here broke those core flows.
+			// Dead-auth evidence is different: it is projected as channelNotLoggedIn and rejected earlier by
+			// validatePairOnMachine with launch.channel.not_logged_in plus healthy alternatives, even when pinned.
+			if machine.isPairUnhealthy(rtDecl.name, chDecl.name) && (!isPinnedSource(merged.runtime.src) || !isPinnedSource(merged.channel.src)) {
 				req := pairRequest{model: merged.model.val, capability: finalCap}
 				rtSrc, chSrc := SourceLauncherDefault(), SourceLauncherDefault()
-				if isExplicitSource(merged.runtime.src) {
+				if isPinnedSource(merged.runtime.src) {
 					req.runtime = opt.Some(rtName)
 					rtSrc = merged.runtime.src
 				}
-				if isExplicitSource(merged.channel.src) {
+				if isPinnedSource(merged.channel.src) {
 					req.channel = opt.Some(chName)
 					chSrc = merged.channel.src
 				}
@@ -859,10 +944,11 @@ func resolveRuntimeChannel(
 				}
 			}
 			// When both runtime and channel come from space/model defaults (not explicit or preset)
-			// and an explicit model does not match the default pair, route to a healthy pair that serves it.
+			// and an explicit model does not match the default pair, route to a healthy pair whose catalog lists it.
+			// A pair that only passes the ID on (a passthrough channel, a catalog nobody read) is no evidence that it
+			// serves the model: the default pair then answers for it, with its own match or refusal (#26169).
 			if !merged.model.val.IsNone() && isExplicitSource(merged.model.src) &&
-				!isExplicitSource(merged.runtime.src) && !isExplicitSource(merged.channel.src) &&
-				merged.runtime.src != SourcePreset() && merged.channel.src != SourcePreset() {
+				!isPinnedSource(merged.runtime.src) && !isPinnedSource(merged.channel.src) {
 				q := unwrapModelQuery(merged.model.val)
 				curCands := buildPairCandidatesNoAlts(machine, rtDecl, chDecl)
 				if !modelMatchesCandidates(q, curCands) {
@@ -872,7 +958,7 @@ func resolveRuntimeChannel(
 					}, facts)
 					if fbOK {
 						fbCands := buildPairCandidatesNoAlts(machine, fbRT, fbCH)
-						if modelMatchesCandidates(q, fbCands) {
+						if modelListedBy(q, fbCands) {
 							return fbRT, fbCH, SourceLauncherDefault(), SourceLauncherDefault(), fbNotice, nil
 						}
 					}
@@ -881,8 +967,7 @@ func resolveRuntimeChannel(
 			return rtDecl, chDecl, merged.runtime.src, merged.channel.src, noNotice, nil
 		}
 		// If neither is explicit nor from a preset, allow fallback to a runnable default pair on this machine.
-		if !isExplicitSource(merged.runtime.src) && !isExplicitSource(merged.channel.src) &&
-			merged.runtime.src != SourcePreset() && merged.channel.src != SourcePreset() {
+		if !isPinnedSource(merged.runtime.src) && !isPinnedSource(merged.channel.src) {
 			fbRT, fbCH, fbNotice, fbOK := selectBestPair(machine, pairRequest{
 				model:      merged.model.val,
 				capability: finalCap,
@@ -892,7 +977,7 @@ func resolveRuntimeChannel(
 			}
 		}
 		// If only runtime is explicit (channel came from default), try another runnable channel for that runtime.
-		if isExplicitSource(merged.runtime.src) && !isExplicitSource(merged.channel.src) && merged.channel.src != SourcePreset() {
+		if isExplicitSource(merged.runtime.src) && !isPinnedSource(merged.channel.src) {
 			fbRT, fbCH, fbNotice, fbOK := selectBestPair(machine, pairRequest{
 				runtime:    opt.Some(rtName),
 				model:      merged.model.val,
@@ -901,9 +986,23 @@ func resolveRuntimeChannel(
 			if fbOK {
 				return fbRT, fbCH, merged.runtime.src, SourceLauncherDefault(), fbNotice, nil
 			}
+			// If the explicit runtime has a runnable channel on this machine for writable tasks
+			// but was filtered out solely because it cannot enforce read-only, report
+			// readonly_unsupported instead of the stale default channel's incompatibility error.
+			if finalCap == CapabilityReadonly() {
+				if foundRT, ok := facts.findRuntime(rtName); ok {
+					if runnableWritable := pickBestPair(machine, pairRequest{
+						runtime:    opt.Some(rtName),
+						model:      merged.model.val,
+						capability: CapabilityFull(),
+					}, facts); !runnableWritable.IsNone() {
+						return RuntimeDecl{}, ChannelDecl{}, Source{}, Source{}, noNotice, readonlyLauncherFailure(machine, foundRT, facts)
+					}
+				}
+			}
 		}
 		// If only channel is explicit (runtime came from default), try another runnable runtime on that channel.
-		if !isExplicitSource(merged.runtime.src) && merged.runtime.src != SourcePreset() && isExplicitSource(merged.channel.src) {
+		if !isPinnedSource(merged.runtime.src) && isExplicitSource(merged.channel.src) {
 			fbRT, fbCH, fbNotice, fbOK := selectBestPair(machine, pairRequest{
 				channel:    opt.Some(chName),
 				model:      merged.model.val,
@@ -935,9 +1034,9 @@ func resolveRuntimeChannel(
 		return fbRT, fbCH, rtSrc, chSrc, fbNotice, nil
 	}
 
-	// If a single non-explicit dimension (runtime or channel) had no eligible pair (e.g. readonly or unhealthy),
-	// try relaxing that non-explicit dimension before refusing.
-	if hasRT && !isExplicitSource(merged.runtime.src) {
+	// If a single non-pinned dimension (runtime or channel) had no eligible pair (e.g. readonly or unhealthy),
+	// try relaxing that non-pinned dimension before refusing.
+	if hasRT && !isPinnedSource(merged.runtime.src) {
 		rtName := unwrapRuntimeName(merged.runtime.val)
 		altRT, altCH, altNotice, altOK := selectBestPair(machine, pairRequest{
 			model:      merged.model.val,
@@ -954,7 +1053,7 @@ func resolveRuntimeChannel(
 			return altRT, altCH, SourceLauncherDefault(), SourceLauncherDefault(), notice, nil
 		}
 	}
-	if hasCH && !isExplicitSource(merged.channel.src) {
+	if hasCH && !isPinnedSource(merged.channel.src) {
 		chName := unwrapChannelName(merged.channel.val)
 		altRT, altCH, altNotice, altOK := selectBestPair(machine, pairRequest{
 			model:      merged.model.val,
@@ -1148,12 +1247,33 @@ func comparePairCandidate(a, b pairCandidate) int {
 	)
 }
 
+// bestPair is the runtime and channel pickBestPair chose for a request, with the notice that says which better pair it
+// passed over (a read-only or an unhealthy one), when it did.
+type bestPair struct {
+	runtime RuntimeDecl
+	channel ChannelDecl
+	notice  opt.Option[ResolutionNotice]
+}
+
+// selectBestPair is pickBestPair's pair as its parts, and whether there was one (when there was not: zero decls and no
+// notice).
 func selectBestPair(
 	machine MachineFact,
 	req pairRequest,
 	facts LaunchFacts,
 ) (RuntimeDecl, ChannelDecl, opt.Option[ResolutionNotice], bool) {
-	noNotice := opt.None[ResolutionNotice]()
+	var best bestPair
+	found := false
+	pickBestPair(machine, req, facts).Match(func(b bestPair) { best, found = b, true }, func() {})
+	return best.runtime, best.channel, best.notice, found
+}
+
+// pickBestPair is the best runnable runtime and channel for req on machine, or none when no pair can run.
+func pickBestPair(
+	machine MachineFact,
+	req pairRequest,
+	facts LaunchFacts,
+) opt.Option[bestPair] {
 	var candidates []pairCandidate
 	var skippedReadonly []pairCandidate
 	var skippedUnhealthy []pairCandidate
@@ -1200,6 +1320,10 @@ func selectBestPair(
 				skippedReadonly = append(skippedReadonly, cand)
 				continue
 			}
+			if launcherForPair(machine, rt, ch, sourcedLauncher{}, req.capability, facts).blocksReadonly() {
+				skippedReadonly = append(skippedReadonly, cand)
+				continue
+			}
 			if machine.isPairUnhealthy(rt.name, ch.name) {
 				skippedUnhealthy = append(skippedUnhealthy, cand)
 				continue
@@ -1208,14 +1332,14 @@ func selectBestPair(
 		}
 	}
 	if len(candidates) == 0 {
-		return RuntimeDecl{}, ChannelDecl{}, noNotice, false
+		return opt.None[bestPair]()
 	}
 	slices.SortStableFunc(candidates, comparePairCandidate)
 	best := candidates[0]
 	rtDecl, okRT := facts.findRuntime(best.runtime)
 	chDecl, okCH := facts.findChannel(best.channel)
 	if !okRT || !okCH {
-		return RuntimeDecl{}, ChannelDecl{}, noNotice, false
+		return opt.None[bestPair]()
 	}
 	var notice opt.Option[ResolutionNotice]
 	if len(skippedReadonly) > 0 {
@@ -1238,7 +1362,7 @@ func selectBestPair(
 			})
 		}
 	}
-	return rtDecl, chDecl, notice, true
+	return opt.Some(bestPair{runtime: rtDecl, channel: chDecl, notice: notice})
 }
 
 func runnableAlternatives(
@@ -1265,6 +1389,9 @@ func runnableAlternatives(
 				continue
 			}
 			if !runtimeSupportsCapability(rt, finalCap, facts.caller.promptReadonly) {
+				continue
+			}
+			if launcherForPair(machine, rt, ch, sourcedLauncher{}, finalCap, facts).blocksReadonly() {
 				continue
 			}
 			if machine.isPairUnhealthy(rt.name, ch.name) {
@@ -1321,6 +1448,9 @@ func readonlyAlternatives(
 				continue
 			}
 			if rt.enforcesReadonly != ReadonlyEnforced() {
+				continue
+			}
+			if launcherForPair(machine, rt, ch, sourcedLauncher{}, CapabilityReadonly(), facts).blocksReadonly() {
 				continue
 			}
 			if machine.readiness == ReadinessKnown() && !machine.hasRuntime(rt.name) {
@@ -1381,10 +1511,11 @@ func buildPairCandidatesNoAlts(machine MachineFact, rt RuntimeDecl, ch ChannelDe
 			offers = ch.offers
 		}
 		return ModelCandidates{
-			state:        pairOffer.state,
-			policy:       ch.policy,
-			offers:       offers,
-			nativeFamily: rt.primaryFamily(),
+			state:          pairOffer.state,
+			policy:         ch.policy,
+			offers:         offers,
+			nativeFamily:   rt.primaryFamily(),
+			runtimeAliases: pairOffer.runtimeAliases,
 		}
 	}
 	state := CatalogStateKnown()
@@ -1413,11 +1544,11 @@ func pairTierRank(machine MachineFact, rt RuntimeDecl, ch ChannelDecl) int {
 	return best
 }
 
-func fallbackPairModel(cands ModelCandidates, ch ChannelDecl) (ModelID, ModelID, EdgeTier, EffortList, EffortWire, bool) {
+func fallbackPairModel(cands ModelCandidates, ch ChannelDecl) (ModelID, ModelID, EdgeTier, EffortList, EffortWire, EffortModelList, bool) {
 	// 1. Explicit default offer in candidate list.
 	for _, o := range cands.offers.modelOfferList {
 		if o.isDefault == ModelDefaultYes() {
-			return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, true
+			return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, o.effortModels, true
 		}
 	}
 	// 2. Channel's declared default model.
@@ -1425,17 +1556,17 @@ func fallbackPairModel(cands ModelCandidates, ch ChannelDecl) (ModelID, ModelID,
 		def := unwrapModelID(ch.defaultModel)
 		for _, o := range cands.offers.modelOfferList {
 			if o.canonical == def {
-				return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, true
+				return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, o.effortModels, true
 			}
 		}
-		return def, def, EdgeTierNative(), EffortList{}, EffortWire{}, true
+		return def, def, EdgeTierNative(), EffortList{}, EffortWire{}, EffortModelList{}, true
 	}
 	// 3. First listed offer in candidate list.
 	if len(cands.offers.modelOfferList) > 0 {
 		o := cands.offers.modelOfferList[0]
-		return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, true
+		return o.canonical, o.effectiveWireModel(), o.tier, o.efforts, o.effortWire, o.effortModels, true
 	}
-	return ModelID{}, ModelID{}, EdgeTier{}, EffortList{}, EffortWire{}, false
+	return ModelID{}, ModelID{}, EdgeTier{}, EffortList{}, EffortWire{}, EffortModelList{}, false
 }
 
 func effectiveSupportedEfforts(modelEfforts, runtimeEfforts EffortList) EffortList {
@@ -1652,6 +1783,12 @@ func presetOptCapability(has bool, p PresetDecl) opt.Option[Capability] {
 
 func modelMatchesCandidates(q ModelQuery, cands ModelCandidates) bool {
 	return MatchModel(q, opt.None[Effort](), cands).IsOk()
+}
+
+// modelListedBy reports whether cands' catalog lists q, as opposed to passing it on unread.
+func modelListedBy(q ModelQuery, cands ModelCandidates) bool {
+	matched, miss := outcome.Unpack(MatchModel(q, opt.None[Effort](), cands))
+	return miss == nil && matched.verification == VerificationVerified()
 }
 
 func preferSwitchNotice(switchNotice ResolutionNotice, fallback opt.Option[ResolutionNotice]) opt.Option[ResolutionNotice] {

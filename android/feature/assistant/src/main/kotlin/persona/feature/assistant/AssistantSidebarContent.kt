@@ -37,6 +37,8 @@ object AssistantSidebarShade {
     const val Inbox = "inbox"
     const val Messages = "messages"
     const val Todos = "todos"
+    const val Tasks = "tasks"
+    const val PersonalTodos = "personal-todos"
     const val Knowledge = "knowledge"
     const val Machines = "machines"
     const val Schedule = "schedule"
@@ -49,6 +51,12 @@ object AssistantSidebarShade {
     /** A domain space's row (#13500). */
     fun space(slug: String) = "space:$slug"
 }
+
+/** Split sidebar navigation for Tasks Kernel: Core Tasks and optional Personal To-dos. */
+data class SidebarTasksSplit(
+    val onCoreTasks: (() -> Unit)? = null,
+    val onPersonalTodos: (() -> Unit)? = null,
+)
 
 /** The Agents list supplies the scroll viewport and places the footer below its Needs You jump. */
 class MergedSidebarContent(
@@ -118,6 +126,8 @@ fun AssistantSidebarContent(
     onOverview: (() -> Unit)? = null,
     overviewCount: Int = 0,
     overviewDot: Boolean = false,
+    tasksSplit: SidebarTasksSplit? = null,
+    pendingRequests: List<persona.core.contracts.Interaction> = emptyList(),
 ) {
     val choice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val received = snapshot.takeIf { it.managerId == choice.shown }
@@ -161,7 +171,10 @@ fun AssistantSidebarContent(
     // Rename… and Archived (N) (iOS `AssistantSidebar`): titles given here and the archived conversations.
     val history = rememberConversationHistory(management?.takeUnless { demo }, repository)
     val archived = history.archiving
-    val openKeys = remember(received.conversations) { openKeys(received.conversations) }
+    val deleteSupported = management != null && !demo && ConversationDeleteFeature in LocalHubFeatures.current
+    val openKeys = remember(received.conversations, history.deleted) {
+        openKeys(received.conversations.filterNot { it.deleted || it.key in history.deleted })
+    }
     var ending by remember { mutableStateOf<Pair<Session, AssistantManagement>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var leaderBusy by remember { mutableStateOf(false) }
@@ -222,10 +235,13 @@ fun AssistantSidebarContent(
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         received.copy(conversationOrder = conversationArrangeUi.order)
     } else received
-    val groups = remember(orderedSnapshot, query, ended, archived, words, history.titles, history.tagEdits, history.activeTag) {
-        conversationGroups(orderedSnapshot.copy(conversations = history.tagged(orderedSnapshot.conversations.filter { it.key !in archived }.map {
+    val conversationTreeEnabled = sidebarConversationTreeEnabled()
+    val groups = remember(conversationTreeEnabled, orderedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
+        conversationGroups(orderedSnapshot.copy(conversations = history.tagged(orderedSnapshot.conversations.filter {
+            !it.deleted && it.key !in archived && it.key !in history.deleted
+        }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
-        })), query, words, activeTag = history.activeTag)
+        })), query, words, activeTag = history.activeTag, conversationTreeEnabled = conversationTreeEnabled)
     }
     val latestArrangeActivityIds = rememberUpdatedState(groups.others.map { it.sessionId })
     val beginArrange: (() -> Unit)? = conversationArranger?.let { controller ->
@@ -254,13 +270,13 @@ fun AssistantSidebarContent(
         }
     }
     val searchOn = management != null && !demo && AssistantSearchFeature in LocalHubFeatures.current
-    val openChats = remember(received.conversations, ended, archived, history.titles, history.tagEdits) {
-        history.tagged(received.conversations.filter { !it.archived && it.key !in archived }.map {
+    val openChats = remember(received.conversations, ended, archived, history.deleted, history.titles, history.tagEdits) {
+        history.tagged(received.conversations.filter { !it.deleted && !it.archived && it.key !in archived && it.key !in history.deleted }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
         })
     }
-    val knownChats = remember(received.conversations, ended, archived, history.titles, history.tagEdits, history.archived, history.restoring) {
-        val listed = received.conversations.filter { it.key !in archived }.map {
+    val knownChats = remember(received.conversations, ended, archived, history.deleted, history.titles, history.tagEdits, history.archived, history.restoring) {
+        val listed = received.conversations.filter { !it.deleted && it.key !in archived && it.key !in history.deleted }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
         }
         history.tagged((listed + history.shownArchived(openKeys(openChats))).distinctBy { it.sessionId })
@@ -304,6 +320,8 @@ fun AssistantSidebarContent(
                         else performArchive(session)
                     }
                 }) else null,
+                onDelete = if (deleteSupported) ({ session: Session -> history.requestDelete(session) }) else null,
+                canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, received.mainSession, received.backgroundSupervisor) },
                 onLeader = if (management != null && !demo) ({ session: Session ->
                     // Open the confirmation first; setLeader runs only on the second choice.
                     leaderConfirm = session
@@ -333,7 +351,7 @@ fun AssistantSidebarContent(
                 onTodos = onTodos, todoCount = todoCount, showTodos = showTodos,
                 settingsCount = settingsCount, settingsDot = settingsDot, settingsBadge = settingsBadge,
                 pages = pages, onPage = onPage, onOpenTodo = onOpenTodo, onOpenAgent = onOpenAgent, switcher = switcher,
-                found = foundChats, searchPartial = searchPartial,
+                found = foundChats, searchPartial = searchPartial, pendingRequests = pendingRequests,
                 fullWindowSearch = fullWindowSearch,
                 onFullSearch = { if (fullWindowSearch) openSearch(merged?.agentsInFront == true) },
                 shadedPlace = shadedPlace,
@@ -347,7 +365,8 @@ fun AssistantSidebarContent(
                 onNewSpace = { sidebarHost?.openSpace = SpacesModel.NEW; onAction(AssistantSidebarAction.Space) },
                 frontSpace = sidebarHost?.spaceInFront,
                 sidebarPrefs = sidebarNavigation?.state?.collectAsStateWithLifecycle()?.value?.prefs ?: sidebarPrefs,
-                onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot)
+                onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot,
+                tasksSplit = tasksSplit)
             JToastHost(toast, Modifier.align(Alignment.TopCenter))
         }
     }
@@ -382,6 +401,10 @@ fun AssistantSidebarContent(
     }
     ConversationHistoryDialogs(history, received.conversations, operationScope, onOpen = onOpen,
         customizedTagFilters = received.conversationTagFilters.customized,
+        mainSession = received.mainSession,
+        builtInSupervisor = received.backgroundSupervisor,
+        deleteSupported = deleteSupported,
+        onDeleted = onRetired,
         notice = { feedback?.notice(it, persona.core.designsystem.FeedbackStyle.Success) }, failure = ::failed)
     ending?.let { (session, target) ->
         JDialog(onDismiss = { if (!busy) ending = null }, title = stringResource(R.string.assistant_end_title),

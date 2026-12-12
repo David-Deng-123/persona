@@ -236,8 +236,9 @@ func agentArchiveBusy(s proto.Session) bool {
 	}
 	// Awaiting the user's reply (a finished turn that ends with a question, #5096) is not busy: the agent is idle,
 	// and the user archiving it is the reply. "Delete chat" took those too, and archive replaces it.
-	return s.Starting || s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked ||
-		s.State == proto.StateWorking || s.State == proto.StateNeedsYou || s.BackgroundWorking ||
+	unanswerable := s.IsUnanswerableClaudeBg()
+	return s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking ||
+		(!unanswerable && (s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou)) || s.BackgroundWorking ||
 		s.BackgroundWaiting || s.PendingInteractions > 0 || len(s.Background) > 0
 }
 
@@ -637,10 +638,10 @@ func (svc *Service) decorated(machine string) []proto.Session {
 	return svc.withoutHubDeleted(machine, list)
 }
 
-// decoratedInto is decorated with the machine's rows copied into buf's array instead of a new one (liveLoop's own
-// list of the machine from its last round, fleetInputsInto). The node's rows overwrite the array's whole before they
-// are decorated. If the read fails, omit the machine from this round without replacing its marks or fold with an
-// empty inventory. A later round reads it again, using the same buffer.
+// decoratedInto is decorated with the machine's rows copied into buf's array instead of a new one (the live loop's
+// own list of the machine from its last round, fleetlive's fleetInputsInto). The node's rows overwrite the array's
+// whole before they are decorated. If the read fails, omit the machine from this round without replacing its marks
+// or fold with an empty inventory. A later round reads it again, using the same buffer.
 func (svc *Service) decoratedInto(machine string, buf []proto.Session) []proto.Session {
 	mark := svc.archiveMark() // before the list is read, as archivedInventory
 	if buf == nil {
@@ -840,7 +841,8 @@ func (svc *Service) noteAgentArchiveAt(ctx context.Context, s proto.Session, arc
 	snapshot.SessionID = archiveSessionOf(s) // a pane's row: its conversation's own id
 	key := runtimeListID(s.MachineID, snapshot.SessionID)
 	next := maps.Clone(b.records)
-	changedAt := nextAgentArchiveChangedAt(b.records[key].ChangedAt)
+	prev := b.records[key]
+	changedAt := nextAgentArchiveChangedAt(prev.ChangedAt)
 	next[key] = agentArchive{
 		Session:   snapshot,
 		Archived:  archived,
@@ -852,7 +854,12 @@ func (svc *Service) noteAgentArchiveAt(ctx context.Context, s proto.Session, arc
 		return time.Time{}, err
 	}
 	delete(b.pending, key)
-	svc.nativeArchiveWanted(snapshot, archived) // the tool's own archive follows (agent_archive_native.go)
+	switch {
+	case next[key].personaOnly(): // the automatic pass's archive leaves the tool alone (#25036)
+	case !archived && prev.personaOnly() && !svc.nativeArchiveAsked(key): // so does lifting it, while the tool has none
+	default:
+		svc.nativeArchiveWanted(snapshot, archived) // the tool's own archive follows (agent_archive_native.go)
+	}
 	b.unlock()
 	if archived {
 		markArchivedSessionRead(svc, ctx, s)
