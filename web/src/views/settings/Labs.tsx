@@ -19,6 +19,7 @@ import { SIDEBAR_DERIVED_NAV_ID, sidebarDerivedNavLabsSource } from "../../lib/l
 import { VERIFY_DRAWER_LABS_ID, verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
 import { reviewReportLabsSource } from "../../lib/labs-review-report";
+import { readableWorkRowsLabsSource } from "../../lib/labs-readable-work-rows";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
 import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
@@ -108,6 +109,9 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
           </div>
           <div key={`labs:assistant-main-context-menu:${manager}`} data-settings-group="main-context-menu-lab" className="mb-6">
             <ConfigurationForm source={mainContextMenuLabsSource(manager)} tocTitle={labTocTitle} />
+          </div>
+          <div key={`labs:assistant-readable-work-rows:${manager}`} data-settings-group="readable-work-rows-lab" className="mb-6">
+            <ConfigurationForm source={readableWorkRowsLabsSource(manager)} tocTitle={labTocTitle} />
           </div>
         </>
       ) : <Loading />}

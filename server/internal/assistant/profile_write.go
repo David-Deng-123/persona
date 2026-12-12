@@ -48,6 +48,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		ExpectedAgentsHighlights     *bool                             `json:"expected_agents_highlights"`
 		ExpectedTimelineHighlights   *bool                             `json:"expected_timeline_highlights"`
 		ExpectedMainContextMenu      *bool                             `json:"expected_main_context_menu"`
+		ExpectedReadableWorkRows     *bool                             `json:"expected_readable_work_rows"`
 		ExpectedCollaborationRoles   *bool                             `json:"expected_collaboration_roles"`
 		ExpectedVisualAnswersDensity *string                           `json:"expected_visual_answers_density"`
 		ExpectedIntelligentUIV1      *bool                             `json:"expected_intelligent_ui_v1"`
@@ -119,7 +120,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
-		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.MainContextMenu != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
+		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.MainContextMenu != nil || in.ReadableWorkRows != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
 		settings.VisualAnswersTouched(in.VisualAnswersDensityRaw, in.IntelligentUIV1, in.VisualAnswersLane2B) ||
 		in.WorktreeBuildCache != nil || in.SidebarDerivedNav != nil ||
 		in.MemoryDreaming != nil || in.OutboundVoiceGate != nil || in.MemoryEntityNonMain != nil || in.MemoryApplicability != nil || in.MemoryHandoffStanding != nil || in.ApprovalPlainExplain != nil || in.PromptWorkerSlim != nil || in.WaitUntil != nil) && !s.explicitSettingsTarget(w, r) {
@@ -426,6 +427,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("outbound_voice_gate must be off, advisory or strict"))
 		return
 	}
+	if !proto.ValidApprovalInlinePreviewMaxChars(in.ApprovalInlinePreviewMaxChars) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("approval_inline_preview_max_chars must be 0 or 200-16000"))
+		return
+	}
 	if err := settings.ValidateOptions(
 		settings.OptionalString(in.DeliveryGate, deliveryGates, "delivery_gate must be off, merged or live"),
 		settings.StringOption(in.AutoSupervisionMode, supervisionModes, "auto_supervision_mode must be all, outcomes or off"),
@@ -560,6 +565,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.BoolLock("agents_highlights", in.AgentsHighlights, in.ExpectedAgentsHighlights, v.agentsHighlightsOn()),
 			settings.BoolLock("timeline_highlights", in.TimelineHighlights, in.ExpectedTimelineHighlights, v.timelineHighlightsOn()),
 			settings.BoolLock("main_context_menu", in.MainContextMenu, in.ExpectedMainContextMenu, settings.BoolOn(v.MainContextMenu)),
+			settings.BoolLock("readable_work_rows", in.ReadableWorkRows, in.ExpectedReadableWorkRows, settings.BoolOn(v.ReadableWorkRows)),
 			settings.BoolLock("collaboration_roles", in.CollaborationRoles, in.ExpectedCollaborationRoles, v.collaborationRolesOn()),
 			settings.BoolLock("intelligent_ui_v1", in.IntelligentUIV1, in.ExpectedIntelligentUIV1, settings.BoolOn(v.IntelligentUIV1)),
 			settings.BoolLock("visual_answers_lane2b", in.VisualAnswersLane2B, in.ExpectedVisualAnswersLane2B, settings.BoolOn(v.VisualAnswersLane2B)),
@@ -604,7 +610,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.ApprovalPlainExplain, in.ApprovalPlainExplain),
 			settings.CopyBool(&v.PromptWorkerSlim, in.PromptWorkerSlim),
 			settings.CopyBool(&v.ApprovalMirrorMain, in.ApprovalMirrorMain),
+			settings.CopyBool(&v.ApprovalInlinePreview, in.ApprovalInlinePreview),
 		)
+		if in.ApprovalInlinePreviewMaxChars != nil {
+			v.ApprovalInlinePreviewMaxChars = proto.NormalizeApprovalInlinePreviewMaxChars(in.ApprovalInlinePreviewMaxChars)
+		}
 		if in.ApprovalMirrorTools != nil {
 			tools := cleanApprovalMirrorTools(*in.ApprovalMirrorTools)
 			v.ApprovalMirrorTools = &tools
@@ -754,6 +764,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.AgentsHighlights, in.AgentsHighlights),
 			settings.CopyBool(&v.TimelineHighlights, in.TimelineHighlights),
 			settings.CopyBool(&v.MainContextMenu, in.MainContextMenu),
+			settings.CopyBool(&v.ReadableWorkRows, in.ReadableWorkRows),
 			settings.CopyBool(&v.CollaborationRoles, in.CollaborationRoles),
 			settings.CopyBool(&v.WorktreeBuildCache, in.WorktreeBuildCache),
 			settings.CopyBool(&v.SidebarDerivedNav, in.SidebarDerivedNav),
@@ -1006,7 +1017,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.SidebarDerivedNav), settings.BoolOn(saved.SidebarDerivedNav), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
-	if in.OutboundVoiceGate != nil {
+	if in.OutboundVoiceGate != nil || in.ApprovalInlinePreview != nil || in.ApprovalInlinePreviewMaxChars != nil {
 		_, _ = s.invalidateAssistantLark(ctx)
 	}
 	if leadersReordered {
@@ -1089,14 +1100,8 @@ func (s *Service) runtimeAssistantLauncher(ctx context.Context, machine, launche
 	return slices.ContainsFunc(res.Launchers, func(l proto.Launcher) bool { return l.Name == launcher && l.Assistant })
 }
 
-// zoneWritten is the zone a settings write leaves (#1855): one the user picked (`timezone_picked` true) or a device's
-// own once the user goes back to following the devices (false); without `timezone_picked` the write is a device syncing
-// its zone, as apps did before picking was kept, and it lands only while no zone was picked. An empty zone changes nothing.
 func zoneWritten(saved Settings, zone string, picked *bool) string {
-	if zone == "" || (picked == nil && saved.TimezonePicked != nil && *saved.TimezonePicked) {
-		return saved.Timezone
-	}
-	return zone
+	return settings.ZoneWritten(saved.Timezone, saved.TimezonePicked, zone, picked)
 }
 
 func writeSettingsSaveError(w http.ResponseWriter, err error) {
