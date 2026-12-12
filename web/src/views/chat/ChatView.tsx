@@ -509,6 +509,11 @@ export type PanelChrome = {
   title?: string;
   sub?: string;
   beside?: React.ReactNode;
+  /** At the start of the header, before the title: the controls of the page the chat is a pane of (the Tasks page's
+   *  pane toggles, #30043). */
+  lead?: React.ReactNode;
+  /** A small line above the title: what the chat belongs to while that is not on screen (the Tasks page's task, #30043). */
+  eyebrow?: React.ReactNode;
 } & (
   | { kind: "agent"; items?: [] | [MenuItem] }
   | { kind: "task"; items?: MenuItem[] }
@@ -5837,8 +5842,10 @@ export const Header = memo(function Header({
       <div className={headerSlot(Boolean(topCenter), "start")}>
         {onToggleSidebar && <ChatSidebarButton session={session} counted={!topCenter} onClick={onToggleSidebar} />}
         {chrome && panelHeader.backButton}
+        {chrome?.lead}
       </div>
-      <div data-chat-title-row className={cx("flex min-w-0 flex-1 items-center gap-0.5", Boolean(topCenter) && "max-lg:hidden")}>
+      <EyebrowStack eyebrow={chrome?.eyebrow}>
+      <div data-chat-title-row className={cx("flex min-w-0", !chrome?.eyebrow && "flex-1", "items-center gap-0.5", Boolean(topCenter) && "max-lg:hidden")}>
         {pinned && !assistant && <span role="img" aria-label={t("chat-chatview.pinned")} title={t("chat-chatview.pinned")} className="mr-1 flex shrink-0 text-ink-3"><Icon name="pin" size={13} /></span>}
         {session?.loop && !assistant && <LoopMark session={session} now={now} onOpen={() => openBackgroundPanel(session.machine_id, session.session_id)} />}
         {session && !assistant && <AgentDeviceMark session={session} machineName={machineName} />}
@@ -5879,6 +5886,7 @@ export const Header = memo(function Header({
         )}
         {!editing && session && !assistant && <BackgroundStallHint session={session} className="ml-1.5 max-w-56 shrink rounded-full px-1.5 py-0.5 text-label @max-[800px]:hidden" />}
       </div>
+      </EyebrowStack>
       {topCenter && <div className="flex min-w-0 flex-1 justify-center lg:hidden">{topCenter}</div>}
       <div className={headerSlot(Boolean(topCenter), "end")}>
       {/* Manual mark as read (#7356): opening it left it Unread; this is how it stops being */}
@@ -6067,6 +6075,12 @@ export function spaceAgentsItem(others: Session[], open: () => void): MenuItem {
     state: others.some((s) => stateOf(s) === "needs_you") ? "needs_you" : undefined,
     onSelect: open,
   };
+}
+
+/** A pane's eyebrow line (PanelChrome.eyebrow) stacked above the header's title row; without one, the row alone. */
+function EyebrowStack({ eyebrow, children }: { eyebrow?: React.ReactNode; children: React.ReactNode }) {
+  if (!eyebrow) return <>{children}</>;
+  return <div data-chat-eyebrow-stack className="flex min-w-0 flex-1 flex-col justify-center">{eyebrow}{children}</div>;
 }
 
 /** The header's side slots around a switch in its middle (narrow screens, header.ts); wide, or without one, no boxes
