@@ -897,8 +897,8 @@ func (s *Store) Days(chatID string) []string {
 
 func (s *Store) messageDays(chatID string) ([]string, error) {
 	entries, err := os.ReadDir(s.path(KindChat, chatID, "messages"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
 	}
 	var out []string
 	for _, e := range entries {
@@ -907,7 +907,7 @@ func (s *Store) messageDays(chatID string) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, err
 }
 
 // Since returns the message lines written at or after t (minute precision, as stored), at most max bytes after a
@@ -919,24 +919,27 @@ func (s *Store) Since(chatID string, t time.Time, max int) string {
 	return text
 }
 
+// readSince returns the readable portion even on error for history previews.
+// Compression requires the entire window and must check the error before use.
 func (s *Store) readSince(chatID string, t time.Time, max int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.settleChatLocked(chatID); err != nil {
-		return "", err
-	}
+	_, readErr := s.settleChatLocked(chatID)
 	zone := s.chatReadZoneLocked(chatID)
 	from := t.In(zone).Format("2006-01-02")
 	days, err := s.messageDays(chatID)
-	if err != nil {
-		return "", err
+	if readErr == nil {
+		readErr = err
 	}
 	var blocks []string // newest first
 	n := 0
 	for i := len(days) - 1; i >= 0 && days[i] >= from && n <= max; i-- {
 		raw, err := os.ReadFile(s.path(KindChat, chatID, "messages", days[i]+".md"))
 		if err != nil {
-			return "", err
+			if readErr == nil {
+				readErr = err
+			}
+			continue
 		}
 		if b := sinceDay(string(raw), days[i], zone, t); b != "" {
 			blocks = append(blocks, b)
@@ -944,7 +947,7 @@ func (s *Store) readSince(chatID string, t time.Time, max int) (string, error) {
 		}
 	}
 	slices.Reverse(blocks)
-	return cutTail(strings.Join(blocks, ""), max), nil
+	return cutTail(strings.Join(blocks, ""), max), readErr
 }
 
 // sinceDay is the "## day" block of the messages in one day file written at or after t, "" when there are none.
