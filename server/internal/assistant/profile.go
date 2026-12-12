@@ -241,6 +241,9 @@ type Settings struct {
 	// PromptRuntimeSlim selects runtime-specific Assistant instructions. An unset preference is off; autonomous turns it
 	// on whatever is saved, without rewriting it (promptRuntimeSlimOn).
 	PromptRuntimeSlim *bool `json:"prompt_runtime_slim,omitempty"`
+	// PromptDirect: stored false keeps the standard prompt profile under autonomous; unset or true there is the direct
+	// profile, and guided ignores it (directPromptOn).
+	PromptDirect *bool `json:"prompt_direct,omitempty"`
 	// AgentNotesDispatch, AgentNotesDispatchBytes and AgentBackgroundSearch are unset by default: off, 8 KiB, off.
 	AgentNotesDispatch      *bool `json:"agent_notes_dispatch,omitempty"`
 	AgentNotesDispatchBytes *int  `json:"agent_notes_dispatch_bytes,omitempty"`
@@ -736,6 +739,13 @@ func (v Settings) promptContextDedupOn() bool {
 // promptRuntimeSlimOn selects runtime-specific Assistant instructions: when saved on, or under autonomous.
 func (v Settings) promptRuntimeSlimOn() bool {
 	return autonomy.PromptSlimSetting(v.OrchestrationPolicy, v.PromptRuntimeSlim)
+}
+
+// directPromptOn is whether the main conversation has the direct prompt profile (docs/assistant/assistant.md "Prompt
+// profiles"): under autonomous unless prompt_direct is stored false, never under guided. It supersedes
+// promptRuntimeSlimOn for the assistant directory's instruction file.
+func (v Settings) directPromptOn() bool {
+	return autonomy.PromptDirectSetting(v.OrchestrationPolicy, v.PromptDirect)
 }
 
 // promptWorkerSlimOn gives newly started task workers their slim first instruction: when saved on, or under autonomous.

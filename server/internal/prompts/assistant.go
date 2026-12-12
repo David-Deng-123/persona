@@ -56,6 +56,10 @@ type AssistantClaudeMD struct {
 	PromptRuntimeSlim  bool
 	NonClaude          bool
 	CollaborationRoles bool
+	// Direct renders the direct prompt profile's minimal instructions (assistant/direct_claude_md, assistant_direct.go)
+	// from Owner, Language, Machines, StateDir, KnowledgeDir, ExtraDirs and Notes; every other field is ignored, so it
+	// supersedes PromptRuntimeSlim and NonClaude (one file for every runtime).
+	Direct bool
 
 	WorkGuide       bool
 	SOTAToolSurface bool
@@ -134,7 +138,12 @@ func UrgentRuleBuiltinIn(id, language string) string {
 	return strings.TrimSpace(render(name, struct{ Language string }{language}))
 }
 
-func RenderAssistantClaudeMD(d AssistantClaudeMD) string { return render("assistant/claude_md", d) }
+func RenderAssistantClaudeMD(d AssistantClaudeMD) string {
+	if d.Direct {
+		return render("assistant/direct_claude_md", d)
+	}
+	return render("assistant/claude_md", d)
+}
 
 // AssistantHealthClaudeMD is the health space's CLAUDE.md (docs/assistant/health.md).
 type AssistantHealthClaudeMD struct {
@@ -551,6 +560,9 @@ type AssistantContext struct {
 	// BackgroundStarted: for the main conversation, once: that legacy supervisor's id, when it began following old tasks.
 	Background        bool
 	BackgroundStarted string
+	// Direct: the direct prompt profile's main conversation (assistant/context_direct): the marker and Snapshot
+	// (RenderSnapshotDirect) only, in Language ("" is Chinese).
+	Direct bool
 	// ToneCard: the conversation's tone card (RenderToneCard), "" for none. A section of its own under a fixed heading,
 	// so the node's section diff sends it again only when it changes: Claude keeps a resumed conversation's system
 	// prompt until it is compacted, and this makes a saved card apply from the next message. Language is the owner's
@@ -562,7 +574,12 @@ type AssistantContext struct {
 // ContextDirection is one current leader as the main conversation is told of it: its conversation id and name.
 type ContextDirection struct{ ID, Name string }
 
-func RenderAssistantContext(c AssistantContext) string { return render("assistant/context", c) }
+func RenderAssistantContext(c AssistantContext) string {
+	if c.Direct {
+		return render("assistant/context_direct", c)
+	}
+	return render("assistant/context", c)
+}
 
 // SupervisorStart is the message an explicitly started background supervisor's conversation starts with
 // (assistant/supervisor_start): what it is for, before its first supervision message. Automatic replacement of a
