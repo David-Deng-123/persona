@@ -7,7 +7,7 @@ import { diffLines, type Op } from "../../lib/diff-lines";
 import { fileName, toolFile } from "../../lib/files";
 import { bytes } from "../../lib/format";
 import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
-import { useReadableWorkRows } from "../../lib/labs-readable-work-rows";
+import { useReadableWorkRows } from "../../lib/readable-work-rows";
 import { getSession, useStore } from "../../lib/store";
 import { interactionAwaitsCall, resultIsApprovalDenied } from "../../lib/approval-wait";
 import { AwaitingMapContext } from "../../lib/awaiting-context";

@@ -6,7 +6,7 @@
 // row is a div with the button role (a <button> takes no selection), and a click that ends a selection does not fold it.
 // Drawn only inside an opened summary, so WorkGroup loads it lazily: off the first screen, with the emphasis parser.
 import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useReadableWorkRows } from "../../lib/labs-readable-work-rows";
+import { useReadableWorkRows } from "../../lib/readable-work-rows";
 import { thinkingPlainText, tokenizeThinkingText } from "../../lib/thinking-text";
 import type { Item } from "../../lib/types";
 import { cx } from "../../ui/atoms";

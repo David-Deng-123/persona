@@ -3,8 +3,8 @@
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner } from "./api";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
-import { MANAGER_HEADER, sameManager, shownManager, useShownManager } from "./manager-choice";
-import { onHubEvent, patchAssistant, useStore } from "./store";
+import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
+import { onHubEvent, patchAssistant } from "./store";
 import type { AssistantInfo } from "./types";
 
 const field = "readable_work_rows";
@@ -39,18 +39,6 @@ function document(manager: string, state: Settings, saved = false): Configuratio
     values: { [field]: state.readable_work_rows === true },
     ...(saved && { notices: { [field]: { kind: "info", message: t("settings-labs.readable_work_rows_saved") } } }),
   };
-}
-
-export function readableWorkRowsEnabled(
-  assistant: Pick<AssistantInfo, "manager" | "readable_work_rows"> | null | undefined,
-  manager = shownManager(),
-): boolean {
-  return assistant?.readable_work_rows === true && sameManager(assistant.manager, manager);
-}
-
-export function useReadableWorkRows(): boolean {
-  const manager = useShownManager();
-  return useStore((s) => readableWorkRowsEnabled(s.assistant, manager));
 }
 
 export function readableWorkRowsLabsSource(manager: string): ConfigurationSource {
