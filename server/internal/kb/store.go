@@ -891,7 +891,15 @@ func (s *Store) AppendMessages(c *Chat, lines []Line) error {
 
 // Days lists a chat's day files, oldest first ("2006-01-02").
 func (s *Store) Days(chatID string) []string {
-	entries, _ := os.ReadDir(s.path(KindChat, chatID, "messages"))
+	days, _ := s.messageDays(chatID)
+	return days
+}
+
+func (s *Store) messageDays(chatID string) ([]string, error) {
+	entries, err := os.ReadDir(s.path(KindChat, chatID, "messages"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	var out []string
 	for _, e := range entries {
 		if d, ok := strings.CutSuffix(e.Name(), ".md"); ok {
@@ -899,7 +907,7 @@ func (s *Store) Days(chatID string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 // Since returns the message lines written at or after t (minute precision, as stored), at most max bytes after a
@@ -907,23 +915,36 @@ func (s *Store) Days(chatID string) []string {
 // max, so a long backlog costs the days it keeps, not all of them; the cut lands on a message or line start, inside a
 // long line on a whole character (cutTail).
 func (s *Store) Since(chatID string, t time.Time, max int) string {
+	text, _ := s.readSince(chatID, t, max)
+	return text
+}
+
+func (s *Store) readSince(chatID string, t time.Time, max int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.settleChatLocked(chatID)
+	if _, err := s.settleChatLocked(chatID); err != nil {
+		return "", err
+	}
 	zone := s.chatReadZoneLocked(chatID)
 	from := t.In(zone).Format("2006-01-02")
-	days := s.Days(chatID)
+	days, err := s.messageDays(chatID)
+	if err != nil {
+		return "", err
+	}
 	var blocks []string // newest first
 	n := 0
 	for i := len(days) - 1; i >= 0 && days[i] >= from && n <= max; i-- {
-		raw, _ := os.ReadFile(s.path(KindChat, chatID, "messages", days[i]+".md"))
+		raw, err := os.ReadFile(s.path(KindChat, chatID, "messages", days[i]+".md"))
+		if err != nil {
+			return "", err
+		}
 		if b := sinceDay(string(raw), days[i], zone, t); b != "" {
 			blocks = append(blocks, b)
 			n += len(b)
 		}
 	}
 	slices.Reverse(blocks)
-	return cutTail(strings.Join(blocks, ""), max)
+	return cutTail(strings.Join(blocks, ""), max), nil
 }
 
 // sinceDay is the "## day" block of the messages in one day file written at or after t, "" when there are none.
