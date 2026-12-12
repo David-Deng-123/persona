@@ -168,7 +168,7 @@ type Service struct {
 	moduleSwitch    moduleswitch.Set
 	compactRecovery compactRecoveryCache
 	agyNodePush     agyNodeConfigPush
-	botmuxOwnerPush botmuxOwnerPush // the BotMux Owner Union ID's pushes to the nodes (agents_botmux_owner.go)
+	botmuxOwnerComp botmuxOwnerRef // the BotMux Owner Union ID, made on first use (agents_display.go)
 	// nodeRecovery tracks node online/boot timestamps to run recovery sweeps after outages or reboots (#14781).
 	nodeRecovery nodeRecoveryBook
 	// sendFanout: whom each conversation woke with conversation_send lately (conversation_fanout.go).
@@ -767,7 +767,7 @@ func New(o Options) *Service {
 	s.knowledge.LoadUI()                           // the knowledge history import's module (knowledge/knowledge_ui.go)
 	reg.Register(knowledge.NewModule(s.knowledge)) // the knowledge base's entries, through its own Kernel
 	s.searchIndex().Routes()
-	s.historyRoutes()
+	s.durableHistory().Routes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
 	s.models().ModelConfigRoutes()
 	s.models().PurposeHealthRoutes()
