@@ -55,3 +55,40 @@ func TestWebFontSettingsPersistAcrossManagers(t *testing.T) {
 		t.Fatalf("reset one choice: %d %+v (%v), want %+v", w.Code, got, err, want)
 	}
 }
+
+func TestWebFontApprovalAndConcurrentBrowserChange(t *testing.T) {
+	s, _ := navigationService(t, &memStore{})
+	ctx := t.Context()
+	setting, ok, err := s.lookupManagedOwnSetting(ctx, webSansKey)
+	if err != nil || !ok {
+		t.Fatalf("missing setting: %v", err)
+	}
+	if _, err := setting.set(ctx, json.RawMessage(`{"preset":"fira"}`)); err == nil {
+		t.Fatal("code-only preset accepted for interface")
+	}
+	proposal, err := setting.set(ctx, json.RawMessage(`{"preset":"jetbrains"}`))
+	if err != nil || proposal.apply == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if current, err := setting.get(ctx); err != nil || current != `{"preset":"default"}` {
+		t.Fatalf("wrote before approval: %q, %v", current, err)
+	}
+	w := boardCall(s, "PUT", webFontsPath, `{"sans":{"preset":"georgia"}}`, roleFull)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	if _, err := proposal.apply(ctx); err == nil {
+		t.Fatal("stale proposal applied")
+	}
+	proposal, err = setting.set(ctx, json.RawMessage(`{"preset":"jetbrains"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proposal.apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.readWebFonts(ctx)
+	if err != nil || got.Sans.Preset != "jetbrains" || got.Mono.Preset != "default" {
+		t.Fatalf("readback: %+v, %v", got, err)
+	}
+}

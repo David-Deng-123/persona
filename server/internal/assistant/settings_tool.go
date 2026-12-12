@@ -615,6 +615,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 		s.trustSetting(),
 		s.urgentRulesSetting(), // urgent_call_rules.go
 	}
+	if s.managerIdentity() == assistantwire.AssistantID {
+		settings = append(settings, s.webFontSetting("sans"), s.webFontSetting("mono"))
+	}
 	settings = append(settings, s.staleTodoOwnSettings()...)
 	settings = append(settings, s.idleAutoRotateSettings(getSet)...)
 	return append(settings, communicationSetting)
