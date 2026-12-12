@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -1345,6 +1346,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if note != "" {
 			note = " Note: " + note + "."
 		}
+		// This start counts in other conversations' duplicate hints from here, its hand-off card included, until it
+		// returns (#30249); its own hint is read right before the start.
+		todoTitle, _ := s.taskTitle(ctx, "", a.Prompt)
+		defer s.tasks.starting.Add(self, duphints.NewTask(am.ID, a.Cwd, todoTitle, a.Prompt, nil), time.Now(), len(a.SecretEnv) > 0)()
 		// Secrets for this run (secret_handoff.go): checked, then asked on the card, for the computer and launcher it
 		// starts with; resolved and staged right before the start.
 		var hand *secretHandoff
@@ -1414,8 +1419,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// list failing is non-fatal: it just means an unknown result cannot be turned into an adoption. It gets
 		// its own short bound, so a slow list cannot spend the start's wait before the start is even sent.
 		lctx, lcancel := context.WithTimeout(sctx, agentStartListTimeout)
-		knownIDs := s.knownSessionIDs(lctx, am.ID)
+		knownIDs, before := s.knownSessionIDs(lctx, am.ID)
 		lcancel()
+		// Work like this on the computer in any conversation, from the same list: said with the answer, never refusing
+		// the start (#30249).
+		dups := s.startDuplicates(ctx, self, PlanTask{Machine: am.ID, Cwd: a.Cwd, Title: todoTitle, Prompt: a.Prompt, DistinctFrom: a.DistinctFrom}, before)
 		// The secrets' values are read and checked before the to-do is made: one its provider cannot give, or one
 		// secret_env cannot carry (too short to hide in the Agent's output), stops the start with no to-do left behind
 		// (#30248). They are staged right before the start, below, and zeroed on every way out.
@@ -1531,7 +1539,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if startResultUnknown(err) {
 				// The node may already have the session and a running agent although the answer never came back:
 				// do not report failure (the model would start it again, duplicating the run).
-				return s.startedWithoutAnswer(ctx, decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun), nil
+				return s.startedWithoutAnswer(ctx, decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun) + dups, nil
 			}
 			if ferr := s.failAgentStartTodo(ctx, task.ID, clip(oneLine(err.Error()), 200), startRun); ferr != nil {
 				s.logf("task %s: fail: %v", task.ID, ferr)
@@ -1561,7 +1569,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		warning := agentStartTaskWarning(closedDuringStart, linkErr)
 		note += dispatchcap.EchoLaunchPermission(params, resolved.Capability, resolved.LegacyMode)
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
-			"%s).%s", am.Name, a.Cwd, res.Session.SessionID, told, note) + warning), nil
+			"%s).%s", am.Name, a.Cwd, res.Session.SessionID, told, note) + warning + dups), nil
 	}
 	if slices.Contains(toolfold.TaskKernelToolNames, name) {
 		return s.toolKernelTask(ctx, machine, self, name, args)
@@ -1754,18 +1762,18 @@ func (s *Service) startedWithoutAnswer(ctx context.Context, decision *placement,
 		task.ID, note)
 }
 
-// knownSessionIDs is the machine's session ids before a start; nil when the list could not be read (no heuristic
-// adoption, though an exact expectID can still be reconciled).
-func (s *Service) knownSessionIDs(ctx context.Context, machine string) map[string]bool {
+// knownSessionIDs is the machine's session ids before a start, with the list read; nil ids when the list could not be
+// read (no heuristic adoption, though an exact expectID can still be reconciled).
+func (s *Service) knownSessionIDs(ctx context.Context, machine string) (map[string]bool, []proto.Session) {
 	list, err := s.sessions(ctx, machine)
 	if err != nil {
-		return nil
+		return nil, list
 	}
 	ids := make(map[string]bool, len(list))
 	for _, sess := range list {
 		ids[sess.SessionID] = true
 	}
-	return ids
+	return ids, list
 }
 
 // adoptStartedSession lives in session_adopt.go: exact match on the start's own session id, then a heuristic that
