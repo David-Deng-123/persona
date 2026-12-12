@@ -938,6 +938,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			if wireRole != assistantwire.SupervisionRoleNone {
 				params["supervision_role"] = string(wireRole)
 			}
+			putDirectLeader(params, wireRole == assistantwire.SupervisionRoleLeader && s.leaderDirectOn(ctx, c.SessionID))
 		}
 		// The durable claim allows one start. A saved positive receipt survives
 		// manager and node restarts. The node prepares an empty, private session
