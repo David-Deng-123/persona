@@ -55,6 +55,21 @@ class AgentHandoffTest {
         assertEquals("task", cards.single().todoId)
     }
 
+    @Test fun theBindingSurvivesLinkingAndKeepsTheReportedAgentSeparate() {
+        val binding = HandoffBinding("Review", "codex", "codex")
+        val planned = PlannedHandoff("plan/0", "Example task", todoId = "task", binding = binding)
+        val waiting = taskHandoffs(todo(), planned, HandoffWake.Created, emptyMap()).single()
+        assertEquals(binding, waiting.binding)
+        assertNull(waiting.reportedAgent)
+        assertNull(waiting.sessionId)
+
+        val linked = taskHandoffs(todo(agents = listOf(agent("agent").copy(agent = "claude"))),
+            planned, HandoffWake.Created, emptyMap()).single()
+        assertEquals(binding, linked.binding)
+        assertEquals("claude", linked.reportedAgent)
+        assertEquals("agent", linked.sessionId)
+    }
+
     @Test fun aTaskThatDidNotStartSaysWhyAndOneRemovedSinceIsGone() {
         val plan = TaskPlan("plan", "main", listOf(
             PlanTask("Broken task", todoId = "broken"),
@@ -79,6 +94,12 @@ class AgentHandoffTest {
         val cards = taskHandoffs(todo(agents = listOf(agent("agent", error = "no launcher"))), null, HandoffWake.Created, emptyMap())
         assertEquals("no launcher", cards.single().failure)
         assertNull(cards.single().sessionId)
+    }
+
+    @Test fun aTaskOutsideTheWindowStillHasAReachableDetail() {
+        val planned = PlannedHandoff("older", "Older task", todoId = "older")
+        val cards = taskHandoffs(null, planned, HandoffWake.Created, emptyMap(), hasOlderTodos = true)
+        assertEquals("older", cards.single().todoId)
     }
 
     @Test fun aClosedTaskWithNoAgentSaysItEnded() {

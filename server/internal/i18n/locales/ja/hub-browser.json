@@ -1,9 +1,11 @@
 {
-  "note_outdated": "このコンピューターのpersonadは古いため、まだego liteを使えません。再デプロイしてください",
+  "manifest_description": "アシスタントがあなたの Mac 上の ego lite を使ってウェブページを開き、クリック、フォーム入力、スクリーンショットを行います。ego でログイン済みのサイトを使います。その Mac に ego lite をインストールし、初回セットアップを完了してください。",
+  "manifest_name": "ブラウザー（ego lite）",
+  "note_outdated": "このコンピューターの Persona は古いため、まだego liteを使えません。再デプロイしてください",
   "err_off": "ブラウザの拡張機能がオフか、このマシンはMacではありません",
   "err_not_enabled": "このコンピューターではブラウザの拡張機能がオンになっていません",
   "err_offline": "マシンがオフライン",
-  "err_outdated_install": "このコンピューターのpersonadは古いため、まだego liteをインストールできません。再デプロイしてください",
+  "err_outdated_install": "このコンピューターの Persona は古いため、まだego liteをインストールできません。再デプロイしてください",
   "confirm_script": "「{machine}」のブラウザでスクリプトを実行：{line}",
   "confirm_download": "「{source}」のブラウザダウンロードから「{filename}」を取得して「{destination}」で使う",
   "fill_agent": "ブラウザ",
@@ -25,10 +27,8 @@
   "rpc_notarization": "公証の確認に失敗しました：{detail}",
   "rpc_open_step": "そのMacでego liteを起動中",
   "rpc_open": "ego liteを開けませんでした：{detail}",
-  "manifest_name": "ブラウザ（ego lite）",
-  "manifest_description": "アシスタントが Mac 上の ego lite を使ってページを開き、クリック、フォーム入力、スクリーンショットを行えるようにします。ego でサインイン済みのサイトを利用します。その Mac に ego lite をインストールし初回設定を完了する必要があります。",
-  "manifest_machines_title": "利用できるブラウザ",
-  "manifest_machines_description": "オンにした Mac でのみアシスタントが ego lite を使えます。切り替えは即座に反映され、各マシンページの「この Mac のブラウザ使用を許可」と同じスイッチです。",
-  "manifest_confirm_title": "操作前にスマートフォンで確認",
-  "manifest_confirm_description": "オンにすると、ブラウザでスクリプトを実行する（ページを開く、クリック、入力など）たびにスマートフォンで確認します。オフの場合はそのまま実行し、ハブのログに記録します。"
+  "cfg_machines_title": "使用できるブラウザ",
+  "cfg_machines_description": "ここでオンにした Mac でだけ、アシスタントは ego lite を使えます。スイッチはすぐに反映され、そのコンピューターのページにある「アシスタントにこの Mac のブラウザの使用を許可」と同じ設定です。",
+  "cfg_confirm_title": "操作前にスマートフォンで確認",
+  "cfg_confirm_description": "オンにすると、ブラウザで実行するスクリプト（ページを開く、クリック、フォーム入力）のたびにスマートフォンで確認します。オフの場合は直接実行し、Persona サーバーのログに記録します。"
 }

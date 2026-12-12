@@ -1,7 +1,7 @@
 // The socket's side of #1574: a drop is invisible inside the grace, a restart retries at once, and a resumed hello
 // refetches nothing while an ordinary one refreshes everything as before.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appSocketReady, applyMachine, checkSocket, connect, disconnect, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset } from "./store";
+import { appSocketReady, syncConversationFeatures, applyMachine, checkSocket, connect, disconnect, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset } from "./store";
 import { offlineNow } from "./feedback";
 import { liveEntry, resetLive } from "./live";
 import { messageFeedback } from "./message-send";
@@ -207,12 +207,12 @@ describe("reconnecting", () => {
   });
   it("first connect sends no resume point; reconnects resume from the last broadcast seen", () => {
     const s = online();
-    expect(s.url).toBe("ws://hub/api/v1/ws?token=tok&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors"); // the session list comes as deltas; status lines are pushed
+    expect(s.url).toBe("ws://hub/api/v1/ws?features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors"); // the session list comes as deltas; status lines are pushed
     s.push({ type: "todos", event_seq: 6 });
     s.push({ type: "items", machine_id: "m", session_id: "x", items: [] });
     s.drop();
     vi.advanceTimersByTime(600);
-    expect(last().url).toBe("ws://hub/api/v1/ws?token=tok&event_stream=s1&event_seq=6&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors");
+    expect(last().url).toBe("ws://hub/api/v1/ws?event_stream=s1&event_seq=6&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors");
   });
 
   it("an ordinary drop stays invisible for 8 s, then shows as before", () => {
@@ -1023,4 +1023,23 @@ describe("stale HTTP upgrade probe races (#15754)", () => {
     disconnect();
     expect(getState().link.lastError).toBeUndefined();
   });
+});
+
+it("recovers live conversation features after hello and ignores older rosters or superseded reads", () => {
+  online(["assistant_model_pick"]);
+  const initial = getState().features;
+  const live = { online: true, assistant_segments: true, assistant_direction_clear: true };
+  syncConversationFeatures(initial, live);
+  const ready = getState().features;
+  expect(ready).toEqual(["assistant_model_pick", "assistant_segments", "assistant_direction_clear"]);
+  syncConversationFeatures(initial, { ...live, online: false });
+  syncConversationFeatures(ready, { online: true });
+  expect(getState().features).toBe(ready);
+  syncConversationFeatures(ready, { ...live, assistant_direction_clear: false });
+  expect(getState().features).toEqual(["assistant_model_pick", "assistant_segments"]);
+  syncConversationFeatures(getState().features, { ...live, online: false });
+  expect(getState().features).toEqual(["assistant_model_pick"]);
+  disconnect();
+  syncConversationFeatures(getState().features, live);
+  expect(getState().features).toEqual(["assistant_model_pick"]);
 });

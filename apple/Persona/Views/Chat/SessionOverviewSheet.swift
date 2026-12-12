@@ -121,6 +121,13 @@ struct SessionOverviewSheet: View {
                     ConversationTopicsSection(key: key, onCloseOverview: { closeOverview() })
                 }
 
+                if let liveSession, liveSession.isArchivedAgent {
+                    Section {
+                        row(Theme.Icon.archive, String(localized: "Archive source"), liveSession.archiveSourceLabel, valueLines: nil)
+                            .accessibilityIdentifier("session-archive-source")
+                    }
+                }
+
                 // 1. Environment (runtime, location, grants/history, copy actions)
                 environmentSections
 
@@ -144,6 +151,9 @@ struct SessionOverviewSheet: View {
             .onChange(of: focusSection) { _, _ in scrollIfFocused(proxy) }
             .onChange(of: subagentsSnapshot.totalCount) { _, _ in
                 if focusSection == .subagents { scrollIfFocused(proxy) }
+            }
+            .onChange(of: liveSession?.background?.count ?? 0) { _, _ in
+                if focusSection == .background { scrollIfFocused(proxy) }
             }
         }
         .task(id: key) {
@@ -180,9 +190,16 @@ struct SessionOverviewSheet: View {
         if let onDismiss { onDismiss() } else { dismiss() }
     }
 
+    /// To the section asked for. As the sheet appears its list has not laid out its later sections yet, and a scroll to
+    /// the last one (Background tasks, from a completion notice's View or the header's activity chips) went nowhere: it
+    /// scrolls once now and once more after a moment.
     private func scrollIfFocused(_ proxy: ScrollViewProxy) {
         guard let focusSection else { return }
         Task { @MainActor in
+            withAnimation(Theme.Motion.standard) {
+                proxy.scrollTo(focusSection, anchor: .top)
+            }
+            try? await Task.sleep(for: .milliseconds(350))
             withAnimation(Theme.Motion.standard) {
                 proxy.scrollTo(focusSection, anchor: .top)
             }
@@ -427,7 +444,7 @@ struct SessionOverviewSheet: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: Theme.Space.xs)
-                ThemedIcon(endedExpanded ? Theme.Icon.collapse : Theme.Icon.expand)
+                DisclosureChevron(open: endedExpanded)
                     .font(Theme.Font.labelStrong)
                     .foregroundStyle(.tertiary)
             }
@@ -451,18 +468,21 @@ struct SessionOverviewSheet: View {
     // MARK: 4. Background tasks
 
     @ViewBuilder private var backgroundSection: some View {
-        let loop = liveSession?.loop
-        let background = liveSession?.background ?? []
+        let session = liveSession
+        let loop = session?.loop
+        let background = session?.background ?? []
+        let stalledSince = session?.backgroundCommandStallSince
         let showsSilentActivity = isAssistant && key == model.assistantMain
-        if loop != nil || !background.isEmpty || showsSilentActivity {
+        let showsBackground = !background.isEmpty || stalledSince != nil
+        if loop != nil || showsBackground || showsSilentActivity {
             Section {
                 if let loop {
                     LoopStrip(loop: loop, stop: { model.stopLoop(key) }, expanded: true)
                         .listRowInsets(EdgeInsets(top: Theme.Space.xs, leading: Theme.Space.flush, bottom: Theme.Space.xs, trailing: Theme.Space.flush))
                         .listRowBackground(Color.clear)
                 }
-                if !background.isEmpty {
-                    BackgroundTasksStrip(tasks: background, openOutput: { task in
+                if showsBackground {
+                    BackgroundTasksStrip(tasks: background, stalledSince: stalledSince, openOutput: { task in
                         onOpenOutput?(task)
                     }, expanded: true)
                         .listRowInsets(EdgeInsets(top: Theme.Space.xs, leading: Theme.Space.flush, bottom: Theme.Space.xs, trailing: Theme.Space.flush))
@@ -549,11 +569,11 @@ struct SessionOverviewSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func row(_ symbol: String, _ label: String, _ value: String?, mono: Bool = false) -> some View {
+    private func row(_ symbol: String, _ label: String, _ value: String?, mono: Bool = false, valueLines: Int? = 2) -> some View {
         LabeledContent {
             Text(value.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
                 .font(mono ? Theme.Font.code : Theme.Font.secondary)
-                .lineLimit(2)
+                .lineLimit(valueLines)
                 .truncationMode(.middle)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
@@ -658,7 +678,7 @@ private struct SubagentOverviewRow: View {
                     .accessibilityHidden(true)
                 if let start = item.startedAt {
                     VisibleTimelineView(interval: 30) { now in
-                        Text(BackgroundTasksStrip.elapsed(from: start, to: now))
+                        Text(BackgroundCommandTiming.elapsed(from: start, to: now))
                             .font(Theme.Font.label.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -679,7 +699,7 @@ private struct SubagentOverviewRow: View {
                 .fixedSize()
         case .ended:
             if let time = item.updatedAt ?? item.startedAt {
-                Text(Fmt.relative(time, now: .now))
+                Text(WhenText.text(of: time, now: .now))
                     .font(Theme.Font.label.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

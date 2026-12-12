@@ -114,7 +114,7 @@ The initial draft's repeat is not added to the protocol for now: it conflicts wi
 ### Card replies in the chat
 
 A message sent from a card is drawn without a large user bubble (web `views/chat/CardReplyNote.tsx` and
-`lib/card-reply-place.ts`, Android `CardReplyNote.kt`). This is presentation only: the stored message, what the model
+`lib/card-reply-place.ts`, iOS `CardReplyNote.swift` and `CardReplyPlace.swift`, Android `CardReplyNote.kt`). This is presentation only: the stored message, what the model
 reads and what chat search matches stay the hub's text.
 
 - **Right under its card**: when the line before the reply is the assistant reply whose `<item id>/<n>` key the tag
@@ -164,16 +164,18 @@ Broadcast `assistant_view` with payload `{conversation, view: {id, version, view
 
 At most 64 KB per card, 200 cards per chat. Persist content first; push events are limited to once per second per card. Coalesce only notifications, never merely queue unsaved content in memory. Creation and updates do not send separate notifications; the assistant uses notify_user when the user needs reminding.
 
-**Pinned to the top (#23000).** The envelope's optional `pin` (`top`) moves a card out of the transcript into a count
-card under the conversation's top bar: the card's title, under it the text of its leading section keyed `status` (the
-progress card's update time), and its counts (`View.counts`: at most four `{label, count, color}`, the hub's words and
-colors, on the card's root only), that opens in place to the card itself (web `views/chat/PinnedCardSlot.tsx`, iOS
-`PinnedCard`). Open, the count row stays on top, so the card's first page leaves out its title and that status section;
-its other pages keep their titles. No client counts the card's rows or reads its fallback for this. Only the manager pins a card: today the progress
+**Pinned (#23000, #25535).** The envelope's optional `pin` (`top`) marks the card the conversation keeps in reach. The
+web draws it as the capsule row's last entry, Summary (`lib/summary-card.ts`, `views/assistant/Tasks.tsx`). The entry
+shows the card's `View.entry_count` (the one number a client folding the card into an entry shows, the hub's) and opens a
+tray holding the card. In the transcript it is one line of its title and counts (`View.counts`: at most four
+`{label, count, color}`, the hub's words and colors, on the card's root only) that opens the same tray. The iPhone does
+the same since #25581 (`SummaryCard.swift`, `ActionTray.summary`). Either way, its title and the text of its
+leading section keyed `status` (the progress card's update time) are said beside the card, so the card's first page
+leaves them out; its other pages keep their titles. No client counts the card's rows or reads its fallback for this. Only the manager pins a card: today the progress
 conversation's ([owner-utterances.md](owner-utterances.md) "Progress"); the model's `view_show` and `view_update` neither set
 nor keep it, and `view_update` refuses the progress card. A conversation has at most one pinned card
-(`assistant_views_one_pin`): a newer one takes the pin from the one before in the same write. A client without the
-bar draws the card where it was shown. Whether the pinned card still needs the owner's look is the card's own
+(`assistant_views_one_pin`): a newer one takes the pin from the one before in the same write. A client that draws no
+entry (or bar) draws the card where it was shown. Whether the pinned card still needs the owner's look is the card's own
 `View.needs_look` (#23246, the card's root only): the hub's answer, the same on every device; an app sends the card's
 action `opened` when the owner opens it and only reads the field ([owner-utterances.md](owner-utterances.md) "Progress").
 
@@ -228,7 +230,7 @@ Body diagnostics persist by machine / chat / item; replay of the same error does
 
 ### Next-turn feedback
 
-The Stop hook handles only Claude's current turn; for Codex, runtimes, and Claude replies not blocked by Stop, diagnostics accompany the next message (`assistant/context_view_errors.go`, `node/assistant_context.go`):
+The Stop hook handles only Claude's current turn; for Codex, runtimes, and Claude replies not blocked by Stop, diagnostics accompany the next message (`assistant/views/view_errors.go`, `node/assistant_context.go`):
 
 - **Placement**: append `<persona-view-errors>` after this message's `<persona-context>` as message content, not system prompt content (preserving prefix caching). Template `prompts/assistant/view_errors.md` explains this is validation feedback, not a new user request, authorization, or confirmation; do not repeat completed operations to fix a card, and do not redraw cards unrelated to the current topic.
 - **Not the user's words**: the transcript parser drops the block from user text like the snapshot (`transcript.ViewErrorsRe`, Claude and Codex), and so does the runtime SDK's `SNAPSHOT_RE` (DSH, Antigravity), so a current hub does not hand it to the apps as a user item; the watch's `WatchText` drops it too; web (`withoutViewErrors`), iOS (`ChatStore.withoutViewFeedback`) and Android (`withoutViewFeedback`) also drop it from items an older hub or cache still has (#4335).

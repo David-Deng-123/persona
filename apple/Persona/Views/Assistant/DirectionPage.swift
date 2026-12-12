@@ -94,7 +94,7 @@ enum DirectionPageLogic {
         case .notKnownYet: String(localized: "Not known yet [Filed Session]")
         case .added(let at): String(localized: "Added \(at.formatted(.relative(presentation: .named))) [Filed Session]")
         case .computerRemoved: String(localized: "Computer removed [Filed Session]")
-        case .offline(let since): String(localized: "Offline · \(Fmt.relative(since))")
+        case .offline(let since): String(localized: "Offline · \(WhenText.text(of: since))")
         }
     }
 
@@ -386,12 +386,11 @@ private struct DirectionAddedSection: View {
                     Button {
                         withAnimation(Theme.Motion.standard) { page.showsAll.toggle() }
                     } label: {
-                        Text(page.showsAll ? String(localized: "Show First \(DirectionPageLogic.firstCount) [Direction Page]")
-                                           : String(localized: "Show All \(rows.count)"))
-                            .font(Theme.Font.secondaryMedium)
-                            .lineLimit(1)
+                        // Show All N / Show Less (3.10.1 `.all`, #23900).
+                        DisclosureLabel(kind: .all(rows.count), open: page.showsAll)
                     }
                     .themedRow()
+                    .accessibilityValue(page.showsAll ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                     .accessibilityIdentifier("direction-page-more")
                 }
             } header: { header(rows.count, fold: true) }

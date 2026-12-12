@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The unified inbox (docs/assistant/inbox.md) is the manager's: Feishu messages, mail and the connectors' threads in one list,
@@ -50,33 +52,35 @@ const (
 )
 
 type InboxItem struct {
-	ID          string     `json:"id"`
-	Source      string     `json:"source"` // lark | mail
-	Kind        string     `json:"kind"`
-	Account     string     `json:"account"`      // "feishu" or a mail account id
-	AccountName string     `json:"account_name"` // Lark (Feishu) / the mail address
-	Title       string     `json:"title"`        // chat name / mail subject
-	Sender      string     `json:"sender,omitempty"`
-	Avatar      string     `json:"avatar,omitempty"`
-	AvatarURL   string     `json:"avatar_url,omitempty"` // listed only, for Feishu; the stored avatar stays readable by older clients
-	Preview     string     `json:"preview"`
-	Count       int        `json:"count"`
-	StartedAt   time.Time  `json:"started_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	Tier        string     `json:"tier,omitempty"` // empty until triaged
-	Summary     string     `json:"summary,omitempty"`
-	Body        string     `json:"body,omitempty"` // an assistant row's text as Markdown (inbox_post.go, #9041)
-	Reason      string     `json:"reason,omitempty"`
-	Read        bool       `json:"read,omitempty"` // read somewhere else (Feishu, another mail client)
-	DoneAt      *time.Time `json:"done_at,omitempty"`
-	DoneBy      string     `json:"done_by,omitempty"` // user | dismissed | read | replied | superseded | aged_out
-	Lark        *InboxLark `json:"lark,omitempty"`
+	ID           string                          `json:"id"`
+	Source       string                          `json:"source"` // lark | mail
+	SourceLabel  string                          `json:"source_label,omitempty"`
+	Kind         string                          `json:"kind"`
+	Account      string                          `json:"account"`      // "feishu" or a mail account id
+	AccountName  string                          `json:"account_name"` // Lark (Feishu) / the mail address
+	Title        string                          `json:"title"`        // chat name / mail subject
+	Sender       string                          `json:"sender,omitempty"`
+	Avatar       string                          `json:"avatar,omitempty"`
+	AvatarURL    string                          `json:"avatar_url,omitempty"` // listed only, for Feishu; the stored avatar stays readable by older clients
+	Preview      string                          `json:"preview"`
+	Count        int                             `json:"count"`
+	StartedAt    time.Time                       `json:"started_at"`
+	UpdatedAt    time.Time                       `json:"updated_at"`
+	Tier         string                          `json:"tier,omitempty"` // empty until triaged
+	ResponseTier assistantwire.InboxResponseTier `json:"response_tier,omitempty"`
+	Summary      string                          `json:"summary,omitempty"`
+	Body         string                          `json:"body,omitempty"` // an assistant row's text as Markdown (inbox_post.go, #9041)
+	Reason       string                          `json:"reason,omitempty"`
+	Read         bool                            `json:"read,omitempty"` // read somewhere else (Feishu, another mail client)
+	DoneAt       *time.Time                      `json:"done_at,omitempty"`
+	DoneBy       string                          `json:"done_by,omitempty"` // user | dismissed | read | replied | superseded | aged_out
+	Lark         *InboxLark                      `json:"lark,omitempty"`
 	// Conversation is where the item opens in a messaging source (docs/extensions/extension-messaging.md "9", #2138): listed
 	// only, from Lark; an app with the source opens it there, an older one uses Lark.
 	Conversation *wire.MessagingConversationRef `json:"conversation,omitempty"`
 	Mail         *InboxMail                     `json:"mail,omitempty"`
 	Doc          *InboxDoc                      `json:"doc,omitempty"` // a Feishu document's @me / comment (inbox_blocks.go)
-	// Translations by target language: new foreign mail, translated before it is opened (inbox_translate.go).
+	// Translations by target language: new foreign mail, translated before it is opened (inboxtranslate_wire.go).
 	Translations map[string]*InboxTranslation `json:"translations,omitempty"`
 	Moment       *InboxMoment                 `json:"moment,omitempty"` // a Moments (company feed) post's comments / @me (inbox_blocks.go)
 	// Connector: a thread of a connector's (GitHub…), Source being its id (inbox_connectors.go).
@@ -88,6 +92,9 @@ type InboxItem struct {
 	ExternalRouteOf  string `json:"external_route_of,omitempty"`
 	externalMoves    []assistantwire.ExternalInboxEvent
 	externalChecking bool
+	// lastText is the newest message's full text (InboxThing.LastText, cleaned) for that message's external Inbox event,
+	// lastTextOf the Last it belongs to; noteReceived drops both, so they are never stored or listed.
+	lastText, lastTextOf string
 	// Agent is the AI twin's work on the item: judged by model 2, handled and drafted by the agent (inbox_agent.go).
 	Agent *InboxAgent `json:"agent,omitempty"`
 	// TodoForward records deterministic PR/Issue auto-forwarding of this item to a bound open to-do (#12492, inbox_forward.go).
@@ -100,10 +107,8 @@ type InboxItem struct {
 	// TriagedBy says who sorted an event (inbox_group.go): "model" (its title, summary and tier are the model's) or
 	// "rules" (the connector grouped it and its rule tier stands, "By rule").
 	TriagedBy string `json:"triaged_by,omitempty"`
-	// Where is where the matter happens, for people: a group's name, the other person of a direct chat, a repository
-	// ("" for mail). TitleBy says who wrote Title (TitleBy* in inbox_follow.go): once the assistant or the user did,
-	// grouping leaves the title and the summary alone; kept, not listed. Follow is what the matter waits on, its next
-	// step and when to look at it again; Now is its state key, listed only (docs/assistant/inbox.md "Following up").
+	// Where names the chat or repository. TitleBy records who wrote the title and stays internal.
+	// Follow tracks the next step and check time. Now is the state key clients see (docs/assistant/inbox.md "Following up").
 	Where   string       `json:"where,omitempty"`
 	TitleBy string       `json:"title_by,omitempty"`
 	Follow  *InboxFollow `json:"follow,omitempty"`
@@ -179,16 +184,20 @@ type InboxItem struct {
 	ReplyContextTruncated bool     `json:"reply_context_truncated,omitempty"`
 	// ReplyInstruction preserves an outstanding owner rewrite instruction even when merge resequences and trims the
 	// display chain. RejectedReplyDraft is the legacy last-rejected value; RejectedReplyDrafts retains every exact
-	// rejected on-demand text so rejecting a replacement cannot make an older card sendable. None is listed.
-	ReplyInstruction     *InboxChainEntry `json:"reply_instruction,omitempty"`
-	RejectedReplyDraft   string           `json:"rejected_reply_draft,omitempty"`
-	RejectedReplyDrafts  []string         `json:"rejected_reply_drafts,omitempty"`
+	// rejected on-demand text so rejecting a replacement cannot make an older card sendable. HandedDrafts are the last
+	// drafts POST /draft handed the composer outside reply-policy scope since the item's last send (HandDraft, noteSent):
+	// the next "Send" of one, as it was or edited, is kept in the sent-as-user ledger as the model's (#28305), with the
+	// tone card it was written with (HandedCards, #28985). Not listed.
+	ReplyInstruction     *InboxChainEntry          `json:"reply_instruction,omitempty"`
+	RejectedReplyDraft   string                    `json:"rejected_reply_draft,omitempty"`
+	RejectedReplyDrafts  []string                  `json:"rejected_reply_drafts,omitempty"`
+	HandedDrafts         []string                  `json:"handed_drafts,omitempty"`
+	HandedCards          outboundvoice.HandedCards `json:"handed_cards,omitempty"`
 	replyClassifySerial  uint64
 	receivedInCollection bool
-	// RuleOf is Last when the item's tier came from the rules because the model failed on it (an error or too slow,
-	// not a held connection or no model): TriagedAt stays behind, and later passes ask the model again, a few at a
-	// time and less often while it keeps failing, until it answers (inbox_triage.go retryRuled, #8298).
-	RuleOf string `json:"rule_of,omitempty"`
+	// RuleOf is Last when a rule tier stands while later passes retry the model (inbox_triage.go, #8298).
+	RuleOf              string `json:"rule_of,omitempty"`
+	GroupSummaryPending bool   `json:"group_summary_pending,omitempty"` // RuleOf is from a fallback append that kept the old summary
 	// SettledOf is the evidence the manager filed the item on as handled elsewhere (inbox_settle.go): the newest source
 	// position it read for a conversation, "mail:<uid>" for an answered mail, "todo:<id>" for a finished to-do. Reopened
 	// by hand, the same evidence never files it again.
@@ -228,6 +237,7 @@ type InboxItem struct {
 type inboxTaskEventMark struct {
 	TaskID assistantwire.TaskID `json:"task_id"`
 	Key    string               `json:"key"`
+	WakeAt *time.Time           `json:"wake_at,omitempty"`
 }
 
 type InboxLark = assistantwire.InboxLark
@@ -296,12 +306,33 @@ func (it *InboxItem) shown() InboxItem {
 	return c
 }
 
+// sourceCopy is a copy of it whose source fields (Lark, Mail with its UIDs, Doc, Moment, Connector) are its own, for a
+// reply to read while collection rewrites them. Under b.mu.
+func (it *InboxItem) sourceCopy() InboxItem {
+	c := *it
+	c.Lark, c.Doc, c.Moment, c.Connector = ownCopy(it.Lark), ownCopy(it.Doc), ownCopy(it.Moment), ownCopy(it.Connector)
+	if c.Mail = ownCopy(it.Mail); c.Mail != nil {
+		c.Mail.UIDs = slices.Clone(it.Mail.UIDs)
+	}
+	return c
+}
+
+// ownCopy is a copy of *p of its own; nil for nil.
+func ownCopy[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
 // listed is the item as the list shows it (no context).
 func (it *InboxItem) listed() InboxItem {
 	c := *it
 	c.SuggestionAttempts = listedSuggestionAttempts(it.SuggestionAttempts)
 	c.Context, c.Last, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", ""
 	c.TriageRev, c.SettledOf, c.TaskEventMarks, c.RuleOf, c.RepliedOf = 0, "", nil, "", ""
+	c.GroupSummaryPending = false
 	c.OwnerResponse = nil
 	c.ReplyContentSources, c.ReplyContextTruncated = nil, false
 	c.VisibilityContentRefs = nil
@@ -320,7 +351,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.ReplyApproval = nil
 	c.ReplyPolicy = nil
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
-	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts = nil, "", nil
+	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.status()
 	c.Now, c.TitleBy = it.nowKey(), ""
 	if it.DoneBy == "replied" && it.DoneAt != nil && it.hasChainEventAt(ChainSelfReplied, *it.DoneAt) {
@@ -341,15 +372,16 @@ func (it *InboxItem) listed() InboxItem {
 	}
 	if g := currentSuggestion(it); g != nil {
 		g := *g
+		if g.AutoStartAt != nil {
+			t := *g.AutoStartAt
+			g.AutoStartAt = &t
+		}
 		g.TargetStale = !g.Handback && it.Mail == nil && g.MailTarget == nil && replySuggestionTargetChanged(it, &g)
-		g.Mentions, g.Changes, g.Cwd = slices.Clone(g.Mentions), slices.Clone(g.Changes), ""
+		g.Mentions, g.Changes, g.Links, g.Cwd = slices.Clone(g.Mentions), slices.Clone(g.Changes), slices.Clone(g.Links), ""
 		g.MailTarget = nil // the reply's internal conflict check, not a client's target to choose
-		g.Owner, g.SourceOf, g.ReplyInstruction = nil, "", ""
-		g.ReplyPublicationFailed = false
-		g.OnDemand, g.ReplyPublicationPending = false, false
-		g.ReplyPolicy = nil
+		g.Owner, g.SourceOf, g.ReplyInstruction, g.ToneCard = nil, "", "", proto.ToneCardRef{}
 		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed = false, false, false
-		g.ReplyInstruction = ""
+		g.ReplyPolicy, g.TelemetryLintReport = nil, nil
 		g.InboxSuggestionOffers = suggestionOffers(&g)
 		c.Suggestion = &g
 		if c.Handling == nil && g.Conversation == nil && it.Agent != nil { // an old draft: its conversation is done with this round
@@ -374,10 +406,12 @@ func (it *InboxItem) listed() InboxItem {
 				a.State = AgentSkipped
 			}
 		}
-		a.Pending, a.Wake, a.SentOf, a.Lost = nil, false, "", nil
-		a.ProcessingTurn = ""
+		a.Pending, a.Wake, a.SentOf, a.Lost, a.RecoveryAttempts, a.TurnRetries = nil, false, "", nil, 0, 0
+		a.SpawnedTodoIDs = nil
+		a.ProcessingTurn, a.ToneCard = "", proto.ToneCardRef{}
 		a.InterruptedByDisable = false
 		a.DeferredAt, a.WakeSlot = nil, false
+		a.AutoAgentNotify, a.AutoStartOf, a.DebounceUntil = nil, "", time.Time{}
 		c.Agent = &a
 	}
 	if it.TodoForward != nil {

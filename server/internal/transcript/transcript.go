@@ -133,6 +133,9 @@ type Meta struct {
 	// line, in a terminal), "" when the transcript does not say (an SDK, an older version). Claude Code writes its
 	// entrypoint on every line, a Codex rollout its originator on the first (surface.go).
 	Surface string
+	// Entrypoint is the entrypoint the latest Claude Code line that named one was written through ("cli", "sdk-cli"…):
+	// a line of a one-shot run says "sdk-cli" (ClaudeOneShot) whatever the session said before or says after it.
+	Entrypoint string
 	// VersionAt is when the line that said Version was written (zero when it had no timestamp).
 	VersionAt      time.Time
 	PermissionMode string
@@ -217,6 +220,10 @@ type Meta struct {
 	desktopPlanDeltas []string              // accepted relative updates to the current checklist
 	planUses          map[string]proto.Item // tool_use_id → a plan tool's call, waiting for its result
 	planPending       [][]byte              // planUses' ids (PlanPending)
+	// planSeeding: planSeed's Meta, which only needs the list: results count Plan and make no snapshot, and planAt keeps
+	// the time of the last one, for planSeed to count Plan once at the end.
+	planSeeding bool
+	planAt      time.Time
 	// LastActivity is the time of the last real exchange (user input, assistant output, tool calls). Claude Code
 	// also appends recaps, titles and mode lines to idle sessions, so the file mtime is not "last used".
 	LastActivity time.Time
@@ -235,6 +242,10 @@ type Meta struct {
 	// turn_duration / an interrupt), no turn started after it. Unlike !TurnOpen it is false when the lines say nothing
 	// (a tail read from mid-turn).
 	TurnClosed bool
+	// GoalTurn says the latest Codex turn was started by the thread goal's own continuation. It remains set through
+	// that turn's completion until another turn starts, so a missed start recovered at the end does not look like a
+	// user/supervisor wake. Empty/false for ordinary turns and other runtimes.
+	GoalTurn bool
 	// CodexClosedTurnID is the id on the closing record, when the rollout supplies it.
 	CodexClosedTurnID string
 	// The closing record, even when it produces no visible item (e.g. Codex without a duration).
@@ -307,6 +318,12 @@ type Meta struct {
 	tree treeLine
 	// localInput: the line being parsed is input the terminal handles itself (a slash command, "! cmd"), no message.
 	localInput bool
+	// systemCommand: the line being parsed is a newer Claude Code's system local_command line, which its /rewind list
+	// never counts (rewindlist.go); an older one's user line is counted there, so the app keeps it as a message.
+	systemCommand bool
+	// modelSwitch: the model a /model command named, kept until Claude Code confirms the switch ("Set model to …"),
+	// whose notice carries it (Item.ModelSwitch, #26534).
+	modelSwitch string
 	// localTurn: the open turn was started by a local command (localInput), with no reply from the agent since; its
 	// local output ends it, putting back the turn state from before it (beforeLocal) (#4661).
 	localTurn   bool
@@ -577,7 +594,7 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			meta.observeActivity(*it)
 		}
 		meta.trackActivity(*it)
-		meta.trackPlan(*it)
+		it.PlanSnapshot = meta.trackPlan(*it)
 		if it.Wake || it.Role == "user" && !it.Queued && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.
@@ -674,7 +691,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		meta.Version, meta.VersionAt = e.Version, e.Timestamp
 	}
 	if e.Entrypoint != "" {
-		meta.Surface = ClaudeSurface(e.Entrypoint)
+		meta.Surface, meta.Entrypoint = ClaudeSurface(e.Entrypoint), e.Entrypoint
 	}
 	if meta.StartedAt.IsZero() && !e.Timestamp.IsZero() {
 		meta.StartedAt = e.Timestamp
@@ -878,7 +895,10 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		case "local_command":
 			// Newer Claude Code writes slash commands and their output as system lines (older ones as user lines):
 			// "<command-name>/model</command-name>…" is what the user typed, "<local-command-stdout>…" the answer.
-			return userText(mk, rawString(e.Content), meta)
+			meta.systemCommand = true
+			items := userText(mk, rawString(e.Content), meta)
+			meta.systemCommand = false
+			return items
 		case "scheduled_task_fire":
 			// A /loop or cron job firing: the turn that follows was started by the schedule, not by a message.
 			meta.cronFired(e.LoopTaskID, e.Cron)

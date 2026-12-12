@@ -272,43 +272,72 @@ describe("the shortcut", () => {
 });
 
 describe("folding a block of the sidebar", () => {
-  it("keeps the Hub notice under the page list while Settings is in the head's menu, and no fold hides it", async () => {
+  it("keeps the Hub notice in the sidebar footer outside the page list and every fold", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
       String(url).endsWith("/hub/update") ? { state: "building" } : {},
     )));
-    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    const onNavigate = vi.fn();
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
     await flush();
     await act(() => vi.dynamicImportSettled());
+    const sidebar = host.querySelector("[data-sidebar-root]")!;
+    const scroller = host.querySelector("[data-sidebar-scroller]")!;
     const notice = host.querySelector('[data-testid="hub-notice"]')!;
     expect(host.querySelector('a[href="/settings"]')).toBeNull();
-    // in the page list, outside its groups (folding More leaves it), not pinned to a Settings row
+    // anchored in the sidebar footer, outside the scroller, page list, groups, and agents
     expect(notice).not.toBeNull();
-    expect(notice.closest("[data-page-list]")).toBe(host.querySelector("[data-page-list]"));
+    expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+    expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+    expect(notice.closest("[data-page-list]")).toBeNull();
     expect(notice.closest("[data-page-group]")).toBeNull();
     expect(notice.closest("[data-sidebar-agents]")).toBeNull();
+    expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
     const fold = button("Agents")!;
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
-  });
-
-  it("places the drawer notice beneath the grid row containing Settings", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: "building" })));
-    const onNavigate = vi.fn();
-    const pages = (["home", "settings", "inbox", "machines"] as const).map((name) => ({
-      k: name, label: name, icon: "gear" as const, to: { name },
-    }));
-    act(() => root.render(<NavGrid showHubNotice pages={pages} activeKey="home" go={() => () => {}} onNavigate={onNavigate} />));
-    await flush();
-    await act(() => vi.dynamicImportSettled());
-    const notice = host.querySelector('[data-testid="hub-notice"]')!;
-    expect(notice.closest("nav")).toBe(host.querySelector('a[href="/settings"]')!.closest("nav"));
-    expect(notice.parentElement!.style.gridRowStart).toBe("2");
     act(() => notice.querySelector("button")!.click());
     expect(location.pathname + location.search).toBe("/settings?tab=hub");
     expect(onNavigate).toHaveBeenCalledOnce();
+  });
+
+  it("places the narrow drawer Hub notice in the sidebar footer instead of inside NavGrid", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      String(url).endsWith("/hub/update") ? { state: "building" } : {},
+    )));
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 1023px)",
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      const onNavigate = vi.fn();
+      act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
+      await flush();
+      await act(() => vi.dynamicImportSettled());
+      const sidebar = host.querySelector("[data-sidebar-root]")!;
+      const scroller = host.querySelector("[data-sidebar-scroller]")!;
+      const notice = host.querySelector('[data-testid="hub-notice"]')!;
+      expect(notice).not.toBeNull();
+      expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+      expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+      expect(notice.closest("nav")).toBeNull();
+      expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
+      act(() => notice.querySelector("button")!.click());
+      expect(location.pathname + location.search).toBe("/settings?tab=hub");
+      expect(onNavigate).toHaveBeenCalledOnce();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("folds「Persona 对话」under its title and keeps it, the head's main chat staying", async () => {
@@ -335,14 +364,13 @@ describe("folding a block of the sidebar", () => {
     const section = title.closest(".mt-1, .mt-3")!;
     const fold = [...section.children].find((el) => el.classList.contains("grid")) as HTMLElement;
     const chevron = title.querySelector("svg")!;
-    const motion = (el: HTMLElement | SVGElement) => ({ duration: el.style.transitionDuration, curve: el.style.transitionTimingFunction });
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-open)", curve: "var(--sidebar-fold-open-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
+    expect(fold.classList.contains("fold-open")).toBe(true);
+    expect(chevron.classList.contains("fold-open")).toBe(true);
     expect(fold.style.opacity).toBe("1");
 
     act(() => title.click());
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-close)", curve: "var(--sidebar-fold-close-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
+    expect(fold.classList.contains("fold-close")).toBe(true);
+    expect(chevron.classList.contains("fold-close")).toBe(true);
     expect(fold.style.opacity).toBe("1");
   });
 

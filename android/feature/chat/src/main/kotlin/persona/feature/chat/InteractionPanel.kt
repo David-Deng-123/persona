@@ -2,6 +2,7 @@ package persona.feature.chat
 
 import persona.core.designsystem.dense
 import persona.core.designsystem.text
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -11,10 +12,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -22,10 +33,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
@@ -43,10 +56,18 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.answer.*
+import persona.core.domain.plainMarkdown
 import persona.core.domain.tasks.SessionReviewPresentation
+import persona.core.domain.views.AssistantFences
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.delay
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.ast.findChildOfType
+import org.intellij.markdown.parser.CancellationToken
+import org.intellij.markdown.parser.MarkdownParser
 
 /**
  * A conversation's pending cards above its composer, which stays usable (iOS `PendingCards`, `DESIGN_SYSTEM.md` section 4.8):
@@ -121,7 +142,7 @@ internal fun InteractionPanel(
         val requestBlock = resolveRequestApprovalBlockedReason(request, blockFor(request))
         val stoppedWork = requestBlock != null && request.isManagerWorkCard
         val localOnly = request.isLocalDiscard(requestBlock)
-        if ((localOnly && onDiscardLocal != null) || stoppedWork || (request.kind == "question" && request.canCancel == true)) {
+        if (!request.isSupervisorHeld && ((localOnly && onDiscardLocal != null) || stoppedWork || (request.kind == "question" && request.canCancel == true))) {
             val canClose = !request.answerLocked && busyId == null && !linkVisible && if (localOnly) onDiscardLocal != null else
                 (request.answerDeliveryState != null || request.id !in uncertainIds) && !RequestExpiry.expired(request.expiresAt, now)
             JIconButton(PhIcons.X, stringResource(if (localOnly) R.string.chat_card_discard_local else R.string.chat_question_close), {
@@ -158,6 +179,7 @@ internal fun InteractionPanel(
                     headerActions = { closeCard(request) },
                     // an approval says it waits for the user, in the chat as on the web and iOS (#4883)
                     kicker = when {
+                        request.isSupervisorHeld -> stringResource(R.string.chat_delegate_supervisor_held)
                         reviewKicker != null -> reviewKicker
                         request.isCommandInputPermission -> stringResource(R.string.chat_command_input_kicker)
                         request.kind == "permission" && !request.isSecretRun -> stringResource(DecisionKind.Tool.labelRes)
@@ -205,6 +227,9 @@ internal fun Interaction.isLocalDiscard(blocked: String?): Boolean =
 private fun Interaction.cardTitle(): String = when {
     isCommandInputPermission -> stringResource(R.string.chat_command_input_waiting)
     dialog?.commandAsk != null -> stringResource(R.string.chat_command_ask_title, agentDisplayName ?: "Claude")
+    kind == "question" && format == "markdown" -> headline.text().let { title ->
+        remember(title) { plainMarkdown(questionDisplayMarkdown(title).replace(QUESTION_MARKUP_BOUNDARY, "")) }
+    }
     else -> headline.text()
 }
 
@@ -263,14 +288,16 @@ internal fun InteractionForm(
     var fieldValues by rememberTransient(interaction.id, clearWhen = expired || uncertain, empty = emptyMap<String, String>())
     // A stopped Agent cannot receive a message, but its manager can still settle explicit defer choices and dismiss
     // its own work card. Other blocked cards, including permissions, keep the original read-only behavior (#6839).
+    val supervisorHeld = interaction.isSupervisorHeld
+    val effectiveReadOnly = readOnly || supervisorHeld
     val blocked = blockedReason != null
     val stoppedWork = blocked && interaction.isManagerWorkCard
-    val unavailable = expired || deliveryUncertain || readOnly || linkVisible || interaction.answerLocked
+    val unavailable = expired || deliveryUncertain || effectiveReadOnly || linkVisible || interaction.answerLocked
     val context = AnswerContext(state = if (unavailable || (blocked && !stoppedWork)) "unknown" else "pending", sending = busy,
         fullPlanRead = planRead)
     val editable = !busy && !unavailable && (!blocked || stoppedWork)
     fun act(action: AnswerAction, value: AnswerDraft = draft) {
-        if (RequestExpiry.expired(interaction.expiresAt, Instant.now())) return
+        if (supervisorHeld || RequestExpiry.expired(interaction.expiresAt, Instant.now())) return
         // A stopped card's page turn is navigation only, as on Web. AnswerBuilder may resolve Advance when every
         // question is answered, so only the last page's Submit may produce that Resolution (#6839).
         if (stoppedWork && action == AnswerAction.Advance) {
@@ -285,6 +312,7 @@ internal fun InteractionForm(
         else { password = ""; fieldValues = emptyMap(); onAnswer(action, result.draft, planRead) }
     }
     fun enabled(action: AnswerAction): Boolean {
+        if (supervisorHeld) return false
         if (stoppedWork && action == AnswerAction.Advance) {
             return editable && draft.page < interaction.questions.orEmpty().lastIndex
         }
@@ -336,8 +364,8 @@ internal fun InteractionForm(
                 canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft.copy(values = fieldValues), context).allowed,
                 onDeny = { act(AnswerAction.Deny) }, onAllow = { act(AnswerAction.Allow, draft.copy(values = fieldValues)) },
                 modifier = Modifier.padding(top = Tokens.Space.s)) else {
-                // "Always" is never offered when sender_options is present or edited_text has been modified.
-                val textEdited = interaction.hasEditableText && draft.editedText != null && draft.editedText != interaction.editableText
+                // "Always" is never offered when sender_options or voice-lint hard blocks are present or edited_text is modified.
+                val textEdited = interaction.hasEditableText && OutboundDraftHash.isTextChanged(interaction.editableText, draft.editedText)
                 val showAlways = interaction.offersAlways && !textEdited
                 DecisionButtons(
                     primary = JAction(stringResource(R.string.chat_request_allow), enabled = enabled(AnswerAction.Allow)) { act(AnswerAction.Allow) },
@@ -444,19 +472,19 @@ internal fun InteractionForm(
     }
     val content: @Composable () -> Unit = {
         val sourceLabel = interaction.requestSourceLabel()
-        val hasStatus = deliveryUncertain || (!readOnly && !interaction.answerLocked && busy) || (delivery == null && refusal != null)
-        val hasExpiryLine = readOnly || (full && delivery == null && !uncertain && !busy)
+        val hasStatus = deliveryUncertain || (!effectiveReadOnly && !interaction.answerLocked && busy) || (delivery == null && refusal != null)
+        val hasExpiryLine = readOnly || (full && !supervisorHeld && delivery == null && !uncertain && !busy)
         if (interaction.kind == "question") DelegateNotes(interaction, recommendationOnOptions)
         TodoCardLinks(interaction.delegate?.links)
         // In the conversation's dock the session is the page itself and the countdown is in the dock's header.
         if (full) Text(interactionSource(interaction, machine), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         sourceLabel?.let { Text(it.text(), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
-        blockedReason?.let { Text(it, style = PersonaTheme.type.callout, color = PersonaTheme.palette.cautionText) }
+        blockedReason?.takeUnless { supervisorHeld }?.let { Text(it, style = PersonaTheme.type.callout, color = PersonaTheme.palette.cautionText) }
         // Always present (empty and sizeless when idle) so a screen reader announces "Sending" / "Delivery not confirmed" after an answer;
         // the countdown stays outside, or it would be read out every minute.
         Column(Modifier.testTag("request-status").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             if (deliveryUncertain) PendingBadge(PendingStatus.Unconfirmed)
-            if (!readOnly && !interaction.answerLocked && (deliveryUncertain || busy)) {
+            if (!effectiveReadOnly && !interaction.answerLocked && (deliveryUncertain || busy)) {
                 Text(stringResource(if (deliveryUncertain) R.string.chat_request_uncertain else R.string.chat_request_busy),
                     style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
             }
@@ -466,12 +494,12 @@ internal fun InteractionForm(
             if (readOnly) stringResource(R.string.chat_request_read_only)
             else RequestExpiry.label(interaction.expiresAt, now)?.text() ?: stringResource(R.string.chat_request_waiting),
             style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
-        if (full || sourceLabel != null || blockedReason != null || hasStatus || hasExpiryLine) Spacer(Modifier.height(Tokens.Space.s))
+        if (full || sourceLabel != null || (blockedReason != null && !supervisorHeld) || hasStatus || hasExpiryLine) Spacer(Modifier.height(Tokens.Space.s))
         when (interaction.kind) {
             "permission" -> if (interaction.isSecretRun) SecretRunSummary(interaction)
             else if (command != null) {
                 CommandInputSummary(command)
-                if (!readOnly) {
+                if (!effectiveReadOnly) {
                     Spacer(Modifier.height(Tokens.Space.s))
                     CommandInputField(command, fieldValues["input"].orEmpty(), { fieldValues = mapOf("input" to it) }, editable)
                 }
@@ -481,18 +509,24 @@ internal fun InteractionForm(
                 interaction.reason?.takeIf { interaction.fromOtherAgent && it.isNotBlank() }?.let {
                     ChatLinkText(it, style = PersonaTheme.type.callout.copy(color = PersonaTheme.palette.ink2))
                 }
+                PermissionVoiceLintBanner(interaction, draft, update, editable && !supervisorHeld)
                 PermissionRequestSummary(interaction)
-                PermissionSenderPicker(interaction, draft, update, editable)
-                if (!interaction.hasFieldsForm) PermissionEditableTextSection(interaction, draft, update, editable)
+                if (!supervisorHeld) PermissionSenderPicker(interaction, draft, update, editable)
+                if (!supervisorHeld && !interaction.hasFieldsForm) PermissionEditableTextSection(interaction, draft, update, editable)
                 interaction.toolInput?.let { input ->
                     var showInput by remember(interaction) { mutableStateOf(false) }
                     JTextButton(stringResource(if (showInput) R.string.chat_permission_hide_input else R.string.chat_permission_show_input), { showInput = !showInput })
                     if (showInput) JCodeBlock(input.toString())
                 }
                 // A card with fields is denied plainly, as on iOS: its form is the only thing to type into (#4641).
-                if (!interaction.hasFieldsForm) JTextField(draft.message, { if (it.length <= 4000) update(draft.copy(message = it)) },
-                    label = stringResource(R.string.chat_permission_deny_reason), modifier = Modifier.fillMaxWidth(), enabled = editable)
-                if (draft.message.isNotEmpty() && !interaction.hasFieldsForm) Text(stringResource(R.string.chat_permission_clear_reason), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                if (!supervisorHeld && !interaction.hasFieldsForm) JTextField(draft.message, {
+                    if (it.length <= 4000) {
+                        val edited = interaction.hasEditableText && OutboundDraftHash.isTextChanged(interaction.editableText, draft.editedText)
+                        update(draft.copy(message = it, editReason = if (edited || it.isNotBlank()) draft.editReason else null))
+                    }
+                }, label = stringResource(R.string.chat_permission_deny_reason), modifier = Modifier.fillMaxWidth(), enabled = editable)
+                if (!supervisorHeld && draft.message.isNotEmpty() && !interaction.hasFieldsForm) Text(stringResource(R.string.chat_permission_clear_reason), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                if (!supervisorHeld && !interaction.hasFieldsForm) PermissionEditReasonChips(interaction, draft, update, editable)
             }
             "plan" -> {
                 if (full) ReadingContent { ChatMarkdown(interaction.plan.orEmpty()) }
@@ -502,13 +536,13 @@ internal fun InteractionForm(
                     }
                     JTextButton(stringResource(R.string.chat_plan_show_full), onExpand)
                 }
-                JTextField(draft.feedback, { update(draft.copy(feedback = it)) }, label = stringResource(R.string.chat_plan_feedback),
+                if (!supervisorHeld) JTextField(draft.feedback, { update(draft.copy(feedback = it)) }, label = stringResource(R.string.chat_plan_feedback),
                     modifier = Modifier.fillMaxWidth(), enabled = editable)
-                if (draft.feedback.isNotEmpty()) Text(stringResource(R.string.chat_plan_clear_feedback), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                if (!supervisorHeld && draft.feedback.isNotEmpty()) Text(stringResource(R.string.chat_plan_clear_feedback), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
             }
             "question" -> if (readOnly) {
                 questions.forEachIndexed { index, past ->
-                    ChatLinkText(past.question, style = PersonaTheme.type.body)
+                    key(interaction.id, interaction.createdAt, index) { QuestionText(past, interaction.format) }
                     if (index == 0) QuestionEvidence(interaction.contextView)
                     past.options.forEach { option ->
                         Text(AnswerBuilder.display(option.label).text, style = PersonaTheme.type.callout)
@@ -519,7 +553,7 @@ internal fun InteractionForm(
                 // The question's header and "Multiple choice", numbered options: as the terminal shows them (iOS QuestionForm).
                 val tags = listOfNotNull(question.header?.takeIf(String::isNotBlank), stringResource(R.string.chat_question_multi).takeIf { question.multiSelect })
                 if (tags.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) { tags.forEach { JTag(it) } }
-                ChatLinkText(question.question, style = PersonaTheme.type.body)
+                key(interaction.id, interaction.createdAt, draft.page) { QuestionText(question, interaction.format) }
                 QuestionEvidence(interaction.contextView)
                 question.options.forEachIndexed { index, option ->
                     val display = AnswerBuilder.display(option.label)
@@ -538,14 +572,17 @@ internal fun InteractionForm(
                     }, label = stringResource(R.string.chat_question_other), modifier = Modifier.fillMaxWidth(), enabled = editable && !stoppedWork)
                 } else JTextButton(stringResource(R.string.chat_question_other_open), { otherOpen = true }, enabled = editable && !stoppedWork)
             }
-            "elicitation" -> ElicitationFields(interaction, draft, update, editable)
+            "elicitation" -> if (supervisorHeld) interaction.elicitation?.message?.takeIf(String::isNotBlank)?.let { ChatLinkText(it) }
+            else ElicitationFields(interaction, draft, update, editable)
             "screen" -> if (secret) {
                 Text(stringResource(R.string.chat_screen_password_needed))
-                JTextField(password, { password = it }, label = stringResource(R.string.chat_screen_password),
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = editable)
-                Text(stringResource(R.string.chat_screen_password_note), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                if (!supervisorHeld) {
+                    JTextField(password, { password = it }, label = stringResource(R.string.chat_screen_password),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = editable)
+                    Text(stringResource(R.string.chat_screen_password_note), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                }
             } else {
                 val ask = interaction.dialog?.commandAsk
                 if (ask != null) CommandAskContent(ask, now)
@@ -560,14 +597,15 @@ internal fun InteractionForm(
                     } else (interaction.dialog?.detail ?: fallback?.detail)?.let { ChatLinkText(it) }
                 }
                 options.mapNotNull { it.detail }.forEach { ChatLinkText(it, style = PersonaTheme.type.caption.copy(color = PersonaTheme.palette.ink2)) }
-                if (options.any { it.kind == ScreenOptionKind.TypeSomething }) JTextField(draft.text,
+                if (!supervisorHeld && options.any { it.kind == ScreenOptionKind.TypeSomething }) JTextField(draft.text,
                     { update(draft.copy(text = it)) }, label = stringResource(R.string.chat_screen_type_answer), modifier = Modifier.fillMaxWidth(), enabled = editable)
-                if (options.isEmpty()) Text(stringResource(R.string.chat_screen_unreadable))
+                if (!supervisorHeld && options.isEmpty()) Text(stringResource(R.string.chat_screen_unreadable))
             }
             else -> Text(stringResource(R.string.chat_request_unsupported))
         }
         // The assistant's own secret cards have no terminal to go to and nothing to hand back (#1137, #3962).
-        if (!interaction.isSecretRun && !interaction.isSecretHandoff) Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        // A supervisor-held card is read-only: no hand back or answer path until escalated (#17453).
+        if (!supervisorHeld && !interaction.isSecretRun && !interaction.isSecretHandoff) Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             if (onTerminal != null || showTerminalHelp) JTextButton(if (onTerminal != null) RequestExpiry.terminalLabel.text() else stringResource(R.string.chat_request_terminal_help),
                 { password = ""; if (onTerminal != null) onTerminal() else terminalHelp = true })
             if (!interaction.noHandBack && ApprovalPolicy.actions(AnswerEntry.Conversation, interaction.kind, false).any { it.id == ApprovalAction.Dismiss }) {
@@ -585,10 +623,11 @@ internal fun InteractionForm(
     // Screen option lists scroll inside the footer, so the request body above them keeps a little more room.
     val scrollableOptionActions = interaction.kind == "screen" && !secret && commandPair == null && options.isNotEmpty()
     Column(if (full) Modifier.fillMaxHeight() else Modifier) {
-        if (largeText || readOnly) {
+        if (largeText || effectiveReadOnly) {
             Column(Modifier.weight(1f, fill = full).verticalScroll(scroll).testTag("interaction-card-body")) {
                 content()
-                if (largeText && !readOnly) {
+                if (supervisorHeld && !readOnly) { Spacer(Modifier.height(Tokens.Space.s)); SupervisorHeldNote() }
+                if (largeText && !effectiveReadOnly) {
                     Spacer(Modifier.height(Tokens.Space.s))
                     JDivider()
                     Spacer(Modifier.height(Tokens.Space.s))
@@ -631,6 +670,136 @@ internal fun InteractionForm(
     }
     if (terminalHelp) TerminalHelpDialog { terminalHelp = false }
 }
+
+@Composable
+private fun QuestionText(question: Question, format: String?) {
+    if (format == "markdown") QuestionMarkdown(question.question)
+    else ChatLinkText(question.question, style = PersonaTheme.type.body)
+    val body = question.body?.takeIf(String::isNotBlank) ?: return
+    val markdown = question.bodyFormat?.trim() == "markdown"
+    var expanded by rememberSaveable(question.question, body, markdown) { mutableStateOf(false) }
+    var overflows by remember(body, markdown) { mutableStateOf(false) }
+    val ink = PersonaTheme.palette.ink
+    Column(
+        Modifier.fillMaxWidth().clip(PersonaTheme.shapes.controlShape).background(PersonaTheme.palette.sunken)
+            .padding(Tokens.Space.m),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        if (overflows) {
+            val label = stringResource(if (expanded) R.string.chat_bubble_show_less else R.string.chat_question_show_full)
+            val state = stringResource(if (expanded) R.string.chat_tray_expanded else R.string.chat_tray_collapsed)
+            // The control stays above the text it reveals, so it remains reachable when the preview grows.
+            JTextButton(label, { expanded = !expanded },
+                Modifier.heightIn(min = Tokens.MinTouch.android).semantics { stateDescription = state })
+        }
+        Box(Modifier.fillMaxWidth().testTag("question-body-preview").clipToBounds()
+            .graphicsLayer {
+                compositingStrategy = if (overflows && !expanded) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            }
+            .drawWithContent {
+                drawContent()
+                if (overflows && !expanded) {
+                    val fadeStart = (size.height - Tokens.Space.l.toPx()).coerceAtLeast(0f)
+                    drawRect(Brush.verticalGradient(listOf(ink, ink.copy(alpha = 0f)), startY = fadeStart, endY = size.height),
+                        blendMode = BlendMode.DstIn)
+                }
+            }
+            .layout { measurable, constraints ->
+                // Measure at reading size in either state. The surrounding card owns vertical scrolling.
+                val content = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
+                val limit = Tokens.Size.box150.roundToPx()
+                overflows = content.height > limit
+                val height = if (expanded) content.height else minOf(content.height, limit)
+                layout(content.width, constraints.constrainHeight(height)) { content.placeRelative(0, 0) }
+            }) {
+            ReadingContent {
+                if (markdown) QuestionMarkdown(body)
+                else CompositionLocalProvider(LocalChatLinkMenu provides null) { ChatLinkText(body) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionMarkdown(text: String) {
+    val displayText = remember(text) { questionDisplayMarkdown(chatMarkdown(text)) }
+    // ChatMarkdown preprocesses again. Use literal text if that would introduce unfiltered syntax.
+    val canRenderMarkdown = remember(displayText) { chatMarkdown(displayText) == displayText }
+    val outer = LocalUriHandler.current
+    val links = remember(outer) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                ChatLinks.webUrl(uri)?.let(outer::openUri)
+            }
+        }
+    }
+    // Use picture mode for inert code and tables. Draw quotes in full so only the question body can fold.
+    CompositionLocalProvider(
+        LocalViewBlocks provides null,
+        LocalChatRowActions provides null,
+        LocalChatLinkMenu provides null,
+        LocalReplyGallery provides null,
+        LocalReplyStreaming provides true,
+        LocalInPicture provides true,
+        LocalSelectionAbove provides true,
+        LocalUriHandler provides links,
+    ) {
+        if (canRenderMarkdown) ChatMarkdown(displayText, selectable = false, streaming = false)
+        else ChatLinkText(displayText)
+    }
+}
+
+/** Remove HTML and images and keep headings and fences in the card's reading style. */
+internal fun questionDisplayMarkdown(markdown: String): String {
+    // The chat compiler can split a card out of a larger block. Make its opening line ordinary code before parsing.
+    val text = if (AssistantFences.mentions(markdown)) markdown.lineSequence().joinToString("\n") { line ->
+        if (AssistantFences.mentions(line) && AssistantFences.blocks(line).isNotEmpty()) {
+            line.takeWhile { it == ' ' || it == '`' || it == '~' } + "text"
+        } else line
+    } else markdown
+    if (text.none { it in "<!`~#=-" }) return text
+    val parser = MarkdownParser(PersonaGfmFlavourDescriptor(), cancellationToken = CancellationToken.NonCancellable)
+    val root = parser.buildMarkdownTreeFromString(text as CharSequence)
+    val display = StringBuilder(text)
+    fun strip(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.HTML_BLOCK -> display.replace(node.startOffset, node.endOffset, "\n\n")
+            MarkdownTokenTypes.HTML_TAG, MarkdownElementTypes.IMAGE ->
+                display.replace(node.startOffset, node.endOffset, QUESTION_MARKUP_BOUNDARY)
+            MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.CODE_FENCE -> Unit
+            else -> node.children.asReversed().forEach(::strip)
+        }
+    }
+    strip(root)
+    val stripped = display.toString()
+    // Removing markup can expose new syntax. Inspect the same source the renderer will parse.
+    fun compact(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.CODE_FENCE -> {
+                val language = Fence.of(stripped.substring(node.startOffset, node.endOffset)).language
+                if (renderedFence(language) != null) {
+                    node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)?.let { display.delete(it.startOffset, it.endOffset) }
+                }
+            }
+            MarkdownElementTypes.ATX_1, MarkdownElementTypes.ATX_2, MarkdownElementTypes.ATX_3 -> {
+                node.findChildOfType(MarkdownTokenTypes.ATX_HEADER)?.let { display.replace(it.startOffset, it.endOffset, "####") }
+            }
+            MarkdownElementTypes.SETEXT_1, MarkdownElementTypes.SETEXT_2 -> {
+                val underline = node.findChildOfType(MarkdownTokenTypes.SETEXT_1) ?: node.findChildOfType(MarkdownTokenTypes.SETEXT_2)
+                if (underline != null) {
+                    display.delete(underline.startOffset, underline.endOffset)
+                    display.insert(node.startOffset, "#### ")
+                }
+            }
+            else -> node.children.asReversed().forEach(::compact)
+        }
+    }
+    compact(if (stripped == text) root else parser.buildMarkdownTreeFromString(stripped as CharSequence))
+    return display.toString()
+}
+
+// Keep stripped inline markup from promoting text to a block opener without displaying a placeholder.
+private const val QUESTION_MARKUP_BOUNDARY = "\u2060"
 
 /**
  * Splits a pending card's form into a scrollable [body] above a pinned [footer] within its bounded height: measures

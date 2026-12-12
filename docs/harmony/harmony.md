@@ -90,6 +90,18 @@ Persistent sidebar and Spaces labels resolve their translation inside the render
 
 ## Conversation and operation lifecycle
 
+The Topics item in the conversation's More menu uses the Hub's read-only UI placements when the accepted layout
+binds it to HarmonyOS. Compact and regular follow the native shell's layout mode. Both visible placements use the
+existing More item. Older Hubs and cold offline starts use the bundled menu immediately. During the session the
+client can reuse a cached layout for the same Hub and public placement owner while reconnecting.
+
+The same layout editor groups the optional actions for Inbox, Tasks, Agents, Terminal, and Files. It writes only the
+active HarmonyOS window class. A first edit can accept a missing binding and its native default in the same transaction.
+Reset clears the group's overrides in that window class. The session's Files shortcut uses the conversation header
+setting, and the Workspace page uses its own Files and Git tab settings. Compact tabs start in More. Wide workbench
+tabs start inline. Menus and pinned controls that take projected rows key them by their current label, state,
+availability, and target so a retained ArkUI row follows live changes.
+
 A detail context captures its Hub, manager, machine and session. Opening a manager-owned resource does not change the workspace's selected manager. Global Settings remain workspace-owned; settings opened from a chat retain that chat's target. Chat readiness also retains the resolved client owner, scope and selected-row identity. A selection change invalidates the old chat destination immediately, including while a newly created chat is still loading. Same-owner reconnects keep that readable page and its native picker mounted; generation belongs to the individual network-send admission. Resource pages remain mounted while their handoff selects the destination chat. Delayed composer callbacks recheck the active, mounted route before preparing a send and after draft, outbox and mutation journaling; a retired route cannot authorize a new POST. File-upload admission is also rechecked after its mutation journal. An already dispatched operation still settles its captured receipt.
 
 The composer keeps one native `TextArea` and one draft owner as the pane width, system font scale, focus, draft length and attachments change its GridRow spans and order. Resizing does not replace the editor with a second input node. Context chosen from Knowledge, Todos or Inbox is staged on the current chat draft and is sent only with an explicit message submission. Context picking and Knowledge handoff share the same legacy-reference promotion: the complete quoted source object, including text and any metadata, is retained alongside new references. Photo and file attachments retain their separate local draft owner. Every asynchronous lookup and action rechecks the captured Hub, manager, connection generation, route and target before updating or sending. IME composition continuity across resize and posture changes remains a device acceptance check; layout structure alone does not prove it.
@@ -210,6 +222,10 @@ Open `harmony/` in DevEco Studio with the HarmonyOS 7 SDK, or use DevEco CLI fro
 Build the locked ARM64 SSH core before the HAP, following [the native build and license instructions](../../harmony/native/ssh/README.md). It requires Rust 1.98.0 with the OHOS target and the API 26 native SDK. CMake packages both the NAPI bridge and its core library; generated binaries stay outside version control. Private keys use bounded 1 KiB Asset Store chunks and a final manifest, with device-unlocked access and synchronization disabled. The database stores metadata and a random key reference only.
 
 Direct Hub WebSockets resolve names on the current network. They try IPv6 first and alternate available families within one connection deadline. The connected TCP socket then starts TLS using the paired hostname. A certificate or pin failure ends the connection before the WebSocket upgrade sends credentials. Main and child streams use the same procedure.
+
+For a workspace with multiple eligible entrances, HarmonyOS starts verified health probes 200 ms apart or advances sooner when a probe fails. It compares overlapping round-trip times (RTTs) for at most 200 ms after the first verified reply. The client keeps smoothed RTTs and the last authenticated entrance in memory separately for Wi-Fi, cellular, Ethernet, and other networks. This preference leaves the saved address list intact. An address list saved in Settings keeps its explicit order. Older saved lists lack an ordering marker and use automatic selection until edited in Settings.
+
+While connected in the foreground, the client checks automatic routes every five minutes. The same alternative must improve both the latest and smoothed RTT by at least 50 ms and 25% in two consecutive checks, or verify in both checks while the active route fails. The existing connection keeps serving requests until the replacement WebSocket authenticates as the same Hub. A normal single-address dial skips route probes and rechecks. SSH route policies retain their configured priority.
 
 SSH accepts only the captured SHA-256 host-key fingerprint before authentication. Its local authenticated proxies admit the captured Hub host/port only. Device DNS answers can admit a TLS socket's resolved IP to SOCKS, but the SSH channel still opens the logical Hub hostname; HTTPS Host, SNI, SPKI and base-path checks retain that original identity. Backgrounding, owner changes and cancellation retire the same lease for HTTP and child streams. Asset removal queries bounded attribute-only pages by profile/reference, then deletes exact aliases; it never retrieves secret values for cleanup. This also accommodates API 26 runtimes that reject critical labels in `asset.remove`.
 

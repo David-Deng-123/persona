@@ -49,7 +49,15 @@ func (n *Node) assistantCaller(c net.Conn) (string, bool) {
 // It walks pid's lineage nearest-first and stops at any tracked runtime worker (closed, revoked, or unbound) so a
 // descendant of a closed/unbound guest or inbox worker can never escalate to an outer assistant process.
 func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool) {
-	line := lineage(pid, parent)
+	id, _, ok := n.assistantOriginInLine(lineage(pid, parent), parent)
+	return id, ok
+}
+
+// assistantOriginInLine resolves the nearest assistant conversation in process lineage line, reporting whether it
+// belongs to a local assistantProc (local=true) rather than an attested runtime worker. It stops at any tracked
+// runtime worker (closed, revoked, or unbound) so a descendant of a runtime worker can never escalate to an outer
+// local assistant process.
+func (n *Node) assistantOriginInLine(line []int, parent func(int) (int, error)) (id string, local bool, ok bool) {
 	localRoots := n.localAssistantRoots()
 	activeBound := map[int]string{}
 	allTracked := map[int]struct{}{}
@@ -67,16 +75,16 @@ func (n *Node) assistantOf(pid int, parent func(int) (int, error)) (string, bool
 	}
 	for _, p := range line {
 		if id, ok := localRoots[p]; ok {
-			return id, true
+			return id, true, true
 		}
 		if id, ok := activeBound[p]; ok {
-			return id, true
+			return id, false, true
 		}
 		if _, tracked := allTracked[p]; tracked {
-			return "", false
+			return "", false, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // assistantIn is the assistant conversation whose process is one of pids, the first one found.
@@ -551,6 +559,7 @@ type assistantPrepareState struct {
 	workGuideFeatures nodeproto.WorkGuideFeatures
 	settingsV2        bool
 	clis              map[string]string // command name → connector id
+	mcpMounts         assistantwire.AssistantMCPMounts
 	// trackKind is the kind of the directory's track as the manager last said it (assistant.prepare track_kind):
 	// its processes' PERSONA_TRACK_KIND; "" from a manager that does not say it.
 	trackKind string
@@ -568,15 +577,22 @@ func assistantPrepareDir(cwd string) string {
 	return realPath(filepath.Clean(cwd))
 }
 
-// mayCall says whether this directory's command lines may call tool: one of a connector signed in as of its last
-// assistant.prepare ("<id>_…", the connector's own tools and its <id>_cli).
+// mayCall admits schedule tools or tools of a connector signed in as of the last assistant.prepare.
+// cliCall verifies the assistant process before consulting it.
 func (n *Node) mayCall(cwd, tool string) bool {
+	// cliCall already verified the assistant process; the manager still applies schedule consent.
+	if tool == "schedule_routine" || tool == "schedule_followup" {
+		return true
+	}
 	return slices.ContainsFunc(n.signedInConnectors(cwd), func(id string) bool { return strings.HasPrefix(tool, id+"_") })
 }
 
 func verifiedSessionRequiredMsg(name string) string {
 	if assistantwire.IsA2ATool(name) {
 		return "A2A requires a verified local session"
+	}
+	if name == assistantwire.ArtifactToolName {
+		return webPublishVerifiedSessionRequiredMsg()
 	}
 	return name + " requires a verified local Persona session"
 }
@@ -597,6 +613,36 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	if !isAsstCaller && n.guestCaller(c) {
 		return toolVisibilityDenied()
 	}
+	if !isAsstCaller && c != nil {
+		if pid, err := peerPID(c); err == nil {
+			if auth := n.authorizeDesktopCaller(ctx, lineage(pid, parentPID), req, req.SessionID, "cli"); auth.isDesktop {
+				if auth.sessionID == "" {
+					return proto.ErrorResult(proto.ToolErrorUnavailable, auth.refusalMsg, 0)
+				}
+				if n.peer == nil {
+					return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
+				}
+				var res proto.ToolResult
+				isGuest, _, _, guestTools, _ := n.guestSessionInfo(auth.sessionID, n.mcpCallerCwd(c, auth.sessionID))
+				if isGuest && (checkGuestTools(guestTools) != nil || !slices.Contains(guestTools, req.Name)) {
+					return toolVisibilityDenied()
+				}
+				mcpSID := auth.sessionID
+				if isGuest {
+					mcpSID = n.guestMCPSessionID(auth.sessionID)
+				}
+				params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
+					"assistant": false, "guest": isGuest}
+				n.putMCPCallerCwd(c, params, auth.sessionID)
+				n.putSourcePermission(c, params, auth.sessionID, req.Name, req.Args)
+				if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+					return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
+				}
+				n.toolViews.stripResult(auth.sessionID, req.Name, &res)
+				return res
+			}
+		}
+	}
 	if slices.Contains(callerTools, req.Name) {
 		session, assistant := "", false
 		if isAsstCaller {
@@ -604,15 +650,18 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			// worker can never spoof another pane or Codex thread via request parameters. Non-A2A agent
 			// callerTools (task_plan, todo_decisions, …) stay unrouted here so they hit the assistant
 			// refusal below (#12096) instead of borrowing a forged pane.
-			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
+			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == assistantwire.AgentCommunicationTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || req.Name == assistantwire.ArtifactToolName || strings.HasPrefix(req.Name, "resource_") {
 				session, assistant = n.a2aCaller(ctx, c, req, "")
 				if session == "" {
 					return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
 				}
+				if assistant && req.Name == assistantwire.ArtifactToolName {
+					session = n.canonicalAssistantSession(session)
+				}
 			}
 		} else {
 			session = n.cliAgentCaller(req)
-			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
+			if assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == assistantwire.AgentCommunicationTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || req.Name == assistantwire.ArtifactToolName || strings.HasPrefix(req.Name, "resource_") {
 				claimed := req.SessionID
 				if claimed == "" && req.CodexThreadID != "" {
 					claimed = session
@@ -1037,18 +1086,22 @@ func (n *Node) runtimeAgentCaller(line []int, req sockRequest, claimed string) (
 		return "", false
 	}
 	id := ""
-	for i := runtimeIdx - 1; i >= 0; i-- {
-		env := paneEnvOfPID(line[i])
-		if len(env) == 0 {
-			continue
-		}
-		if raw := env[agyConversationEnv]; raw != "" && h.isAgyRuntime() {
-			id = n.runtimeAgySession(h, raw)
-			break
-		}
-		if sid := runtimeEnvSessionID(env); sid != "" {
-			id = sid
-			break
+	if pinned := n.runtimes.sessionForPID(h, line[runtimeIdx]); pinned != "" {
+		id = pinned
+	} else {
+		for i := runtimeIdx - 1; i >= 0; i-- {
+			env := paneEnvOfPID(line[i])
+			if len(env) == 0 {
+				continue
+			}
+			if raw := env[agyConversationEnv]; raw != "" && h.isAgyRuntime() {
+				id = n.runtimeAgySession(h, raw)
+				break
+			}
+			if sid := runtimeEnvSessionID(env); sid != "" {
+				id = sid
+				break
+			}
 		}
 	}
 	// A shared MCP stdio server spawned directly by a verified desktop host process (runtimeIdx == 1,
@@ -1067,7 +1120,15 @@ func (n *Node) runtimeAgentCaller(line []int, req sockRequest, claimed string) (
 			return "", true
 		}
 	}
-	if id == "" || !n.runtimes.owns(h, id) {
+	owned := false
+	if id != "" {
+		if h.isAgyDesktopRuntime() {
+			owned = n.runtimes.ownsLive(h, id)
+		} else {
+			owned = n.runtimes.owns(h, id)
+		}
+	}
+	if !owned {
 		return "", true
 	}
 	if n.isAssistantSession(id) || n.runtimeAssistant(id) {
@@ -1092,6 +1153,13 @@ func (h *runtimeConn) isAgyRuntime() bool {
 func (n *Node) runtimeAgySession(h *runtimeConn, raw string) string {
 	if !uuidRe.MatchString(raw) {
 		return ""
+	}
+	if h.isAgyDesktopRuntime() {
+		desktopID := agyDesktopPrefix + strings.ToLower(raw)
+		if n.runtimes.ownsLive(h, desktopID) {
+			return desktopID
+		}
+		return n.runtimes.uniqueLiveSessionWithSuffix(h, "-"+strings.ToLower(raw))
 	}
 	standard := agyAgent + "-" + raw
 	if n.runtimes.owns(h, standard) {

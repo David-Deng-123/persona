@@ -26,7 +26,11 @@ func antigravityAccountIdentity(a proto.UsageAccount) string {
 	if canonicalUsageProvider(a.Provider) != antigravityUsageProvider {
 		return ""
 	}
-	head, _, _ := strings.Cut(a.Name, "·")
+	name := cmp.Or(a.AccountLabel, a.Name)
+	if a.AccountLabel == "" && a.Name == a.Plan {
+		return ""
+	}
+	head, _, _ := strings.Cut(name, "·")
 	head = strings.ToLower(strings.TrimSpace(head))
 	if head == "" || head == antigravityUsageProvider || head == "agy" {
 		return ""
@@ -121,42 +125,6 @@ func sameProviderAccountConflict(a, b proto.UsageAccount) bool {
 	return kindA == kindB
 }
 
-// The companion sends model groups in one account. An external source can send the same groups as separate
-// accounts whose plan windows have no Model field.
-func antigravityQuotaScope(a proto.UsageAccount, w proto.UsageWindow) string {
-	if w.Model != "" {
-		return antigravityModelScope(w.Model)
-	}
-	_, suffix, _ := strings.Cut(a.Name, "·")
-	// The merged list numbers same-name accounts before the display response is assembled.
-	suffix = strings.TrimSpace(suffix)
-	if i := strings.LastIndexByte(suffix, ' '); i >= 0 {
-		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n > 1 {
-			suffix = suffix[:i]
-		}
-	}
-	for _, name := range []string{w.Group, suffix} {
-		if scope := antigravityModelScope(name); scope == "gemini" || scope == "claude/gpt" {
-			return scope
-		}
-	}
-	return ""
-}
-
-func antigravityModelScope(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if left, right, ok := strings.Cut(name, "/"); ok && strings.TrimSpace(left) == "claude" && strings.TrimSpace(right) == "gpt" {
-		return "claude/gpt"
-	}
-	switch name {
-	case "gemini models":
-		return "gemini"
-	case "claude and gpt models", "claude gpt", "claude_gpt":
-		return "claude/gpt"
-	}
-	return name
-}
-
 type antigravityQuotaKey struct {
 	scope   string
 	minutes int
@@ -167,7 +135,7 @@ func antigravityWindowKey(a proto.UsageAccount, w proto.UsageWindow, now time.Ti
 	if w.ResetsAt == nil || !w.ResetsAt.After(now) {
 		return antigravityQuotaKey{}, false
 	}
-	return antigravityQuotaKey{antigravityQuotaScope(a, w), w.WindowMinutes, w.ResetsAt.Unix()}, true
+	return antigravityQuotaKey{a.AntigravityQuotaScope(w), w.WindowMinutes, w.ResetsAt.Unix()}, true
 }
 
 type usageReading struct {
@@ -215,7 +183,7 @@ func antigravityPairs(accounts []proto.UsageAccount, now time.Time) antigravityP
 	}
 	local, external := antigravityPeers{}, antigravityPeers{}
 	for i, a := range accounts {
-		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 {
+		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 || isLocalFileUsage(a) {
 			continue
 		}
 		for _, w := range a.Windows {
@@ -250,14 +218,14 @@ func antigravityFoldTargets(accounts []proto.UsageAccount, now time.Time) map[an
 		local, remote := accounts[group.account], accounts[peer]
 		slots := map[int][]int{}
 		for j, w := range remote.Windows {
-			if antigravityQuotaScope(remote, w) == group.scope {
+			if remote.AntigravityQuotaScope(w) == group.scope {
 				slots[w.WindowMinutes] = append(slots[w.WindowMinutes], j)
 			}
 		}
 		foldSiblings := group.scope != ""
 		idle := map[int]int{} // local window index -> external index (-1 for a missing slot)
 		for i, w := range local.Windows {
-			if antigravityQuotaScope(local, w) != group.scope {
+			if local.AntigravityQuotaScope(w) != group.scope {
 				continue
 			}
 			slot := slots[w.WindowMinutes]
@@ -327,6 +295,9 @@ func reconcileAntigravityUsage(accounts []proto.UsageAccount, now time.Time) []p
 			}
 			remote.Machines = uniqueSorted(slices.Concat(remote.Machines, a.Machines))
 			remote.MachineIDs = uniqueSortedMachineIDs(slices.Concat(remote.MachineIDs, a.MachineIDs))
+			if len(a.LocalReadings) > 0 {
+				remote.LocalReadings = append(slices.Clone(remote.LocalReadings), a.LocalReadings...)
+			}
 			if to.window < 0 {
 				remote.Windows = append(remote.Windows, w)
 			} else if reading.preferredTo(usageAccountReading(accounts[to.account], now)) {

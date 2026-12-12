@@ -28,12 +28,14 @@ import (
 //
 //	history/plan-<source>.json     the chats a source lists and the approval (kb_history_plan; kbhistory/plan.go)
 //	history/state/<chat id>.json   how far each chat got (kb.Store.HistoryState)
-//	history/anchors-<source>.json  the owner's messages a searchable source found, by year (kbhistory/anchor.go)
+//	history/anchors-<source>.json  the owner's messages a searchable source found, by year: a snapshot line and append-only progress deltas (kbhistory/anchor.go)
 //	history/status.json            each source's state, last call, slowdown, pause and stop, for kb_history_status
 //	history/run.lock               one import at a time: a file lock and a lease with a heartbeat
 //	history/STOP                   there: nothing is read until a person resumes (kb_history_resume, or deleting it)
 //	history/log-YYYY-MM-DD.jsonl   one line per call: time, method, a keyed hash of the chat, duration, result
 //	history/log.key                the key of those hashes (0600)
+//	history/media-staging/         fetched page images kept across an aborted page's resume (#26616); bounded and
+//	                               TTL-pruned, rebuildable from the source, excluded from backups like attachments/
 //
 // And before every run, a backup of the data directory beside it (<parent>/kb-backups/), at most three kept.
 
@@ -328,7 +330,7 @@ func backupKB(data string, now time.Time) (string, error) {
 			return nil
 		}
 		slash := filepath.ToSlash(rel)
-		if d.IsDir() && (d.Name() == "attachments" || slash == kb.SearchIndexDir) {
+		if d.IsDir() && (d.Name() == "attachments" || d.Name() == mediaStagingDirName || slash == kb.SearchIndexDir) {
 			return filepath.SkipDir
 		}
 		if slash == ".lock" || slash == historyDirName+"/"+historyLockName {

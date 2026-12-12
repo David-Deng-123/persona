@@ -87,6 +87,9 @@ func (h *savedSearchEventHub) Broadcast(_ context.Context, event Broadcast) {
 	h.events = append(h.events, value)
 	h.mu.Unlock()
 }
+
+// Hello answers like a hub that has sent no hello yet: New reads the user's language through it (#24886).
+func (h *savedSearchEventHub) Hello(context.Context) (Hello, error) { return Hello{}, nil }
 func (h *savedSearchEventHub) messages() []map[string]any {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -275,7 +278,7 @@ func TestSavedAgentSearchConflictsBoundsAndTimestamps(t *testing.T) {
 	}
 }
 func TestSavedAgentSearchStoreFailuresKeepData(t *testing.T) {
-	for _, st := range []Store{nil, &memStore{}} {
+	for _, st := range []Store{nil, struct{ Store }{&memStore{}}} { // a store without CompareSetting
 		s, _ := savedSearchService(st)
 		for _, method := range []string{"GET", "POST"} {
 			w := serve(s, method, savedSearchPath, `{"revision":"0","action":"add","name":"x","query":"y"}`)

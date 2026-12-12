@@ -1,11 +1,23 @@
 import { Decision, DecisionField, Wire } from './Wire';
 import type {
+  VoiceAutoFixCode,
+  VoiceLintEditReason,
+  VoiceLintHardBlock,
+  VoiceLintHardBlockCode,
+  VoiceLintLang,
+  VoiceLintReport,
+  VoiceLintSoftHint,
+  VoiceLintSoftHintCode
+} from './VoiceLintWire';
+import { VOICE_LINT_EDIT_REASONS } from './VoiceLintWire';
+import type {
   OutboundSenderState,
   PermissionAnsweredEcho,
   SenderOption
 } from '../core/OutboundSenders';
 import {
   canUsePermissionOwnerPhrase,
+  draftSha256,
   isPermissionEditedTextBlank,
   isPermissionTextEdited,
   MAX_DENY_REASON_LENGTH,
@@ -16,6 +28,11 @@ import {
   permissionOffersAlways,
   resolveOutboundSenderState
 } from '../core/OutboundSenders';
+import type {
+  AgentCardActions,
+  CardActionState,
+  QuestionHeadingResolution
+} from '../core/CardActions';
 import type {
   DelegatedQuestion,
   DelegatedQuestionOption,
@@ -283,6 +300,82 @@ export function interactionEditableText(request: Decision): string {
   return Wire.text(rawInteraction(request), 'editable_text');
 }
 
+function parseVoiceLintReport(raw: Object | undefined): VoiceLintReport | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, Object>;
+  const rawLang = Wire.text(rec, 'lang').trim();
+  const lang: VoiceLintLang = rawLang === 'zh' ? 'zh' : 'en';
+
+  const hardBlocks: VoiceLintHardBlock[] = [];
+  for (const row of Wire.rows(rec, 'hard_blocks')) {
+    const code = Wire.text(row, 'code').trim();
+    const msg = Wire.text(row, 'msg');
+    if (!code && !msg.trim()) continue;
+    const item: VoiceLintHardBlock = {
+      code: (code || 'NEW_STATUS') as VoiceLintHardBlockCode,
+      msg: msg
+    };
+    const sourceClause = Wire.text(row, 'source_clause');
+    const outClause = Wire.text(row, 'out_clause');
+    if (sourceClause) item.source_clause = sourceClause;
+    if (outClause) item.out_clause = outClause;
+    hardBlocks.push(item);
+  }
+
+  const softHints: VoiceLintSoftHint[] = [];
+  for (const row of Wire.rows(rec, 'soft_hints')) {
+    const code = Wire.text(row, 'code').trim();
+    const msg = Wire.text(row, 'msg');
+    if (!code && !msg.trim()) continue;
+    softHints.push({
+      code: (code || 'EMOJI') as VoiceLintSoftHintCode,
+      msg: msg
+    });
+  }
+
+  const autoFixes: VoiceAutoFixCode[] = [];
+  for (const rawFix of Wire.strings(rec, 'auto_fixes')) {
+    const clean = rawFix.trim();
+    if (clean) autoFixes.push(clean as VoiceAutoFixCode);
+  }
+
+  if (hardBlocks.length === 0 && softHints.length === 0 && autoFixes.length === 0) {
+    return undefined;
+  }
+
+  const report: VoiceLintReport = { lang: lang };
+  if (hardBlocks.length > 0) report.hard_blocks = hardBlocks;
+  if (softHints.length > 0) report.soft_hints = softHints;
+  if (autoFixes.length > 0) report.auto_fixes = autoFixes;
+  return report;
+}
+
+function voiceLintHardBlockSignature(report: VoiceLintReport | undefined): string {
+  const blocks = report?.hard_blocks;
+  if (!blocks || blocks.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    parts.push([String(b.code), b.msg, b.source_clause || '', b.out_clause || ''].join('\u001e'));
+  }
+  return parts.join('\u001f');
+}
+
+export function interactionVoiceLintReport(request: Decision): VoiceLintReport | undefined {
+  if (request.kind !== 'permission') return undefined;
+  return parseVoiceLintReport(rawInteraction(request)['lint_report']);
+}
+
+export function interactionHasVoiceLintHardBlocks(request: Decision): boolean {
+  const report = interactionVoiceLintReport(request);
+  return Boolean(report && report.hard_blocks && report.hard_blocks.length > 0);
+}
+
+export function interactionDraftSha256(request: Decision): string {
+  if (request.kind !== 'permission') return '';
+  return Wire.text(rawInteraction(request), 'draft_sha256').trim();
+}
+
 export function interactionCreatedAt(request: Decision): string {
   const outer = rawRecord(request);
   const inner = Wire.object(outer, 'interaction');
@@ -301,7 +394,9 @@ export function interactionOccurrenceKey(request: Decision): string {
     interactionSenderOptions(request),
     interactionDefaultSender(request),
     interactionHasEditableText(request),
-    interactionEditableText(request)
+    interactionEditableText(request),
+    interactionDraftSha256(request),
+    voiceLintHardBlockSignature(interactionVoiceLintReport(request))
   );
 }
 
@@ -323,8 +418,11 @@ export function interactionRequiresCardInput(request: Decision): boolean {
   const data = rawInteraction(request);
   const tool = Wire.text(data, 'tool_name');
   if (tool === SECRET_HANDOFF_TOOL || tool === SECRET_RUN_TOOL || Wire.bool(data, 'requires_input')) return true;
-  if (request.kind === 'question' && request.contextView) return true;
-  if (request.kind === 'permission' && (interactionHasSenderOptions(request) || interactionHasEditableText(request))) return true;
+  if (request.kind === 'question') {
+    return !!request.contextView || Wire.rows(data, 'questions').some((question: Record<string, Object>) =>
+      !!Wire.text(question, 'body').trim());
+  }
+  if (request.kind === 'permission' && (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request))) return true;
   return request.kind === 'permission' && request.fields.some((field: DecisionField) => field.required);
 }
 
@@ -396,6 +494,22 @@ export function interactionToolName(request: Decision): string {
   return Wire.text(rawInteraction(request), 'tool_name');
 }
 
+/** The Hub-declared `card` actions object on an interaction payload (#24222), when present. */
+export function interactionCard(request: Decision): Record<string, Object> | undefined {
+  const outer = rawRecord(request);
+  const inner = Wire.object(outer, 'interaction');
+  const fromInner = Wire.object(inner, 'card');
+  if (Object.keys(fromInner).length > 0) return fromInner;
+  const fromOuter = Wire.object(outer, 'card');
+  return Object.keys(fromOuter).length > 0 ? fromOuter : undefined;
+}
+
+/** Whether approving this interaction writes externally for others to see (#24269). */
+export function interactionOutwardWrite(request: Decision): boolean {
+  const data = rawInteraction(request);
+  return Wire.bool(data, 'outward_write');
+}
+
 /** Whether the Hub forbids handing this interaction card back to the computer terminal (#16534). */
 export function interactionNoHandBack(request: Decision): boolean {
   const data = rawInteraction(request);
@@ -404,9 +518,79 @@ export function interactionNoHandBack(request: Decision): boolean {
   return false;
 }
 
+function declaredActionMap(card: Record<string, Object>): Map<string, boolean> | undefined {
+  const hasClass = card['card_class'] !== undefined && card['card_class'] !== null;
+  const hasActions = card['actions'] !== undefined && card['actions'] !== null;
+  if (!hasClass && !hasActions) return undefined;
+  if (hasClass) {
+    if (typeof card['card_class'] !== 'string') return undefined;
+    if (!['answer', 'approve', 'confirm_send', 'tell'].includes(String(card['card_class']))) return undefined;
+  }
+  const map = new Map<string, boolean>();
+  if (hasActions) {
+    if (!Array.isArray(card['actions'])) return undefined;
+    const list = card['actions'] as Object[];
+    for (const rawEntry of list) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return undefined;
+      const entry = rawEntry as Record<string, Object>;
+      const key = Wire.text(entry, 'key');
+      if (!['later', 'dismiss', 'ask_in_main', 'skip', 'hand_back', 'write_other'].includes(key)) return undefined;
+      map.set(key, Wire.bool(entry, 'disabled'));
+    }
+  }
+  return map;
+}
+
+/** Resolve all secondary actions for an interaction card against the Hub contract and device limits. */
+export function interactionAgentCardActions(
+  request: Decision,
+  localOnly: boolean = false,
+  canApprove: boolean = true
+): AgentCardActions {
+  const held = interactionSupervisorHeld(request);
+  if (held) {
+    return { skip: undefined, handBack: undefined, writeOther: undefined, isReadOnlyHeld: true };
+  }
+  if (request.kind === 'call_screen') {
+    return { skip: undefined, handBack: undefined, writeOther: undefined, isReadOnlyHeld: false };
+  }
+  const data = rawInteraction(request);
+  const tool = Wire.text(data, 'tool_name').trim();
+  const isAskUser = tool === 'ask_user' || tool.endsWith('__ask_user');
+  const isToolLoop = tool === 'persona_tool_loop' || tool.endsWith('__tool_loop');
+  const isTriage = tool === 'persona_triage' || tool.endsWith('__triage');
+  const isReview = tool === SESSION_REVIEW_TOOL || tool.endsWith('__session_review');
+  const noHandBackExplicit = Wire.bool(data, 'no_hand_back') ||
+    (Wire.has(data, 'can_hand_back') && !Wire.bool(data, 'can_hand_back'));
+  const noHandBack = noHandBackExplicit || isAskUser;
+  const card = interactionCard(request);
+  const declared = card ? declaredActionMap(card) : undefined;
+  const makeFlag = (disabled: boolean): CardActionState => ({ disabled });
+  if (declared) {
+    const skip: CardActionState | undefined = !localOnly && declared.has('skip') ? makeFlag(!!declared.get('skip')) : undefined;
+    const handBack: CardActionState | undefined = !noHandBack && declared.has('hand_back') ? makeFlag(!!declared.get('hand_back')) : undefined;
+    const writeOther: CardActionState | undefined = (!localOnly && !(isTriage && !canApprove) && declared.has('write_other'))
+      ? makeFlag(!!declared.get('write_other'))
+      : undefined;
+    return { skip, handBack, writeOther, isReadOnlyHeld: false };
+  }
+  const isQuestion = request.kind === 'question';
+  const canCancel = isQuestion && Wire.bool(data, 'can_cancel');
+  const legacyHandBack = !noHandBack && tool !== SECRET_RUN_TOOL && tool !== SECRET_HANDOFF_TOOL &&
+    !isTriage && !isReview && tool !== 'message_send';
+  return {
+    skip: isQuestion && canCancel && !localOnly ? makeFlag(false) : undefined,
+    handBack: legacyHandBack ? makeFlag(false) : undefined,
+    writeOther: isQuestion && !localOnly && !isToolLoop && !isReview && !(isTriage && !canApprove)
+      ? makeFlag(false)
+      : undefined,
+    isReadOnlyHeld: false
+  };
+}
+
 /** Whether this interaction card may be handed back ("Handle in Terminal on Computer" / dismiss). */
 export function interactionCanHandBack(request: Decision): boolean {
-  return interactionToolName(request) !== 'ask_user' && !interactionNoHandBack(request);
+  return !!interactionAgentCardActions(request, false, true).handBack;
 }
 
 export function interactionQuestionHeader(request:Decision, key:string):string {
@@ -414,13 +598,101 @@ export function interactionQuestionHeader(request:Decision, key:string):string {
   return question ? Wire.text(question,'header') : '';
 }
 
+export type QuestionTextFormat = 'plain' | 'markdown';
+
+export interface InteractionQuestionBody {
+  body: string;
+  bodyFormat: QuestionTextFormat;
+}
+
+export interface InteractionQuestionPresentation {
+  format: QuestionTextFormat;
+  bodies: Map<string, InteractionQuestionBody>;
+}
+
+/** Decode question presentation from the retained wire payload, keyed by the exact question text. */
+export function interactionQuestionPresentation(request: Decision): InteractionQuestionPresentation {
+  const bodies = new Map<string, InteractionQuestionBody>();
+  if (request.kind !== 'question') return { format: 'plain', bodies };
+  const data = rawInteraction(request);
+  for (const question of Wire.rows(data, 'questions')) {
+    const body = Wire.text(question, 'body');
+    if (body.trim()) {
+      bodies.set(Wire.text(question, 'question'), {
+        body,
+        bodyFormat: Wire.text(question, 'body_format').trim() === 'markdown' ? 'markdown' : 'plain'
+      });
+    }
+  }
+  return { format: Wire.text(data, 'format') === 'markdown' ? 'markdown' : 'plain', bodies };
+}
+
+export interface QuestionBodyDisclosure {
+  height: number | undefined;
+  action: 'agent_expand' | 'agent_collapse' | undefined;
+}
+
+/** The natural height accounts for wrapping, Markdown blocks and the system text size. */
+export function questionBodyDisclosure(naturalHeight: number, limit: number, expanded: boolean): QuestionBodyDisclosure {
+  if (naturalHeight <= 0 || !Number.isFinite(naturalHeight)) return { height: undefined, action: undefined };
+  if (naturalHeight <= limit) return { height: naturalHeight, action: undefined };
+  return expanded ? { height: naturalHeight, action: 'agent_collapse' } : { height: limit, action: 'agent_expand' };
+}
+
+export function interactionQuestionHeading(
+  request: Decision,
+  session: Record<string, Object>,
+  taskAgent?: Record<string, Object>
+): QuestionHeadingResolution {
+  const data = rawInteraction(request);
+  const tool = Wire.text(data, 'tool_name').trim();
+  const rawAgent = Wire.text(data, 'agent').trim();
+  const rawAgentLower = rawAgent.toLowerCase();
+  const rawLabel = Wire.text(data, 'agent_label').trim();
+  const sessionLabel = Wire.text(session, 'agent_label').trim();
+  const sessionLauncher = Wire.text(session, 'launcher').trim();
+  const taskLabel = taskAgent ? (Wire.text(taskAgent, 'agent_label') || Wire.text(taskAgent, 'agent')).trim() : '';
+
+  if (request.kind === 'question') {
+    if (tool === 'ask_user' || tool.endsWith('__ask_user') || tool === 'persona_triage' ||
+      tool === 'persona_tool_loop' || tool === SESSION_REVIEW_TOOL) {
+      return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+    }
+    if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
+      return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+    }
+    if (rawAgentLower === 'codex') {
+      return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
+    }
+    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel) {
+      return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+    }
+    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel) {
+      return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+    }
+  }
+  if (tool === 'ask_user' || tool.endsWith('__ask_user')) {
+    return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+  }
+  if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
+    return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+  }
+  if (rawAgentLower === 'codex') {
+    return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
+  }
+  if (rawAgentLower === 'paseo' && (!rawLabel || rawLabel.toLowerCase() === 'paseo')) {
+    const resolved = sessionLabel || sessionLauncher || rawLabel || rawAgent;
+    return { isClaude: resolved.toLowerCase() === 'claude', isPersona: false, agentDisplay: resolved };
+  }
+  const fallback = rawLabel || taskLabel || rawAgent;
+  if (fallback.toLowerCase() === 'claude') {
+    return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+  }
+  return { isClaude: false, isPersona: !fallback, agentDisplay: fallback || 'Persona' };
+}
+
 export function interactionCardAgent(request:Decision, session:Record<string,Object>):string {
-  const data=rawInteraction(request), agent=Wire.text(data,'agent'), label=Wire.text(data,'agent_label');
-  if (Wire.text(data,'tool_name')==='ask_user') return 'Persona';
-  if (!agent || agent==='claude') return 'Claude';
-  if (agent==='codex') return 'Codex';
-  if (agent==='paseo' && (!label || label.toLowerCase()==='paseo')) return Wire.text(session,'agent_label') || Wire.text(session,'launcher') || label || agent;
-  return label || agent;
+  return interactionQuestionHeading(request, session).agentDisplay;
 }
 
 export function interactionPermissionTool(request:Decision):string {
@@ -446,7 +718,7 @@ export function interactionPermissionSubject(request:Decision):string {
 export function interactionSessionAllowance(request:Decision):boolean {
   const data=rawInteraction(request), agent=Wire.text(data,'agent');
   if (request.kind!=='permission' || ['secret_run','secret_handoff'].includes(Wire.text(data,'tool_name'))) return false;
-  if (interactionHasSenderOptions(request) || interactionHasEditableText(request)) return false;
+  if (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request)) return false;
   if (Wire.has(data,'always_honored')) return Wire.bool(data,'always_honored');
   if (agent && agent!=='claude') return !!Wire.text(data,'always_label').trim();
   return !!request.session;
@@ -460,12 +732,14 @@ export function interactionPermissionOffersAlways(
   const hasSenders = interactionHasSenderOptions(request);
   const hasEditable = interactionHasEditableText(request);
   const textEdited = isPermissionTextEdited(hasEditable, interactionEditableText(request), editedText);
+  const hasHardBlocks = interactionHasVoiceLintHardBlocks(request);
   return permissionOffersAlways(
     hasSenders,
     hasEditable,
     textEdited,
     denyReason.trim().length > 0,
-    interactionSessionAllowance(request)
+    interactionSessionAllowance(request),
+    hasHardBlocks
   );
 }
 
@@ -473,7 +747,8 @@ export function interactionCanUseOwnerApprovalPhrase(
   request: Decision,
   selectedSender: string = '',
   editedText: string | undefined = undefined,
-  denyReason: string = ''
+  denyReason: string = '',
+  ackHardBlocks: boolean = false
 ): boolean {
   const phrase = interactionOwnerApprovalPhrase(request);
   if (!phrase) return false;
@@ -482,8 +757,10 @@ export function interactionCanUseOwnerApprovalPhrase(
   const originalEditable = interactionEditableText(request);
   const textEdited = isPermissionTextEdited(hasEditable, originalEditable, editedText);
   const blankEdit = isPermissionEditedTextBlank(hasEditable, originalEditable, editedText);
+  const hasHardBlocks = interactionHasVoiceLintHardBlocks(request);
+  const hardBlockSatisfied = !hasHardBlocks || ackHardBlocks;
   const state = interactionSenderState(request, selectedSender);
-  const canAllow = state.canSend && !blankEdit && denyReason.trim().length === 0;
+  const canAllow = state.canSend && !blankEdit && denyReason.trim().length === 0 && hardBlockSatisfied;
   return canUsePermissionOwnerPhrase(
     phrase,
     canAllow,
@@ -1140,7 +1417,17 @@ export function interactionSkipReason(request: Decision): string {
   }
   return '';
 }
-export function interactionScreenCanCancel(request: Decision): boolean { return request.kind === 'question' && Wire.bool(rawInteraction(request), 'can_cancel'); }
+/** Whether the Hub card.actions explicitly includes `actionKey`. */
+export function interactionHasDeclaredAction(request: Decision, actionKey: string): boolean {
+  const card = interactionCard(request);
+  const declared = card ? declaredActionMap(card) : undefined;
+  return !!declared && declared.has(actionKey);
+}
+
+export function interactionScreenCanCancel(request: Decision): boolean {
+  return request.kind === 'question' &&
+    (Wire.bool(rawInteraction(request), 'can_cancel') || interactionHasDeclaredAction(request, 'skip'));
+}
 
 export function interactionSchemaFields(request: Decision): InteractionSchemaField[] { return schemaFields(request); }
 
@@ -1225,7 +1512,7 @@ export function interactionResolution(request: Decision, action: string, values:
   }
   if (request.kind === 'question') {
     if (action === 'cancel') {
-      if (!Wire.bool(data, 'can_cancel')) throw new Error('unsupported');
+      if (!Wire.bool(data, 'can_cancel') && !interactionHasDeclaredAction(request, 'skip')) throw new Error('unsupported');
       return Wire.payload(['cancel'], [true]);
     }
     const questions = Wire.rows(data, 'questions');
@@ -1295,12 +1582,20 @@ export function interactionResolution(request: Decision, action: string, values:
     const rawEditedText = typeof values['edited_text'] === 'string' ? (values['edited_text'] as string) : undefined;
     const textEdited = isPermissionTextEdited(hasEditable, originalEditable, rawEditedText);
     const rawSelectedSender = typeof values['selected_sender'] === 'string' ? (values['selected_sender'] as string).trim() : '';
+    const lintReport = interactionVoiceLintReport(request);
+    const hasHardBlocks = Boolean(lintReport && lintReport.hard_blocks && lintReport.hard_blocks.length > 0);
+    const draftSha = interactionDraftSha256(request);
+    const ackHardBlocks = values['ack_hard_blocks'] === true;
+    const rawEditReason = typeof values['edit_reason'] === 'string' ? (values['edit_reason'] as string).trim() : '';
 
     const sessionAllowance=action==='allow_session';
     if (sessionAllowance) {
-      if (!interactionSessionAllowance(request) || hasSenders || hasEditable || textEdited || !!rawSelectedSender ||
+      if (!interactionSessionAllowance(request) || hasSenders || hasEditable || textEdited || hasHardBlocks || !!rawSelectedSender ||
         (!hasEditable && values['edited_text'] !== undefined)) {
         throw new Error('unsupported');
+      }
+      if (rawEditReason) {
+        throw new Error('invalid_edit_reason');
       }
     }
     if (!sessionAllowance && action !== 'allow' && action !== 'approve' && action !== 'deny') throw new Error('unsupported');
@@ -1336,11 +1631,34 @@ export function interactionResolution(request: Decision, action: string, values:
         } else if (values['edited_text'] !== undefined) {
           throw new Error('unsupported');
         }
+        if (hasHardBlocks && !textEdited && !ackHardBlocks) {
+          throw new Error('voice_lint_ack_required');
+        }
+        if (rawEditReason) {
+          if (!VOICE_LINT_EDIT_REASONS.includes(rawEditReason as VoiceLintEditReason) || !textEdited) {
+            throw new Error('invalid_edit_reason');
+          }
+          body['edit_reason'] = rawEditReason;
+        }
+        if (hasHardBlocks && ackHardBlocks) {
+          body['ack_hard_blocks'] = true;
+        }
+        if (draftSha || lintReport) {
+          const effective = textEdited ? (rawEditedText || '') : (hasEditable ? originalEditable : '');
+          const sha = effective !== '' ? draftSha256(effective) : draftSha;
+          if (sha) body['approved_text_sha256'] = sha;
+        }
       }
     } else if (tool !== 'secret_run') {
       const reason = (Wire.text(values, 'message') || Wire.text(values, 'feedback')).trim();
       if (reason.length > MAX_DENY_REASON_LENGTH) throw new Error('invalid_deny_reason');
       if (reason) body['message'] = reason;
+      if (rawEditReason) {
+        if (!VOICE_LINT_EDIT_REASONS.includes(rawEditReason as VoiceLintEditReason)) {
+          throw new Error('invalid_edit_reason');
+        }
+        body['edit_reason'] = rawEditReason;
+      }
     }
     return body;
   }

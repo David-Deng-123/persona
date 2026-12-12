@@ -193,6 +193,9 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		// Recovery must not wake or maintain any unrelated Inbox item.
 		return nil
 	}
+	// Provider details already fetched for these Inbox moves can refresh task-bound criterion evidence without a
+	// model turn, an Agent delivery or another GitHub request. Do this only for newly collected events, not replay.
+	s.observeCriterionInboxEvents(ctx, s.savedInboxItems(changed, failed))
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)
 	if st := s.inboxDB(); st != nil {
@@ -208,13 +211,30 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	s.settleInbox(ctx) // "Needs you" events the owner answered in the source, or that were closed there (inbox_settle.go)
 	s.translateInbox(ctx)
 	s.admitInbox(ctx, batch, todo)
-	if slices.ContainsFunc(changed, func(it *InboxItem) bool {
+	b.mu.Lock()
+	followDue := slices.ContainsFunc(changed, func(it *InboxItem) bool {
 		return it.open() && it.Follow != nil && it.Follow.TargetKind == assistantwire.FollowTargetExternalEntity &&
 			(it.Follow.Due || it.Follow.CheckAt != nil && !it.Follow.CheckAt.After(now))
-	}) {
+	})
+	b.mu.Unlock()
+	if followDue {
 		s.handInbox(ctx)
 	}
 	return nil
+}
+
+// savedInboxItems excludes items still held for model triage: they are not in b.items or durable storage yet and
+// must be observed only after admission saves them. Failed writes are excluded as well.
+func (s *Service) savedInboxItems(items []*InboxItem, failed map[string]bool) []*InboxItem {
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	out := make([]*InboxItem, 0, len(items))
+	for _, it := range items {
+		if !failed[it.ID] && s.inbox.items[it.ID] == it {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {
@@ -236,7 +256,10 @@ func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {
 
 func (s *Service) ageOutInboxNoise(ctx context.Context, now time.Time) {
 	b := &s.inbox
-	cutoff := inboxage.Cutoff(now, inboxWindow)
+	// Folded noise gets the short 24-hour owner review window (#25965), not the
+	// 7-day activity window used for older chats/mail history. Auto-filed rows
+	// stay in the 90-day done history and remain undoable.
+	cutoff := inboxage.NoiseCutoff(now)
 	var candidates []string
 	b.mu.Lock()
 	for id, it := range b.items {
@@ -295,7 +318,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 		for _, move := range moves {
 			b.mu.Lock()
 			it := b.items[move.id]
-			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handled() &&
+			needsTriage := it != nil && it.Last == move.last && it.open() && !it.handlesNewMessages() &&
 				it.TriagedAt != it.Last && it.Context != ""
 			b.mu.Unlock()
 			if needsTriage {
@@ -306,7 +329,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 			b.mu.Lock()
 			it = b.items[move.id]
 			// Legacy queued records also need a saved model or rule tier before the start pass can take them.
-			if it != nil && it.Last == move.last && it.open() && (it.handled() || it.tiered()) {
+			if it != nil && it.Last == move.last && it.open() && (it.handlesNewMessages() || it.tiered()) {
 				ready = append(ready, move)
 			}
 			b.mu.Unlock()

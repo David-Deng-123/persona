@@ -1,6 +1,5 @@
 package persona.feature.assistant
 
-import persona.core.moduleapi.serves
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
@@ -15,11 +14,9 @@ import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.ConnectionState
-import persona.core.designsystem.AppStyle
 import persona.core.designsystem.CopyAction
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
-import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.domain.modelShortName
@@ -62,14 +59,14 @@ internal enum class AssistantMenuItem(val icon: PhIcon, @StringRes val label: In
  */
 internal fun assistantMenu(offline: Boolean, modules: List<ModuleMenuAction>, main: SessionKey?, active: SessionKey?, compact: Boolean,
                            newMain: Boolean, working: Boolean, clear: Boolean = false, knowledge: Boolean = true,
-                           delete: Boolean = false): List<List<AssistantMenuEntry>> = listOf(
+                           delete: Boolean = false, sessionInfo: Boolean = true): List<List<AssistantMenuEntry>> = listOf(
     listOfNotNull(AssistantMenuItem.ConnectionDetails.takeIf { offline }, AssistantMenuItem.Knowledge.takeIf { knowledge }, AssistantMenuItem.Details) +
         modules.map(::ModuleItem) + listOfNotNull(AssistantMenuItem.BackToMain.takeIf { main != null && main != active }),
     listOfNotNull(AssistantMenuItem.CopyDirectory, AssistantMenuItem.CopyInfo,
         AssistantMenuItem.CopySessionId.takeIf { active != null }, AssistantMenuItem.CopyDiagnostics.takeIf { active != null }),
     listOfNotNull(AssistantMenuItem.Compact.takeIf { compact }, AssistantMenuItem.ClearContext.takeIf { clear },
         AssistantMenuItem.NewMain.takeIf { newMain }),
-    listOfNotNull(AssistantMenuItem.SessionInfo.takeIf { active != null }, AssistantMenuItem.Interrupt.takeIf { active != null && working }),
+    listOfNotNull(AssistantMenuItem.SessionInfo.takeIf { active != null && sessionInfo }, AssistantMenuItem.Interrupt.takeIf { active != null && working }),
     listOfNotNull(AssistantMenuItem.Delete.takeIf { active != null && delete && (main == null || active != main) }),
 ).filter { it.isNotEmpty() }
 
@@ -186,7 +183,7 @@ internal fun AssistantTitleMenu(
     copy: CopyAction,
     scope: CoroutineScope,
     onDismiss: () -> Unit,
-    onKnowledge: () -> Unit,
+    onKnowledge: (() -> Unit)?,
     onDetails: () -> Unit,
     onInfo: (AssistantInfo) -> Unit,
     onOpenConversation: (SessionKey) -> Unit,
@@ -198,6 +195,8 @@ internal fun AssistantTitleMenu(
     onConnectionDetails: () -> Unit,
     canDelete: Boolean = false,
     onDelete: ((Session) -> Unit)? = null,
+    showSessionInfo: Boolean = true,
+    extraActions: List<JAction> = emptyList(),
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
     val shown = active?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
@@ -211,14 +210,13 @@ internal fun AssistantTitleMenu(
         modules = moduleActions, main = snapshot.mainSession, active = active, compact = active != null && mainActions.compact,
         newMain = onMain && mainActions.newMain, working = interrupt != null && persona.core.domain.lines.isLiveStatus(shown?.status),
         clear = onMain && mainActions.clear,
-        // Knowledge only while a module serves its pages (#13934, :module:knowledge-ui).
-        knowledge = persona.core.moduleapi.LocalModulePlaces.current.serves(persona.core.navigation.KnowledgeRoute::class),
-        delete = canDelete && shown != null && onDelete != null)
+        knowledge = onKnowledge != null,
+        delete = canDelete && shown != null && onDelete != null, sessionInfo = showSessionInfo)
         fun rawAction(item: AssistantMenuItem, separator: Boolean): JAction = when (item) {
             AssistantMenuItem.ConnectionDetails -> JAction(resources.getString(item.label), separatorBefore = separator,
                 onClick = onConnectionDetails)
             AssistantMenuItem.Knowledge -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
-                onKnowledge()
+                onKnowledge?.invoke()
             })
             // iOS's Details opens Persona's profile: here the assistant's own page, its settings.
             AssistantMenuItem.Details -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
@@ -255,16 +253,18 @@ internal fun AssistantTitleMenu(
                 if (shown != null && onDelete != null) onDelete(shown)
             })
         }
-        // iOS's icon on every item: Glass draws them; Brief and Board keep their words (Back to main chat has had its house all along).
-        val glassIcons = PersonaTheme.style == AppStyle.Glass
         // A module's action (Modules.kt) carries its own words, icon and click.
         fun entryAction(item: AssistantMenuEntry, separator: Boolean): JAction = when (item) {
             is ModuleItem -> JAction(item.action.label, separatorBefore = separator, onClick = item.action.onClick)
             is AssistantMenuItem -> rawAction(item, separator)
         }
         fun action(item: AssistantMenuEntry, separator: Boolean): JAction = entryAction(item, separator)
-            .copy(icon = item.icon.takeIf { glassIcons || item == AssistantMenuItem.BackToMain })
+            .copy(icon = item.icon)
         // iOS's heading: which conversation and what it runs on ("Main chat · claude · Opus 4.5").
+        val placed = extraActions.mapIndexed { index, item -> item.copy(separatorBefore = index == 0) }
         JActionSheet(title = copyText.menuTitle(resources, assistantName, hubGroup), onDismiss = onDismiss,
-            actions = sections.flatMapIndexed { index, items -> items.mapIndexed { i, item -> action(item, separator = index > 0 && i == 0) } })
+            actions = sections.flatMapIndexed { index, items ->
+                val group = items.mapIndexed { i, item -> action(item, separator = index > 0 && i == 0) }
+                if (index == 0) group + placed else group
+            })
 }

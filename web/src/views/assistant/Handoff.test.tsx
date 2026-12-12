@@ -19,14 +19,15 @@ import { setAgentOpenMode } from "../../lib/agent-open";
 import { BUILTIN_MANAGER, noteConversation, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { closePanel, getPanel } from "../../lib/panel";
-import { stateCount } from "../../lib/state-labels";
+import { stateCount, waitName } from "../../lib/state-labels";
 import { runtimeIdentity, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
-import { applyCompleteSessions, getState, refreshTodos, reset } from "../../lib/store";
+import { applyCompleteSessions, getState, patchAssistant, refreshAssistant, refreshTodos, reset } from "../../lib/store";
 import { TODO_STATUS_INFO, type Todo, type TodoAgent } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import {
   groupAssistantLines,
   handoffAgents,
+  HandoffCard,
   HandoffFeedRun,
   HandoffGroupStateContext,
   lastActive,
@@ -87,6 +88,57 @@ async function show(item: FeedItem, todos: Todo[], sessions: Session[]) {
 }
 
 describe("hand-off cards", () => {
+  it("shows matched roles and Agents before sessions arrive and keeps only the Agent labels when Labs is off", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => Response.json(new URL(input, "http://localhost").pathname.endsWith("/model-roles")
+      ? { revision: 1, roles: { dev: { display_name: "Developer", launcher: "claude" }, review: { display_name: "Reviewer", launcher: "codex" } } }
+      : { manager: BUILTIN_MANAGER, conversations: [], collaboration_roles: true })));
+    await act(async () => { await refreshAssistant(); });
+    const plan: TaskPlan = {
+      id: "role-dispatch", conversation, state: "started",
+      tasks: [
+        { title: "Implement the settings", prompt: "", machine: agent.machine_id, cwd: agent.cwd,
+          resolved: { preset: "dev", preset_display_name: "Development", agent: "claude", legacy_launcher: "gateway" } },
+        { title: "Check the release", prompt: "", machine: agent.machine_id, cwd: agent.cwd,
+          resolved: { preset: "review", runtime: "codex" } },
+        { title: "Check the inventory", prompt: "", machine: agent.machine_id, cwd: agent.cwd, tier: "requested",
+          resolved: { requested_preset: "requested", agent: "codex" } },
+      ],
+    };
+    const standalone: FeedItem = {
+      id: "standalone", conversation, at, kind: "task", ref: "standalone-todo",
+      body: { preset: "writing", agent: "claude" },
+    };
+    await act(async () => root.render(<HandoffFeedRun items={[
+      { id: "role-plan", conversation, at, kind: "plan", ref: plan.id, body: { plan } },
+      standalone,
+    ]} />));
+    await settle();
+    const bindings = () => cards().map((card) => card.querySelector("[data-handoff-binding]")?.textContent);
+    expect(bindings()).toEqual(["@Development · Claude Code", "@Reviewer · Codex", "Codex", "@writing · Claude Code"]);
+    await act(async () => patchAssistant({ collaboration_roles: false }));
+    expect(bindings()).toEqual(["Claude Code", "Codex", "Codex", "Claude Code"]);
+  });
+
+  it("keeps the resolved Agent until a runtime session reports its actual Agent", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ manager: BUILTIN_MANAGER, conversations: [], collaboration_roles: true })));
+    const summary: Session = { ...agent, source_kind: "runtime" };
+    await act(async () => {
+      await refreshAssistant();
+      applyCompleteSessions([summary]);
+      root.render(<HandoffCard handoff={{
+        key: "review-delivery", title: "Review the changes", wake: "started",
+        mid: agent.machine_id, sid: agent.session_id, preset: "review", agentKind: "codex",
+      }} />);
+    });
+    const binding = () => host.querySelector("[data-handoff-binding]")?.textContent;
+    expect(binding()).toBe("@review · Codex");
+
+    await act(async () => applyCompleteSessions([{ ...summary, agent: "claude" }]));
+    expect(binding()).toBe("@review · Claude Code");
+    await act(async () => patchAssistant({ collaboration_roles: false }));
+    expect(binding()).toBe("Claude Code");
+  });
+
   it("renders reference-only feed plans in the timeline, handoff group and pending tray, with an embedded fallback", async () => {
     const conversation = "plan-ref-cards";
     const pendingAt = "2026-11-10T08:01:00Z";
@@ -1054,5 +1106,214 @@ describe("covered and superseded hand-offs (#21809)", () => {
     expect(handoffLiveBucket({ key: "k1", title: "Covered", wake: "created", covered: true }, state)).toBe("covered");
     expect(handoffLiveBucket({ key: "k2", title: "Superseded", wake: "created", todo: "sup-1", failure: "offline" }, state, new Set(["sup-1"]))).toBe("covered");
     expect(handoffLiveBucket({ key: "k3", title: "Real fail", wake: "created", todo: "fail-1", failure: "offline" }, state, new Set())).toBe("failed");
+  });
+
+  it.each([
+    ["en", "1 waiting on prerequisites", "Waiting on a prerequisite", "Waiting for Audit API schema, Update migration scripts"],
+    ["zh-Hans", "1 个等前置", "等前置任务", "等待 Audit API schema、Update migration scripts 完成"],
+    ["ja", "前提待ち1件", "前提タスク待ち", "Audit API schema、Update migration scripts の完了待ち"],
+  ] as const)(
+    "shows unmet prerequisites with blocking task titles and a separate group bucket in %s, then transitions to starting once done",
+    async (lang, bucketLabel, rowLabel, waitingLine) => {
+      const previous = currentLanguage();
+      await initI18n(lang);
+      try {
+        const s1 = mkSession("s-pre-1", "Worker 1", "working");
+        const s2 = mkSession("s-pre-2", "Worker 2", "working");
+        const s1Done = mkSession("s-pre-1", "Worker 1", "idle");
+        const s2Done = mkSession("s-pre-2", "Worker 2", "idle");
+        const s3 = mkSession("s-pre-3", "Worker 3", "working");
+        const plan: TaskPlan = {
+          id: `plan-prereq-${lang}`,
+          conversation,
+          state: "started",
+          created_at: at,
+          tasks: [
+            { title: "Audit API schema", prompt: "audit", cwd: "/example", machine: "example-computer", todo_id: "todo_pre_1" },
+            { title: "Update migration scripts", prompt: "migrate", cwd: "/example", machine: "example-computer", todo_id: "todo_pre_2" },
+            {
+              title: "Run integration suite",
+              prompt: "test",
+              cwd: "/example",
+              machine: "example-computer",
+              todo_id: "todo_pre_3",
+              after: ["todo_pre_1", "todo_pre_2"],
+              prerequisites: [
+                { todo_id: "todo_pre_1", title: "Audit API schema", done: false },
+                { todo_id: "todo_pre_2", title: "Update migration scripts", done: false },
+              ],
+              queue: { key: "todo_blockers", reason: "Waiting on prerequisites", blockers: ["todo_pre_1", "todo_pre_2"] },
+            },
+          ],
+        };
+        const item: FeedItem = { id: `ev-prereq-${lang}`, conversation, at, kind: "plan", ref: plan.id };
+        getFeedState().plans[plan.id] = plan;
+
+        // 1. Both prerequisites running -> Task 3 waits on prerequisites and is NOT counted as starting.
+        await show(item, [
+          linked("todo_pre_1", "Audit API schema", [s1], { plan_id: plan.id }),
+          linked("todo_pre_2", "Update migration scripts", [s2], { plan_id: plan.id }),
+          linked("todo_pre_3", "Run integration suite", [], {
+            plan_id: plan.id,
+            after: ["todo_pre_1", "todo_pre_2"],
+            prerequisites: [
+              { todo_id: "todo_pre_1", title: "Audit API schema", done: false },
+              { todo_id: "todo_pre_2", title: "Update migration scripts", done: false },
+            ],
+            view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+          }),
+        ], [s1, s2]);
+
+        expect(head()?.textContent).toContain(t("assistant-tasks.multi_handoff_title", { count: 3 }));
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="working"]')?.textContent).toBe(stateCount("working", 2));
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')?.textContent).toBe(bucketLabel);
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+
+        const waitingCard = cards()[2]!;
+        expect(waitingCard.querySelector('[data-handoff-state="waiting_prerequisites"]')?.textContent).toBe(rowLabel);
+        expect(waitingCard.querySelector('[data-handoff-state="waiting_prerequisites"]')?.textContent).toBe(waitName("prerequisite"));
+        expect(waitingCard.querySelector("[data-handoff-prerequisites]")?.textContent).toBe(waitingLine);
+        expect(waitingCard.textContent).not.toContain(t("assistant-tasks.starting_agent"));
+        expect(waitingCard.textContent).not.toContain("todo_pre_1");
+
+        // 2. First prerequisite completes -> Task 3 updates inline to name only the remaining prerequisite.
+        await show(item, [
+          linked("todo_pre_1", "Audit API schema", [s1Done], { plan_id: plan.id, done_at: at }),
+          linked("todo_pre_2", "Update migration scripts", [s2], { plan_id: plan.id }),
+          linked("todo_pre_3", "Run integration suite", [], {
+            plan_id: plan.id,
+            after: ["todo_pre_2"],
+            prerequisites: [
+              { todo_id: "todo_pre_1", title: "Audit API schema", done: true },
+              { todo_id: "todo_pre_2", title: "Update migration scripts", done: false },
+            ],
+            view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+          }),
+        ], [s1Done, s2]);
+
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')?.textContent).toBe(bucketLabel);
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+        expect(cards()[2]!.querySelector("[data-handoff-prerequisites]")?.textContent).toBe(
+          t("assistant-tasks.multi_handoff_waiting_for", { titles: "Update migration scripts" }),
+        );
+
+        // 3. Both prerequisites complete -> Task 3 transitions to starting_agent and moves into the starting bucket
+        //    even while todo.view.reason is still "queued" during Agent launch.
+        await show(item, [
+          linked("todo_pre_1", "Audit API schema", [s1Done], { plan_id: plan.id, done_at: at }),
+          linked("todo_pre_2", "Update migration scripts", [s2Done], { plan_id: plan.id, done_at: at }),
+          linked("todo_pre_3", "Run integration suite", [], {
+            plan_id: plan.id,
+            prerequisites: [
+              { todo_id: "todo_pre_1", title: "Audit API schema", done: true },
+              { todo_id: "todo_pre_2", title: "Update migration scripts", done: true },
+            ],
+            view: { phase: "todo", section: "todo", reason: "queued", rank: 0 },
+          }),
+        ], [s1Done, s2Done]);
+
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')).toBeNull();
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="starting"]')?.textContent).toBe(
+          t("assistant-tasks.multi_handoff_starting", { count: 1 }),
+        );
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="done"]')?.textContent).toBe(stateCount("done", 2));
+        expect(cards()[2]!.querySelector('[data-handoff-state="starting"]')?.textContent).toBe(t("assistant-tasks.starting_agent"));
+        expect(cards()[2]!.querySelector("[data-handoff-prerequisites]")).toBeNull();
+
+        // 4. Once Task 3's Agent starts, the row transitions to working.
+        await show(item, [
+          linked("todo_pre_1", "Audit API schema", [s1Done], { plan_id: plan.id, done_at: at }),
+          linked("todo_pre_2", "Update migration scripts", [s2Done], { plan_id: plan.id, done_at: at }),
+          linked("todo_pre_3", "Run integration suite", [s3], {
+            plan_id: plan.id,
+            prerequisites: [
+              { todo_id: "todo_pre_1", title: "Audit API schema", done: true },
+              { todo_id: "todo_pre_2", title: "Update migration scripts", done: true },
+            ],
+          }),
+        ], [s1Done, s2Done, s3]);
+
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+        expect(summaryEl()?.querySelector('[data-handoff-summary-state="working"]')?.textContent).toBe(stateCount("working", 1));
+        expect(cards()[2]!.querySelector('[data-handoff-state="working"]')).not.toBeNull();
+      } finally {
+        await initI18n(previous);
+      }
+    },
+  );
+
+  it("keeps ordinary dispatches without prerequisites showing starting_agent and the starting bucket unchanged", async () => {
+    const s1 = mkSession("s-ord-1", "Worker 1", "working");
+    const s2 = mkSession("s-ord-2", "Worker 2", "working");
+    const plan: TaskPlan = {
+      id: "plan-ordinary-starting",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        { title: "Task 1", prompt: "1", cwd: "/example", machine: "example-computer", todo_id: "todo_ord_1" },
+        { title: "Task 2", prompt: "2", cwd: "/example", machine: "example-computer", todo_id: "todo_ord_2" },
+        { title: "Task 3", prompt: "3", cwd: "/example", machine: "example-computer", todo_id: "todo_ord_3" },
+      ],
+    };
+    getFeedState().plans[plan.id] = plan;
+    await show({ id: "ev-ord", conversation, at, kind: "plan", ref: plan.id }, [
+      linked("todo_ord_1", "Task 1", [s1], { plan_id: plan.id }),
+      linked("todo_ord_2", "Task 2", [s2], { plan_id: plan.id }),
+      linked("todo_ord_3", "Task 3", [], { plan_id: plan.id }),
+    ], [s1, s2]);
+
+    expect(summaryEl()?.querySelector('[data-handoff-summary-state="starting"]')?.textContent).toBe(
+      t("assistant-tasks.multi_handoff_starting", { count: 1 }),
+    );
+    expect(summaryEl()?.querySelector('[data-handoff-summary-state="working"]')?.textContent).toBe(stateCount("working", 2));
+    expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')).toBeNull();
+    expect(cards()[2]!.textContent).toContain(t("assistant-tasks.starting_agent"));
+    expect(cards()[2]!.querySelector("[data-handoff-prerequisites]")).toBeNull();
+  });
+
+  it("renders waiting on prerequisites from plan data before todos load and truncates 4+ prerequisite titles with a full tooltip", async () => {
+    const plan: TaskPlan = {
+      id: "plan-many-prereqs",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        { title: "Prepare A", prompt: "a", cwd: "/example", machine: "example-computer", todo_id: "todo_m1" },
+        {
+          title: "Final verification",
+          prompt: "v",
+          cwd: "/example",
+          machine: "example-computer",
+          todo_id: "todo_m5",
+          prerequisites: [
+            { todo_id: "todo_m1", title: "Prepare A", done: false },
+            { todo_id: "todo_m2", title: "Prepare B", done: false },
+            { todo_id: "todo_m3", title: "Prepare C", done: false },
+            { todo_id: "todo_m4", title: "Prepare D", done: false },
+          ],
+        },
+      ],
+    };
+    getFeedState().plans[plan.id] = plan;
+    // Render before refreshTodos completes (todosLoaded === false); PlanTask.prerequisites still drives the row and summary.
+    const item: FeedItem = { id: "ev-many-prereqs", conversation, at, kind: "plan", ref: plan.id };
+    await act(async () => root.render(<StrictMode><AssistantActionBar conversation={conversation} /><div data-chat-scroll><FeedLineView item={item} simplified /></div></StrictMode>));
+    await settle();
+
+    expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')?.textContent).toBe(
+      t("assistant-tasks.multi_handoff_waiting_prerequisites", { count: 1 }),
+    );
+    const prereqEl = cards()[1]!.querySelector<HTMLElement>("[data-handoff-prerequisites]");
+    expect(prereqEl?.textContent).toBe(
+      t("assistant-tasks.multi_handoff_waiting_for_more", {
+        titles: ["Prepare A", "Prepare B"].join(t("assistant-tasks.list_separator")),
+        count: 2,
+      }),
+    );
+    expect(prereqEl?.getAttribute("title")).toBe(
+      ["Prepare A", "Prepare B", "Prepare C", "Prepare D"].join(t("assistant-tasks.list_separator")),
+    );
+    expect(handoffLiveBucket({ key: "wait-1", title: "Waiting", wake: "created", waitingPrerequisites: true }, getState())).toBe("waiting_prerequisites");
   });
 });

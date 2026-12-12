@@ -1,18 +1,36 @@
-Send the user's request; busy Agents may queue it. Resume stopped Agents with resume and resume_why, including unknown stops; user/exit stops need the owner's Resume. Give task unless it has your open task. Full contexts compact first. Use agent_start for unrelated work; ask_user if unsure. Unused branches start on first send. /exit or /quit stops and keeps the tab. Only the owner closes other chats' Agents.
-
-For dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.
-
-Give task for new work, with done_when in text. Your task keeps its title and updates criteria; a changed scope restarts user_check. Other titles or owners are refused. Failed sends create no task. Omit task for replies; blank fields are omitted. Same-feature follow-ups use this Agent, not a new task.
-
-Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).
-
-`wait_seconds` observes up to 50s after dispatch. `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels work. Normal supervision via `task_review` applies. Older nodes may time out rather than return an unrelated reply.{{template "shared/mcp_language" .}}
+{{if .Sota}}Send a message or user attachment to an existing Agent. Resume it with `resume` and `resume_why`; discover `agent_send_advanced` for new work, handoffs, approvals, or waits.
 
 ```json
 {
   "type": "object",
   "required": ["machine", "session_id", "text"],
   "properties": {
+    "machine": {"type": "string"},
+    "session_id": {"type": "string"},
+    "text": {"type": "string"},
+    "resume": {"type": "boolean"},
+    "resume_why": {"type": "string", "description": "Reason shown to the user."},
+    "attachments": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "Absolute paths of attachments from this conversation."}
+  },
+  "additionalProperties": false
+}
+```{{else}}Send the user's request; busy Agents may queue it. Resume stopped Agents with resume and resume_why, including unknown stops; user/exit stops need the owner's Resume. Give task unless it has your open task. Full contexts compact first. Use agent_start for unrelated work; ask_user if unsure. Unused branches start on first send. /exit or /quit stops and keeps the tab. Only the owner closes other chats' Agents.
+
+For dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.
+
+Give task for new work, with done_when in text. Your task keeps its title and updates criteria; a changed scope restarts user_check. Other titles or owners are refused. Failed sends create no task. Omit task for replies; blank fields are omitted. Same-feature follow-ups use this Agent, not a new task.
+
+Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own to-do with `todo_id` (never `task`); a done to-do reopens after owner confirmation.
+
+`wait_seconds` observes up to 50s after dispatch, inline JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels. `task_review` supervision applies. Older nodes time out, never an unrelated reply.{{template "shared/mcp_language" .}}
+
+```json
+{
+  "type": "object",
+  "required": ["machine", "session_id", "text"],
+  "properties": {
+    "communication_scope": {"type":"object","description":"Main-only approval request; no dispatch"},
+    "communication_authorization_id": {"type":"string"},
     "wait_seconds": {
       "type": "integer",
       "minimum": 0,
@@ -41,7 +59,7 @@ Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume 
     },
     "todo_id": {
       "type": "string",
-      "description": "with resume: the stopped Agent's open unassigned to-do to re-link; omit for task adoption"
+      "description": "with resume: the stopped Agent's open unassigned or done to-do to re-link (done reopens after owner confirmation); omit for task adoption"
     },
     "dismiss_notice": {
       "type": "boolean",
@@ -88,4 +106,4 @@ Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume 
     }
   }
 }
-```
+```{{end}}

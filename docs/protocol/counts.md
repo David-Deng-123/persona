@@ -55,12 +55,12 @@ core draw no badges; the schema guards both languages against a hand-written cop
   tells the hub the one-way bus event `counts.view`, whose params are the view (`CapabilityCountsView` and
   `EventCountsView` in `server/internal/assistantwire/counts.go`). A hub from before step 7b drops the event, as it
   drops any event it does not know.
-- **When.** The manager's live round (`liveLoop`, `server/internal/assistant/counts_view.go`) makes the view from the
-  agents and cards it builds the Live Activity's state and Persona Link's summary from, and tells it after the state,
-  so the three agree and a badge is never ahead of the lists the round published. A round whose counts and totals did
-  not change tells nothing; a change goes up one `rev`, with a new `as_of`. After each handshake the last view is told
-  again as it was, so a hub that restarted has it. Each run of the manager draws a new `epoch`, and `build` is the
-  manager's version.
+- **When.** The manager's live round (`Loop`, `server/internal/assistant/fleetlive/fleet_live.go`) makes the view
+  from the agents and cards it builds the Live Activity's state and Persona Link's summary from, and tells it after the
+  state, so the three agree and a badge is never ahead of the lists the round published. A round whose counts and
+  totals did not change tells nothing; a change goes up one `rev`, with a new `as_of`. After each handshake the last
+  view is told again as it was, so a hub that restarted has it. Each run of the manager draws a new `epoch`, and
+  `build` is the manager's version.
 - **The to-dos' counts (#15896).** The manager keeps the counts of the last read of its whole to-do list, the ones
   `GET /api/v1/todos` answers with (every read of the list, of one to-do or of the places works the whole list out), in
   `server/internal/assistant/counts_view.go`, and the next round hands them to `Fleet.View` (below), which writes
@@ -72,7 +72,7 @@ core draw no badges; the schema guards both languages against a hand-written cop
   its to-dos, each round asks for a count, and the view leaves `todos_needs_you` out.
 - **Who writes what.** `fleetcount.AgentsNeedsYou` decides the Agents rows and `fleetcount.PersonaCards` decides which
   cards count for Persona. The live round supplies quiet agents for the Persona count alone
-  (`fleetInputsForRound` in `server/internal/assistant/fleet_live.go`). The adapter's `Fleet.View`
+  (`fleetInputsForRound` in `server/internal/assistant/fleetlive/fleet_live.go`). The adapter's `Fleet.View`
   (`server/internal/assistant/fleetcount/fleetcountadapt/view.go`) writes `counts` and `totals` from the same
   tallies. Package assistant adds `epoch`, `rev`, `as_of` and `build`. `spec/fixtures/counts/surfaces.json`
   names `Fleet.View` as each count's `producer`, and the adapter's tests hold it to the table.
@@ -106,6 +106,7 @@ The hub is transport: it passes each manager's view on as the manager wrote it a
   while that manager is online and its hello named the capability. A client takes a manager as absent, and draws the
   surfaces whose scope holds it from its fallback, when the hello lacks the feature, the manager's entry is online
   without the flag, or it never kept a view of that manager; offline and `view: null` are not absence.
+  On the web, navigation badges use already loaded data while the roster or an online capable manager's first view is due.
 - **What a client keeps (D13).** The last view per hub and manager, persisted, through `view: null`, going offline and a
   hub restart; a new epoch replaces it whatever its rev, and a lower rev within an epoch loses. It is dropped when the
   roster no longer lists the manager, at sign-out and on D10's explicit absence. `spec/fixtures/counts/views.json`
@@ -205,8 +206,9 @@ for cards omitted from `keys`, and excluded cards have no `held` entries. A mana
 its line here. `surfaces.json` lists their rules until then. Until the Inbox has a
 core of its own, its count comes into the view as one more input of `Fleet.View`: the number package assistant works
 out today (the Inbox items' `status()` fold), never a record made for it, as the to-dos' did (`todos_needs_you`). Once
-the view's schema carries an id, its row in `surfaces.json` names its `producer`, and the guard fails until it does. The composer's Needs you is not a count id: it stays the `assistant_needs` payload of
-`docs/design/proposals/todos-redesign.md`.
+the view's schema carries an id, its row in `surfaces.json` names its `producer`, and the guard fails until it does. The composer's Needs you is not a count id: it is the conversation's tray
+([protocol.md](protocol.md), "Conversation tray"), which replaced the `assistant_needs` payload of
+`docs/design/proposals/todos-redesign.md` (`docs/design/DECISIONS.md`, 12-08).
 
 ## Changing a count
 

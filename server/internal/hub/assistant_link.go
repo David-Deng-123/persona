@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -42,7 +43,7 @@ type assistantState struct {
 	profileReported bool // a snapshot carried a profile in this hub process
 	epoch           string
 	seq             uint64
-	sessions        map[string]assistantwire.SessionView // by session id; replaced, never written into
+	sessions        map[string]assistantwire.SessionView // by session id, guarded by mu
 	profile         *assistantwire.Profile               // its settings, possibly restored from the database (assistant_profile.go)
 
 	toolsMu sync.Mutex
@@ -65,8 +66,30 @@ var taskSettleDelay = func(c NotifyConfig) time.Duration { return c.doneDelay() 
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
 		switch pattern {
+		case assistantwire.RouteUIPlacementsGet, assistantwire.RouteUIPlacementsPatch,
+			assistantwire.RoutePrivatePlacementsGet, assistantwire.RoutePrivatePlacementsPatch:
+			api.HandleFunc(pattern, h.forwardUIPlacements)
+			continue
+		case assistantwire.RouteCapabilityInspect:
+			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if !isFullCredential(principalOf(r.Context())) {
+					writeErr(w, http.StatusForbidden, i18n.Err("assistant-capabilities.owner_only"))
+					return
+				}
+				h.forwardOwned(w, r, h.byRequest)
+			})
+			continue
+		case assistantwire.RouteMachineGitStorage, assistantwire.RouteMachineReclaim:
+			api.HandleFunc(pattern, h.forwardMachineGitStorage())
+			continue
 		case assistantwire.RouteSettingsCopyPreview, assistantwire.RouteSettingsCopy:
 			api.HandleFunc(pattern, h.forwardSettingsCopy)
+			continue
+		case assistantwire.RouteModelOverrideReset, assistantwire.RouteModelOverrideRestore:
+			api.HandleFunc(pattern, h.forwardModelOverrideWrite)
+			continue
+		case assistantwire.RouteModelSwitchAll:
+			api.HandleFunc(pattern, h.forwardModelSwitchAll)
 			continue
 		case assistantwire.RouteTaskList:
 			api.HandleFunc(pattern, h.mergeTaskList)
@@ -184,8 +207,9 @@ var storedTerminalTexts = []string{
 // whose answer was lost asks again with the same X-Persona-Op-Id and gets the first answer instead of a second
 // conversation. An accepted start finishes even if the caller went away. Offline nothing reached the assistant, and
 // answered that its node got nothing (node_unreachable, delivered "none") nothing started, so no receipt is kept (the
-// same op id tries again once they are back, clientOpRetry); cut off on the way it may have started
-// (assistant_in_doubt, kept as unknown).
+// same op id tries again once they are back, clientOpRetry). Cut off on the way (assistant_in_doubt), a capable
+// manager deduplicates POST /api/v1/assistant/conversations by X-Persona-Op-Id (#23538), so no receipt is kept and the
+// same op id reconciles on retry; an older manager without CapabilityAssistantStartOpID keeps the receipt as unknown.
 func (h *Hub) startConversationOnce() http.HandlerFunc {
 	receipt := h.withClientOp("assistant_start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Persona-Op-Id") != "" {
@@ -214,6 +238,9 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 		}
 		if !h.checkAssistantStartServiceTier(w, r, id) {
 			return
+		}
+		if h.archiveManagerHas(id, assistantwire.CapabilityAssistantStartOpID) == http.StatusOK {
+			r = withAssistantStartOpID(r)
 		}
 		receipt(w, r)
 	}
@@ -255,9 +282,11 @@ func (l assistantLink) Hello(ctx context.Context) (assistantwire.Hello, error) {
 func (l assistantLink) helloBase() assistantwire.Hello {
 	h := l.h
 	// SecretHandoffGate: this hub checks who approves a hand-off card (secret_handoff.go). ArchivedApart: it takes a
-	// machine's archived rows apart from its list (fleet.archived, fleet_link.go).
+	// machine's archived rows apart from its list (fleet.archived, fleet_link.go). TodoAnswerDelivery: it settles the
+	// receipts of recorded answers (todo.answer_delivery, todo_receipts.go).
 	out := assistantwire.Hello{Locale: string(h.userLang()), SecretHandoffGate: true, ArchivedApart: true, ApprovalMirrors: true,
-		WebBundleReviewSelection: true, ContextViewPush: true}
+		SessionsPatch: proto.DecodeChangedSessions, WebBundleReviewSelection: true, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true,
+		ModelOverrideWrites: true, ModelSwitchAll: true}
 	if m, ok := h.mutesEvent(); ok { // the hub's mutes, before the manager pushes anything (fleet_link.go)
 		out.Mutes = m.Mutes
 	}
@@ -522,36 +551,54 @@ func (l assistantLink) keepSnapshot(c *busConn, s assistantwire.Snapshot) (assis
 	h := l.h
 	from := c.managerID()
 	a := h.assistantOf(from)
-	views := make(map[string]assistantwire.SessionView, len(s.Sessions))
-	for _, v := range s.Sessions {
-		views[v.SessionID] = v
-	}
 	a.mu.Lock()
 	if a.got && s.Epoch == a.epoch && s.Seq <= a.seq {
 		a.mu.Unlock()
 		return assistantwire.SnapshotResult{}, assistantwire.ErrStaleSnapshot
 	}
 	oldProfile := a.profile
-	a.got, a.epoch, a.seq, a.sessions = true, s.Epoch, s.Seq, views
+	if !s.Partial || !a.got {
+		a.sessions = make(map[string]assistantwire.SessionView, len(s.Sessions))
+		for _, v := range s.Sessions {
+			a.sessions[v.SessionID] = v
+		}
+	} else if s.Profile != nil {
+		a.revokeMainExtension(oldProfile)
+	}
+	a.got, a.epoch, a.seq = true, s.Epoch, s.Seq
 	if s.Profile != nil {
 		a.profile = s.Profile
 		a.profileReported = true
 	}
+	a.revokeMainExtension(a.profile)
 	c.extensionOwnerProfile.Store(s.Profile)
 	taskContractsChanged := h.updateManagerTasksKernel(c, s.TasksKernel)
+	// Apply the projections in snapshot order. Only the built-in assistant's profile is kept in the database.
+	saveProfile := from == assistantwire.AssistantID && s.Profile != nil && !jsonSame(oldProfile, s.Profile)
+	if saveProfile {
+		h.queueAssistantProfile(s.Profile)
+	}
+	h.takeTodoReport(from, s.Todos) // the task notices on the items (injected.go)
 	a.mu.Unlock()
 	if taskContractsChanged {
 		h.tellManagers()
 	}
-	// The hub keeps one profile as its own (assistant_profile.go): the assistant it starts.
-	if s.Profile != nil && !jsonSame(oldProfile, s.Profile) && from == assistantwire.AssistantID {
-		h.keepAssistantProfile(context.Background(), s.Profile)
+	if saveProfile {
+		h.flushAssistantProfile(context.Background())
 	}
-	// What the nodes keep listing (s.Profile.Keep) the manager tells them itself (internal/devices SetKeep).
-	// The session lists' decoration (its titles, todos, work, channels, inbox agents) and its own cards on the phone
-	// are the manager's (fleet.go there).
-	h.takeTodoReport(from, s.Todos) // the task notices on the items (injected.go)
 	return assistantwire.SnapshotResult{OK: true, Seq: s.Seq}, nil
+}
+
+// revokeMainExtension clears the origin by conversation ID, as the manager does when setting Main.
+// The revocation survives subsequent partial snapshots that preserve the cached session. Caller holds a.mu.
+func (a *assistantState) revokeMainExtension(p *assistantwire.Profile) {
+	if p == nil || p.Main == "" {
+		return
+	}
+	if v := a.sessions[p.Main]; v.OpenedBy != "" {
+		v.OpenedBy = ""
+		a.sessions[p.Main] = v
+	}
 }
 
 // ---- on the bus: what the assistant calls ----
@@ -626,6 +673,7 @@ func notifyAnswer(out *pushOutcome) assistantwire.NotifyResult {
 	}
 	devices := out.devices
 	res.Devices = &devices
+	res.GradingBasis = out.gradingBasis
 	if out.kept > 0 {
 		res.Kept = out.kept
 	}
@@ -665,7 +713,32 @@ func busCodedError(err error) error {
 func (h *Hub) managerHelloFor(ctx context.Context, id string) assistantwire.Hello {
 	hello := h.placedFor(assistantLink{h}.helloBase(), id)
 	hello.QuietPush, hello.PushGradingCards, hello.PushGrading = h.pushGradingForHello(ctx, id)
+	hello.AssistantName = h.assistantNameFor(ctx, id)
 	return hello
+}
+
+// assistantNameFor is what manager id's prompts call the assistant (Hello.AssistantName): the default manager's is
+// the sign-in identity's (the owner's custom name, else the chosen look's in the owner's language), another manager's
+// its own custom name. "" while that is Persona, so a hub with the default branding sends the hello it always did.
+func (h *Hub) assistantNameFor(ctx context.Context, id string) string {
+	name := h.customManagerName(ctx, id)
+	if id == h.defaultOwner(ctx) {
+		name = h.resolveSignInIdentity(ctx, h.userLang(), "").identity.AssistantName
+	}
+	// A look package's name is someone else's text: one line, no tags, at most 64 characters, before any prompt says it.
+	name = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '<' || r == '>' {
+			return ' '
+		}
+		return r
+	}, name)), " ")
+	if r := []rune(name); len(r) > 64 {
+		name = strings.TrimSpace(string(r[:64]))
+	}
+	if name == defaultBrandName {
+		return ""
+	}
+	return name
 }
 
 // assistantHelloFor is manager.hello's answer for manager id, kept as what it last got.
@@ -685,7 +758,7 @@ func (h *Hub) assistantHelloFor(ctx context.Context, id string) assistantwire.He
 // placedFor is hello's placement for manager id, which acts only on the machines it owns (#5760, ownership.go): the
 // machines it owns, the hub's default machine when it owns that one (else its first own one, a local one first; ""
 // with none), and the launchers of its own machines only. Its manager.json's assistant.machine goes over that only
-// when it names one of them (assistant/ownconfig.go).
+// when it names one of them (assistant/ownconfig).
 func (h *Hub) placedFor(hello assistantwire.Hello, id string) assistantwire.Hello {
 	own := []string{}
 	for _, mid := range hello.Assistant.Machines {
@@ -907,7 +980,7 @@ func (a assistantRemote) Action(ctx context.Context, act assistantwire.Action) (
 }
 
 func (a assistantRemote) UserSpoke(ctx context.Context, r assistantwire.SessionRef) {
-	a.userSpoke(ctx, assistantwire.UserSpokeParams{SessionRef: r})
+	a.userSpoke(ctx, assistantwire.UserSpokeParams{SessionRef: r, Sender: assistantwire.UserSpokeSenderPerson})
 }
 
 func (a assistantRemote) userSpoke(_ context.Context, p assistantwire.UserSpokeParams) {

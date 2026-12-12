@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -31,7 +32,7 @@ import (
 // under another project, ended (it left assistant.leaders; nothing is deleted) or made a leader again. What they were
 // last told is kept with the record, so a restart or a replay of the same state tells nothing again.
 
-const directionsKey = "assistant.directions"
+const directionsKey = settings.DirectionsKey
 
 // Who filed a direction.
 const (
@@ -363,31 +364,6 @@ func (s *Service) assistantMachines(ctx context.Context, cfg Settings) []string 
 	return out
 }
 
-// hasExtraViewMachines reports whether this manager has any computer besides v.MachineID that may hold
-// assistant conversations, avoiding extra allocations on single-computer setups.
-func (s *Service) hasExtraViewMachines(ctx context.Context, v Settings) bool {
-	if v.MainMachineID != "" && !s.sameMachine(v.MainMachineID, v.MachineID) {
-		return true
-	}
-	if len(v.Leaders) > 0 {
-		return true
-	}
-	if s.devs != nil {
-		for _, m := range s.strictFleetMachines() {
-			if m.ID != "" && !s.sameMachine(m.ID, v.MachineID) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, d := range s.devices(ctx) {
-		if d.ID != "" && !s.sameMachine(d.ID, v.MachineID) {
-			return true
-		}
-	}
-	return false
-}
-
 // directionsSync brings the records up to assistant.leaders and tells the extensions what changed: a leader without a
 // record gets one; one that left the list is ended; one made a leader again is no longer ended. Each leader's title and
 // project are compared with what was last told; a difference is told once and remembered.
@@ -632,6 +608,16 @@ func (s *Service) directionRoutes() {
 func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 	titles, ok := s.conversationTitles()
 	pnames, pok := s.projectNames(ctx, s.directionProjects(ctx)...)
+	cfg := s.settings(ctx)
+	rank := make(map[string]int, len(cfg.Leaders))
+	for _, id := range cfg.Leaders {
+		if id == "" || id == cfg.Main {
+			continue
+		}
+		if _, exists := rank[id]; !exists {
+			rank[id] = len(rank)
+		}
+	}
 	b := &s.directions
 	b.mu.Lock()
 	if !ok || !s.directionsLocked(ctx) {
@@ -646,6 +632,16 @@ func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 	slices.SortFunc(list, func(a, b leaderView) int {
 		if a.Ended != b.Ended {
 			return cond(a.Ended, 1, -1)
+		}
+		if !a.Ended {
+			ra, oka := rank[a.ID]
+			rb, okb := rank[b.ID]
+			if oka != okb {
+				return cond(oka, -1, 1)
+			}
+			if oka && ra != rb {
+				return cmp.Compare(ra, rb)
+			}
 		}
 		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
 	})

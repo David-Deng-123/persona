@@ -131,6 +131,10 @@ type ScoreOptions struct {
 	// available replacement priority (agy > Claude family > other non-Codex > Codex)
 	// before applying the score and tie-breaker within that priority tier.
 	PreferReplacementOrder bool
+	// BalancedFairPool (a balanced tier, ModelTier.Balanced) turns both of the above off, so every family competes by
+	// headroom, and gives a candidate with no quota window the headroom curve's top penalty: it takes the overflow
+	// once the windowed candidates run low.
+	BalancedFairPool bool
 }
 
 // candidateScore is one candidate's line in the dispatch detail (model_routing, PlanTask.dispatch args).
@@ -184,6 +188,9 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 	if prior.N > 0 {
 		tPrior, fpPrior = prior.MinutesP50, prior.FirstPass
 	}
+	if opts.BalancedFairPool {
+		opts.CodexFallbackOnly, opts.PreferReplacementOrder = false, false
+	}
 	out := CandidateChoice{Index: -1, Scores: make([]candidateScore, len(in))}
 	firstUsable := -1
 	var usable []int
@@ -193,6 +200,9 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 		switch {
 		case !c.Usable:
 			line.Skip = DispatchUnavailable
+			if !c.Headroom.exhaustedUntil.IsZero() {
+				line.Skip = DispatchQuota
+			}
 		default:
 			if firstUsable < 0 {
 				firstUsable = i
@@ -207,6 +217,8 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 			score := t*(1+scoreBeta*(1-fp)) + ShortagePenalty(c.Stats.N, t)
 			if c.Headroom.Known {
 				score += scoreMu / (1 + 10*c.Headroom.H)
+			} else if opts.BalancedFairPool {
+				score += scoreMu // the curve's value at no headroom
 			}
 			score = math.Round(score*100) / 100
 			line.Score, line.Minutes, line.FirstPass = &score, roundScore(t), roundScore(fp)
@@ -339,7 +351,6 @@ func (c *Component) CandidateTierStats(ctx context.Context, tier string, now tim
 // the headroom read once from the merged usage accounts and the tier's 14-day efficiency.
 func (s *Component) scoreTier(ctx context.Context, in TierRankInput) CandidateChoice {
 	now := time.Now()
-	accounts := s.UsageAccounts(ctx)
 	stats := s.CandidateTierStats(ctx, in.Tier, now)
 	inputs := make([]ScoreInput, len(in.List))
 	for i, c := range in.List {
@@ -348,12 +359,13 @@ func (s *Component) scoreTier(ctx context.Context, in TierRankInput) CandidateCh
 			check = in.Checks[i]
 		}
 		inputs[i] = ScoreInput{Index: i, Launcher: c.Launcher, Agent: check.agent, Model: c.Model, Usable: check.Available,
-			Headroom: s.DispatchHeadroom(ctx, c, check.quotaScope, accounts, in.Machine, now, in.Policy),
+			Headroom: check.headroom,
 			Stats:    stats.By[CandidateStatsKey{c.Launcher, c.Model}]}
 	}
 	opts := ScoreOptions{
-		CodexFallbackOnly:      !IsRunbookOpsTier(in.Tier, in.Description),
-		PreferReplacementOrder: true,
+		CodexFallbackOnly:      !in.Balanced && !IsRunbookOpsTier(in.Tier, in.Description),
+		PreferReplacementOrder: !in.Balanced,
+		BalancedFairPool:       in.Balanced,
 	}
 	return ScoreCandidatesWithOptions(inputs, stats.Prior, in.Policy, opts)
 }

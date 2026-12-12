@@ -28,94 +28,57 @@ import (
 
 const cuaExtensionID = "cua"
 
-// cuaConfig is the plugin's settings in l: the machines it is on for (turned on and off on each machine's page) and
-// whether the assistant asks on the phone before it acts.
-func cuaConfig(l i18n.Lang) json.RawMessage {
-	t := func(key string) string { return i18n.T(l, "hub-computer.manifest_"+key) }
-	type field = map[string]any
-	machines, _ := json.Marshal(field{
-		"type": "array", "title": t("machines_title"), "description": t("machines_description"),
-		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true,
-	})
-	backend, _ := json.Marshal(field{
-		"type": "string", "title": t("backend_title"), "description": t("backend_description"),
-		"oneOf": []field{
-			{"const": "cua", "title": "Cua Driver"},
-			{"const": "lcu", "title": "LCU"},
-			{"const": "auto", "title": t("backend_auto")},
-		},
-		"default": "cua",
-	})
-	confirm, _ := json.Marshal(field{
-		"type": "boolean", "title": t("confirm_title"), "description": t("confirm_description"), "default": false,
-	})
-	appApproval, _ := json.Marshal(field{
-		"type": "boolean", "title": t("app_approval_title"), "description": t("app_approval_description"), "default": true,
-	})
-	noAutoLock, _ := json.Marshal(field{
-		"type": "array", "title": t("no_auto_lock_title"), "description": t("no_auto_lock_description"),
-		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true,
-		"x-confirm": t("no_auto_lock_confirm"),
-	})
-	screenX264, _ := json.Marshal(field{
-		"type": "array", "title": t("screen_x264_title"), "description": t("screen_x264_description"),
-		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true,
-		"x-confirm": t("screen_x264_confirm"),
-	})
-	keepAwake, _ := json.Marshal(field{
-		"type": "boolean", "title": t("keep_awake_title"), "description": t("keep_awake_description"), "default": true,
-	})
-	clickSound, _ := json.Marshal(field{
-		"type": "string", "title": t("click_sound_title"), "description": t("click_sound_description"),
-		"oneOf": []field{
-			{"const": "none", "title": t("click_sound_none")},
-			{"const": "foreground", "title": t("click_sound_foreground")},
-			{"const": "all", "title": t("click_sound_all")},
-		},
-		"default": "none",
-	})
-	showCursor, _ := json.Marshal(field{
-		"type": "boolean", "title": t("show_cursor_title"), "description": t("show_cursor_description"), "default": true,
-	})
-	return json.RawMessage(`{"type":"object","properties":{"machines":` + string(machines) +
-		`,"backend":` + string(backend) + `,"confirm":` + string(confirm) +
-		`,"app_approval":` + string(appApproval) + `,"no_auto_lock":` + string(noAutoLock) +
-		`,"screen_x264":` + string(screenX264) + `,"keep_awake":` + string(keepAwake) +
-		`,"click_sound":` + string(clickSound) + `,"show_cursor":` + string(showCursor) + `}}`)
+// cuaConfigSchema is the settings form's canonical (English) schema, preserving the field order of the previous
+// Chinese form; cuaTranslations supplies the zh-Hans/ja field titles, descriptions, confirmations and choice labels
+// through the extension L10n mechanism (the zh-Hans text is the original wording).
+func cuaConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-computer.cfg_"+key) }
+	q := jsonString
+	return json.RawMessage(`{"type":"object","properties":{` +
+		`"machines":{"type":"array","title":` + q(ct("machines_title")) + `,"description":` + q(ct("machines_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true},` +
+		`"backend":{"type":"string","title":` + q(ct("backend_title")) + `,"description":` + q(ct("backend_description")) + `,"oneOf":[{"const":"cua","title":` + q(ct("backend_choice_cua")) + `},{"const":"lcu","title":` + q(ct("backend_choice_lcu")) + `},{"const":"auto","title":` + q(ct("backend_choice_auto")) + `}],"default":"cua"},` +
+		`"confirm":{"type":"boolean","title":` + q(ct("confirm_title")) + `,"description":` + q(ct("confirm_description")) + `,"default":false},` +
+		`"app_approval":{"type":"boolean","title":` + q(ct("app_approval_title")) + `,"description":` + q(ct("app_approval_description")) + `,"default":true},` +
+		`"no_auto_lock":{"type":"array","title":` + q(ct("no_auto_lock_title")) + `,"description":` + q(ct("no_auto_lock_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"x-confirm":` + q(ct("no_auto_lock_confirm")) + `},` +
+		`"screen_x264":{"type":"array","title":` + q(ct("screen_x264_title")) + `,"description":` + q(ct("screen_x264_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"x-confirm":` + q(ct("screen_x264_confirm")) + `},` +
+		`"keep_awake":{"type":"boolean","title":` + q(ct("keep_awake_title")) + `,"description":` + q(ct("keep_awake_description")) + `,"default":true},` +
+		`"click_sound":{"type":"string","title":` + q(ct("click_sound_title")) + `,"description":` + q(ct("click_sound_description")) + `,"oneOf":[{"const":"none","title":` + q(ct("click_sound_choice_none")) + `},{"const":"foreground","title":` + q(ct("click_sound_choice_foreground")) + `},{"const":"all","title":` + q(ct("click_sound_choice_all")) + `}],"default":"none"},` +
+		`"show_cursor":{"type":"boolean","title":` + q(ct("show_cursor_title")) + `,"description":` + q(ct("show_cursor_description")) + `,"default":true}` +
+		`}}`)
 }
 
-// cuaManifest is the extension's manifest in English, with cuaTranslations for the other languages.
+// cuaManifest is the built-in Computer use extension's manifest in English; cuaTranslations carries its name and
+// description in the other languages (a built-in has no package l10n/ files, as for iphone and volc). The Chinese
+// text stays the zh-Hans translation, so a Simplified Chinese UI is unchanged.
 func cuaManifest(h *Manager) *extension.Manifest {
 	items, _ := json.Marshal([]extension.ComputerItem{{ID: cuaExtensionID, Name: "Cua Driver"}})
 	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: cuaExtensionID,
-		Name: i18n.T(i18n.En, "hub-computer.manifest_name"), Version: h.version,
+		Name:        i18n.T(i18n.En, "hub-computer.manifest_name"),
+		Version:     h.version,
 		Description: i18n.T(i18n.En, "hub-computer.manifest_description"),
 		Homepage:    "https://github.com/trycua/cua", Contributes: map[string]json.RawMessage{"computer": items},
-		Configuration: cuaConfig(i18n.En), Node: builtinNode("machines")}
+		Configuration: cuaConfigSchema(), Node: builtinNode("machines")}
 }
 
-// cuaTranslations are the manifest's name, description and settings in every language but English.
+// cuaTranslations are the manifest's name, description and settings-form text in every language but English.
 func cuaTranslations() extension.Translations {
 	out := extension.Translations{}
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
-		t := func(key string) string { return i18n.T(l, "hub-computer.manifest_"+key) }
+		t := func(key string) string { return i18n.T(l, "hub-computer."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-computer.cfg_"+key) }
 		out[l] = &extension.Translation{
-			Name:        t("name"),
-			Description: t("description"),
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
 			Configuration: map[string]*extension.FieldText{
-				"machines":     {Title: t("machines_title"), Description: t("machines_description")},
-				"backend":      {Title: t("backend_title"), Description: t("backend_description"), Choices: map[string]string{"auto": t("backend_auto")}},
-				"confirm":      {Title: t("confirm_title"), Description: t("confirm_description")},
-				"app_approval": {Title: t("app_approval_title"), Description: t("app_approval_description")},
-				"no_auto_lock": {Title: t("no_auto_lock_title"), Description: t("no_auto_lock_description"), Confirm: t("no_auto_lock_confirm")},
-				"screen_x264":  {Title: t("screen_x264_title"), Description: t("screen_x264_description"), Confirm: t("screen_x264_confirm")},
-				"keep_awake":   {Title: t("keep_awake_title"), Description: t("keep_awake_description")},
-				"click_sound": {Title: t("click_sound_title"), Description: t("click_sound_description"), Choices: map[string]string{
-					"none":       t("click_sound_none"),
-					"foreground": t("click_sound_foreground"),
-					"all":        t("click_sound_all"),
-				}},
-				"show_cursor": {Title: t("show_cursor_title"), Description: t("show_cursor_description")},
+				"machines":     {Title: ct("machines_title"), Description: ct("machines_description")},
+				"backend":      {Title: ct("backend_title"), Description: ct("backend_description"), Choices: map[string]string{"cua": ct("backend_choice_cua"), "lcu": ct("backend_choice_lcu"), "auto": ct("backend_choice_auto")}},
+				"confirm":      {Title: ct("confirm_title"), Description: ct("confirm_description")},
+				"app_approval": {Title: ct("app_approval_title"), Description: ct("app_approval_description")},
+				"no_auto_lock": {Title: ct("no_auto_lock_title"), Description: ct("no_auto_lock_description"), Confirm: ct("no_auto_lock_confirm")},
+				"screen_x264":  {Title: ct("screen_x264_title"), Description: ct("screen_x264_description"), Confirm: ct("screen_x264_confirm")},
+				"keep_awake":   {Title: ct("keep_awake_title"), Description: ct("keep_awake_description")},
+				"click_sound":  {Title: ct("click_sound_title"), Description: ct("click_sound_description"), Choices: map[string]string{"none": ct("click_sound_choice_none"), "foreground": ct("click_sound_choice_foreground"), "all": ct("click_sound_choice_all")}},
+				"show_cursor":  {Title: ct("show_cursor_title"), Description: ct("show_cursor_description")},
 			},
 		}
 	}

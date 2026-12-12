@@ -1,8 +1,8 @@
 {
+  "manifest_description": "Read SMS and iMessage from the Messages app on one of your Macs (read-only, never sent) and bring them to your Inbox, knowledge base and assistant. Choose which Mac here; \"Hand to Persona\" and deleting stored data are managed in this page's Inbox and connector settings.",
+  "manifest_name": "Messages (iMessage)",
   "one_mac": "Only one Mac can be read. Turn off “{name}” first",
   "no_mac": "Messages isn’t set up: pick a Mac in Settings › Extensions › Messages",
-  "manifest_name": "Messages (iMessage)",
-  "manifest_description": "Reads SMS and iMessage from the Messages app on one of your Macs (read-only, never sends) for the Inbox, Knowledge Base, and Assistant. Pick which Mac to read here; manage \"Hand to Persona\" and deleting stored data in the Inbox and connector settings on this page.",
-  "manifest_machines_title": "Mac to read",
-  "manifest_machines_description": "The hub reads Messages on the enabled Mac read-only (only one Mac can be enabled since Macs on the same Apple ID share the same messages). Takes effect immediately. Grant Full Disk Access to personad on that Mac first; see this page or the connector status for detailed steps."
+  "cfg_machines_title": "Which Mac to read",
+  "cfg_machines_description": "The Messages app on the selected Mac is read-only by the Persona server (only one Mac can be read: the same Apple ID keeps one Messages store across its Macs). The switch takes effect at once. First grant Full Disk Access to personad on that Mac; see the steps on this page or the connector's status notes."
 }

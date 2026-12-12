@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -78,12 +79,24 @@ func RunHook(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		RunAgyHook(ctx, args[1:], stdin, stdout, os.Getenv)
 		return
 	}
+	if len(args) > 0 && args[0] == CursorFlag { // an entry in the Cursor CLI's user hooks: report only, prints {}
+		RunCursorHook(ctx, args[1:], stdin, stdout, os.Getenv)
+		return
+	}
 	input, err := io.ReadAll(stdin)
 	if err != nil || !json.Valid(input) {
 		return
 	}
 	if len(args) > 0 && args[0] == GlobalHookFlag { // an entry in the user's settings.json: report only
 		ReportHook(ctx, input, HookPane(os.Getenv))
+		return
+	}
+	if err := persistAssistantShellPATH(input, os.Getenv); err != nil {
+		out, _ := json.Marshal(map[string]any{
+			"continue":   false,
+			"stopReason": i18n.T(i18n.From(ctx), "node-larkgate.shell_env_unavailable"),
+		})
+		_, _ = stdout.Write(append(out, '\n'))
 		return
 	}
 	if len(args) >= 2 && args[0] == GateWordsFlag && !mentionsGateWord(input, args[1]) {
@@ -205,8 +218,17 @@ func runsCua(input json.RawMessage) bool {
 // Hook hands a Claude Code hook's input to the node and returns what the hook should print (nil: let the TUI decide).
 // When the node goes away while the phone is deciding (a hub or node restart) it reconnects to the next node with the
 // same request for up to ResumeWait: the interaction keeps its id, and the hub keeps it pending through the gap.
-// No node at all: nil at once, the TUI asks as usual.
+// Without a node, opted-in write checks deny and ordinary hooks leave the decision to the TUI.
 func Hook(ctx context.Context, input json.RawMessage, pane string) json.RawMessage {
+	var cached struct {
+		HookEventName string `json:"hook_event_name"`
+		ToolName      string `json:"tool_name"`
+	}
+	parsed := json.Unmarshal(input, &cached) == nil
+	writeBoundary := cached.HookEventName == "PreToolUse" && os.Getenv("PERSONA_MAIN_WRITE_BOUNDARY") == "1"
+	if parsed && cached.HookEventName == "PreToolUse" && cached.ToolName == "PowerShell" && !writeBoundary {
+		return json.RawMessage(`{"continue":true}`)
+	}
 	req := Request{Kind: "hook", Input: input, Pane: pane, Attempt: NewAttempt()}
 	req.AgentPID, req.AgentStart = AgentOf(input)
 	// A live node answers by the interaction's expiry; a socket that is there but never answers must not hold Claude.
@@ -214,6 +236,16 @@ func Hook(ctx context.Context, input json.RawMessage, pane string) json.RawMessa
 	defer cancel()
 	line, err := DialResumable(ctx, Dial, req)
 	if err != nil {
+		if writeBoundary {
+			switch cached.ToolName {
+			case "Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file":
+				out, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{
+					"hookEventName": "PreToolUse", "permissionDecision": "deny",
+					"permissionDecisionReason": i18n.T(i18n.From(ctx), "node-write-boundary.unavailable"),
+				}})
+				return out
+			}
+		}
 		return nil
 	}
 	var resp struct {

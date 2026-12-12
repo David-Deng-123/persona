@@ -153,7 +153,7 @@ export const isPersonaStateDir = (name: string): boolean => name === ".persona" 
 export const canonicalAppURL = (url: string): string => url.replace(/^jarvis:\/\//i, "persona://");
 export const isAppLink = (url: string): boolean => APP_SCHEMES.has(/^([a-z]+):\/\//i.exec(url)?.[1]?.toLowerCase() ?? "");
 export const PERSONA_SERVERS = new Set(["persona", "jarvis"]);
-export const CLIENT_HEADERS = ["X-Persona-Client", "X-Jarvis-Client"] as const;
+export { CLIENT_HEADERS } from "./early-contract";
 export const OP_HEADERS = ["X-Persona-Op-Id", "X-Jarvis-Op-Id"] as const;
 export const CSRF_HEADERS = ["X-Persona-CSRF", "X-Jarvis-CSRF"] as const;
 export const CONTEXT_TAG_RE = /<(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
@@ -305,8 +305,18 @@ export function requestForHub(path: string, json: unknown, features: readonly st
   return body;
 }
 
+export const URL_SIGN_FEATURE = "url_sign";
 let hubFeatures: readonly string[] = [];
-export function setCompatibilityFeatures(features: readonly string[]) { hubFeatures = features; }
+const featureListeners = new Set<(features: readonly string[]) => void>();
+export function compatibilityFeatures(): readonly string[] { return hubFeatures; }
+export function setCompatibilityFeatures(features: readonly string[]) {
+  hubFeatures = features;
+  featureListeners.forEach((listener) => listener(features));
+}
+export function onCompatibilityFeaturesChange(listener: (features: readonly string[]) => void): () => void {
+  featureListeners.add(listener);
+  return () => { featureListeners.delete(listener); };
+}
 export const assistantPath = (segment: string): boolean => segment === "persona" || segment === "j";
 export const focusSource = (source: unknown): "client" | "persona" | "other" => source === "client" ? "client" : PERSONA_SERVERS.has(String(source)) ? "persona" : "other";
 

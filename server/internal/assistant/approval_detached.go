@@ -1,10 +1,12 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,15 +24,18 @@ const detachedGrantSetting = "assistant.detached_approval_grants"
 var (
 	detachedGrantTTL  = 24 * time.Hour
 	detachedGrantKeep = 128
+	// wrapEditedExecutionError appends the owner's approved edited_text notice to a downstream execution error.
+	wrapEditedExecutionError = commandgate.WrapEditedExecutionError
 )
 
 type detachedGrant struct {
-	Fingerprint       string    `json:"fingerprint"`
-	EditedFingerprint string    `json:"edited_fingerprint,omitempty"`
-	EditedText        string    `json:"edited_text,omitempty"`
-	EditedFrom        string    `json:"edited_from,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	ExpiresAt         time.Time `json:"expires_at"`
+	Fingerprint       string                    `json:"fingerprint"`
+	EditedFingerprint string                    `json:"edited_fingerprint,omitempty"`
+	EditedText        string                    `json:"edited_text,omitempty"`
+	EditedFrom        string                    `json:"edited_from,omitempty"`
+	EditReason        proto.VoiceLintEditReason `json:"edit_reason,omitempty"`
+	CreatedAt         time.Time                 `json:"created_at"`
+	ExpiresAt         time.Time                 `json:"expires_at"`
 }
 
 type detachedGrantBook struct {
@@ -64,14 +69,6 @@ func (s *Service) saveDetachedGrantsLocked(ctx context.Context, grants map[strin
 	return nil
 }
 
-func cloneDetachedGrants(grants map[string]detachedGrant) map[string]detachedGrant {
-	out := make(map[string]detachedGrant, len(grants))
-	for id, grant := range grants {
-		out[id] = grant
-	}
-	return out
-}
-
 // putDetachedGrant persists the grant before the approved result is journalled.
 // A repeated Apply of the same card is idempotent; a different grant under the
 // same card id is refused rather than replacing an unused owner decision.
@@ -83,7 +80,7 @@ func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r 
 	editedFingerprint := ""
 	editedFrom := ""
 	if r.EditedText != "" && ix.EditableText != "" {
-		if _, canonEdited, ok := detachedEditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
+		if _, canonEdited, ok := commandgate.EditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
 			if fp, err := commandgate.FingerprintWithInput(ix, canonEdited); err == nil && fp != "" {
 				editedFingerprint = fp
 			}
@@ -102,13 +99,13 @@ func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r 
 		sameEditedFP := old.EditedFingerprint == editedFingerprint ||
 			old.EditedFingerprint == "" && old.EditedFrom == "" ||
 			old.EditedFingerprint != "" && editedFingerprint != "" && commandgate.FingerprintMatches(old.EditedFingerprint, editedFingerprint)
-		if commandgate.FingerprintMatches(old.Fingerprint, fingerprint) && old.EditedText == r.EditedText && sameEditedFP {
+		if commandgate.FingerprintMatches(old.Fingerprint, fingerprint) && old.EditedText == r.EditedText && old.EditReason == r.EditReason && sameEditedFP {
 			return nil
 		}
 		return errors.New("the approval already has a different continuation grant")
 	}
 	now := time.Now().UTC()
-	grants := cloneDetachedGrants(b.grants)
+	grants := maps.Clone(b.grants)
 	for id, grant := range grants {
 		if !grant.ExpiresAt.After(now) {
 			delete(grants, id)
@@ -128,6 +125,7 @@ func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r 
 		EditedFingerprint: editedFingerprint,
 		EditedText:        r.EditedText,
 		EditedFrom:        editedFrom,
+		EditReason:        r.EditReason,
 		CreatedAt:         now,
 		ExpiresAt:         now.Add(detachedGrantTTL),
 	}
@@ -153,16 +151,8 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 	if err := s.loadDetachedGrantsLocked(ctx); err != nil {
 		return proto.Resolution{}, false, err
 	}
-	ids := make([]string, 0, len(b.grants))
-	for id := range b.grants {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, c := b.grants[ids[i]].CreatedAt, b.grants[ids[j]].CreatedAt
-		if a.Equal(c) {
-			return ids[i] < ids[j]
-		}
-		return a.Before(c)
+	ids := slices.SortedFunc(maps.Keys(b.grants), func(i, j string) int {
+		return cmp.Or(b.grants[i].CreatedAt.Compare(b.grants[j].CreatedAt), cmp.Compare(i, j))
 	})
 	now := time.Now().UTC()
 	var (
@@ -182,7 +172,7 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 		if !matchedOriginal && grant.EditedFingerprint != "" {
 			if !candComputed {
 				candComputed = true
-				if canonInput, ok := canonicalizeDetachedEditedCandidate(ix.ToolInput); ok {
+				if canonInput, ok := commandgate.CanonicalEditedCandidate(ix.ToolInput); ok {
 					if fp, err := commandgate.FingerprintWithInput(ix, canonInput); err == nil {
 						candFingerprint = fp
 					}
@@ -205,17 +195,26 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 			return proto.Resolution{Dismiss: true, ApprovalID: id,
 				Message: "This approval did not complete with an approved outcome; its continuation cannot execute."}, true, nil
 		}
-		grants := cloneDetachedGrants(b.grants)
+		inline := ix.ContinueApprovalID != ""
+		if inline && journaled && !entry.Finalized {
+			// Recovery still needs this record to close the original interaction.
+			return proto.Resolution{Dismiss: true, ApprovalID: id}, true, nil
+		}
+		grants := maps.Clone(b.grants)
 		delete(grants, id)
 		if err := s.saveDetachedGrantsLocked(ctx, grants); err != nil {
 			return proto.Resolution{}, false, fmt.Errorf("consume detached approval grant: %w", err)
 		}
 		b.grants = grants
+		if inline {
+			s.retireInlineApprovalResult(ctx, ix.SessionID, id, grant, entry)
+		}
 		allow := true
 		res := proto.Resolution{
 			Allow:      &allow,
 			ApprovalID: id,
 			EditedText: grant.EditedText,
+			EditReason: grant.EditReason,
 			Message:    "Allowed once by the earlier approval of this exact call.",
 		}
 		if matchedEdited {
@@ -414,7 +413,7 @@ func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvalJournal
 		if err := s.loadDetachedGrantsLocked(ctx); err != nil {
 			return err
 		}
-		grants = cloneDetachedGrants(b.grants)
+		grants = maps.Clone(b.grants)
 	}
 	if grants == nil {
 		grants = map[string]detachedGrant{}
@@ -457,17 +456,15 @@ func (s *Service) detachedContinuationPendingLocked(ctx context.Context, id, dig
 		return false, err
 	}
 	grant, ok := s.approvals.detached.grants[id]
-	if !ok || !grant.ExpiresAt.After(time.Now()) {
-		return false, nil
-	}
+	return ok && grant.ExpiresAt.After(time.Now()) && grant.matchesContinuation(digest, cutoff), nil
+}
+
+func (grant detachedGrant) matchesContinuation(digest string, cutoff time.Time) bool {
 	if digest != "" {
 		candidate, ok := commandgate.StoredFingerprintDigest(grant.Fingerprint)
-		return ok && candidate == digest, nil
+		return ok && candidate == digest
 	}
-	if cutoff.IsZero() {
-		return false, nil
-	}
-	return !grant.CreatedAt.After(cutoff), nil
+	return !cutoff.IsZero() && !grant.CreatedAt.After(cutoff)
 }
 
 // A late release acknowledgement can arrive while the manager still has only
@@ -591,7 +588,7 @@ const detachedApprovalResultSummary = "Terminal"
 // adds display metadata at relay delivery, outside these model-facing words.
 func detachedContinuationText(ix proto.Interaction, r proto.Resolution) string {
 	if r.EditedText != "" {
-		if displayInput, _, ok := detachedEditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
+		if displayInput, _, ok := commandgate.EditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
 			return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly this input: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, displayInput)
 		}
 		return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly the original unmodified input so the approval gate applies the edited text automatically: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, ix.ToolInput)

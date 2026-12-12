@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -42,6 +44,29 @@ func TestExpiredAskUserBecomesATodo(t *testing.T) {
 	}
 	if got := e.told("c1x1x1"); len(got) != 0 {
 		t.Fatalf("the conversation was told something already: %q", got)
+	}
+}
+
+func TestExpiredAskUserKeepsBoundedBodyInNotes(t *testing.T) {
+	e := newAskTodoEnv(t, nil)
+	const card = `{"fallback":"Before\u0000after"}`
+	bodyJSON, err := json.Marshal("**Draft preview** [read more](https://example.com/hidden)\n\n" +
+		"```persona-view\n" + card + "\n```\n\n" + strings.Repeat("\U0001F4DD", 300) + " hidden-tail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expireWith(`{"why_owner":"priority","questions":[{"question":"Approve the draft?","body_format":"markdown","body":` +
+		string(bodyJSON) + `,"options":[{"label":"Approve"},{"label":"Wait"}]}]}`)
+	todo := e.onlyAskTodo()
+	if todo.Title != "Approve the draft?" {
+		t.Fatalf("to-do title = %q", todo.Title)
+	}
+	_, rest, found := strings.Cut(todo.Notes, "\n\n")
+	body, options, split := strings.Cut(rest, "\n\n")
+	if !found || !split || !strings.HasPrefix(body, "Draft preview read more\n") || !strings.HasSuffix(body, "…") ||
+		len(body) > 800 || !utf8.ValidString(body) || !strings.Contains(body, card) || strings.ContainsRune(body, 0) ||
+		strings.Contains(todo.Notes, "hidden") || !strings.Contains(options, "Approve") {
+		t.Fatalf("to-do notes did not place the bounded plain-text body before the options: %q", todo.Notes)
 	}
 }
 
@@ -114,7 +139,7 @@ func TestAskTodoWaitsInTheBriefingAndTheSnapshot(t *testing.T) {
 }
 
 type askRunOrderStore struct {
-	*db.DB
+	DB       *db.DB
 	askMu    *sync.Mutex
 	unlocked bool
 }
@@ -130,7 +155,7 @@ func (s *askRunOrderStore) ReadTodoRun(ctx context.Context, id string) (db.TodoR
 func TestInlineDefaultFailureLeavesNoEvidenceAndReadsRunBeforeClaimLock(t *testing.T) {
 	database := todoTestDB(t)
 	store := &askRunOrderStore{DB: database}
-	e := newAskTodoEnv(t, store)
+	e := newAskTodoEnv(t, overrideDB(store.DB, store))
 	store.askMu = &e.s.askTodos.mu
 	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
 	todo := e.onlyAskTodo()
@@ -266,20 +291,28 @@ func TestAsyncAskAnswersCannotCloseAReopenedRound(t *testing.T) {
 // An answer claimed but never sent (the assistant restarted right then) does not hold the to-do for good: once the
 // claim has lapsed, the next decision goes back.
 func TestAskTodoAnswerLostInARestartLetsTheNextOneGo(t *testing.T) {
-	old := askClaimHold
-	askClaimHold = 50 * time.Millisecond
-	t.Cleanup(func() { askClaimHold = old })
+	ctx := t.Context()
 	database := todoTestDB(t)
 	e := newAskTodoEnv(t, database)
 	e.expire()
 	todo := e.onlyAskTodo()
-	if _, ok := e.s.claimAskTodo(context.Background(), todo.ID, true); !ok { // claimed, then the process went away
+	if _, ok := e.s.claimAskTodo(ctx, todo.ID, true); !ok { // claimed, then the process went away
 		t.Fatal("no claim")
 	}
+	e.s.askTodos.mu.Lock()
+	e.s.askTodos.list[0].ClaimedAt = time.Now().Add(-askClaimHold - time.Second)
+	err := e.s.saveAskTodosLocked(ctx)
+	e.s.askTodos.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	again := newAskTodoEnv(t, database)
-	time.Sleep(100 * time.Millisecond)
 	again.must("POST", "/api/v1/todos/"+todo.ID+"/decisions", `{"question":"Merge the release PR now?","choice":"Wait"}`)
-	waitFor(t, "the to-do closed", func() bool { cur := again.get(todo.ID); return cur != nil && cur.DoneAt != nil })
+	waitFor(t, "the to-do closed and its answer settled", func() bool {
+		cur := again.get(todo.ID)
+		a, _ := again.s.askTodoOf(ctx, todo.ID)
+		return cur != nil && cur.DoneAt != nil && !a.AnsweredAt.IsZero()
+	})
 	if got := again.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "Wait") {
 		t.Fatalf("told %q", got)
 	}
@@ -294,6 +327,7 @@ func TestAskTodoHandedToAnAgentIsNoTask(t *testing.T) {
 	e.expire()
 	todo := e.onlyAskTodo()
 	ctx := context.Background()
+	e.f.listSession("server", "a1")
 	e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/server/a1", "")
 	agent := func(status, state, text string) {
 		e.sessions("server", proto.Session{SessionID: "m1", Assistant: true, Status: proto.StatusIdle},
@@ -454,8 +488,8 @@ func TestClaimAskTodoCheckedMissingRunAfterInterleavedDelete(t *testing.T) {
 // store error from the run read still surfaces instead of being swallowed.
 func TestClaimAskTodoCheckedOtherRunReadErrorStillFailsClosed(t *testing.T) {
 	database := todoTestDB(t)
-	store := &failingRunStore{DB: database, err: context.DeadlineExceeded}
-	e := newAskTodoEnv(t, store)
+	store := &failingRunStore{err: context.DeadlineExceeded}
+	e := newAskTodoEnv(t, overrideDB(database, store))
 	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
 	todo := e.onlyAskTodo()
 	ctx := context.Background()
@@ -466,7 +500,6 @@ func TestClaimAskTodoCheckedOtherRunReadErrorStillFailsClosed(t *testing.T) {
 }
 
 type failingRunStore struct {
-	*db.DB
 	err error
 }
 

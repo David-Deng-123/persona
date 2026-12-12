@@ -153,6 +153,8 @@ export interface DeviceSharingOwner {
   revoked: boolean;
   enrollable: boolean;
   ineligible_reason?: DeviceSharingIneligibleReason;
+  auto_enrolled?: boolean;
+  approved_by_device_name?: string;
 }
 
 export interface OwnerSubject {
@@ -177,6 +179,8 @@ export interface AdminOwnerDevice {
   binding_revision: number;
   last_seen?: string;
   revoked_at?: string;
+  auto_enrolled?: boolean;
+  approved_by_device_name?: string;
 }
 
 export interface AdminOwnerSession {
@@ -187,6 +191,8 @@ export interface AdminOwnerSession {
   updated_at?: string;
   owner_revision: number;
   attributed_at?: string;
+  attribution_actor_kind?: "admin" | "candidate_device" | "owner_self_claim" | string;
+  attribution_device_name?: string;
 }
 
 export interface AdminOwnerShare {
@@ -217,6 +223,7 @@ export interface AdminOwnerManager {
   owner_label?: string;
   binding_revision: number;
   bound_at?: string;
+  auto_bound?: boolean;
 }
 
 export interface ManagerOwnerBinding {
@@ -248,9 +255,42 @@ export interface AdminOwnerSubjectDetail {
   shares: AdminOwnerShare[];
 }
 
+export interface AdminOwnerEnrollmentAudit {
+  audit_id: string;
+  owner_subject: string;
+  owner_label?: string;
+  credential_id?: string;
+  device_name?: string;
+  approving_credential_id?: string;
+  approving_device_name?: string;
+  revision: number;
+  action: "subject_created" | "subject_renamed" | "enrolled" | "auto_enrolled" | "enrollment_confirmed" | "credential_revoked" | string;
+  actor_kind: "auto" | "system" | "admin" | string;
+  reason: string;
+  created_at: string;
+}
+
+export interface AdminSessionAttributionAudit {
+  audit_id: string;
+  machine_id: string;
+  machine_name: string;
+  session_id: string;
+  session_title?: string;
+  owner_subject: string;
+  owner_label?: string;
+  actor_kind: "owner_self_claim" | "candidate_device" | "admin" | string;
+  credential_id?: string;
+  device_name?: string;
+  binding_revision?: number;
+  reason: string;
+  created_at: string;
+}
+
 export interface AdminOwnerOverviewResponse {
   subjects: AdminOwnerSubjectDetail[];
   managers?: AdminOwnerManager[];
+  enrollment_audits?: AdminOwnerEnrollmentAudit[];
+  attribution_audits?: AdminSessionAttributionAudit[];
   inventory_partial?: boolean;
 }
 
@@ -274,6 +314,8 @@ export interface AdminSessionRow {
   owner_label?: string;
   owner_revision: number;
   attributed_at?: string;
+  attribution_actor_kind?: "admin" | "candidate_device" | "owner_self_claim" | string;
+  attribution_device_name?: string;
   claim_candidate_subject?: string;
   claim_candidate_label?: string;
   claim_recorded_at?: string;
@@ -408,6 +450,24 @@ export interface PeerProbe {
   tls_port: number;
   fp: string;
   version?: string;
+}
+
+// ── assistants (docs/operations/admin.md "API": GET /api/v1/admin/managers) ──
+
+export interface AdminManager {
+  id: string;
+  name: string;
+  online: boolean;
+  default?: boolean;
+  builtin?: boolean;
+  host?: string;
+  version?: string;
+  last_seen?: string;
+}
+
+export interface AdminManagersView {
+  managers: AdminManager[];
+  default: string;
 }
 
 // ── extensions (docs/extensions/extensions.md "The hub's API", docs/operations/admin.md "Extensions") ──
@@ -629,6 +689,13 @@ export interface AdminArtifactsLimits {
   max_versions_per_site: number;
   max_pending_drafts_per_owner: number;
   max_total_hub_bytes: number;
+  max_state_value_bytes?: number;
+  max_state_bytes_per_page?: number;
+  max_state_keys_per_page?: number;
+  max_state_bytes_per_owner?: number;
+  max_state_total_hub_bytes?: number;
+  max_preview_state_bytes?: number;
+  max_preview_state_keys?: number;
 }
 
 export interface AdminArtifactItem {
@@ -653,6 +720,8 @@ export interface AdminArtifactItem {
   revoked_reason?: string;
   created_at: string;
   updated_at: string;
+  state_bytes?: number;
+  state_key_count?: number;
 }
 
 export interface AdminArtifactsListResponse {
@@ -665,6 +734,8 @@ export interface AdminArtifactsListResponse {
   pause_updated_at?: string | null;
   storage_bytes: number;
   blob_count: number;
+  state_bytes?: number;
+  state_key_count?: number;
   limits: AdminArtifactsLimits;
   artifacts: AdminArtifactItem[];
 }
@@ -678,5 +749,14 @@ export interface AdminArtifactsPauseResponse {
 export interface AdminArtifactRevokeResponse {
   artifact_id: string;
   status: string;
+  revision?: number;
   reason: string;
+}
+
+export interface AdminArtifactPermanentDeleteResponse {
+  artifact_id: string;
+  deleted: boolean;
+  reason: string;
+  audit_id: string;
+  notified_credentials: number;
 }

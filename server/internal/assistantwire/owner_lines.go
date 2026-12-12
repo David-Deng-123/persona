@@ -20,9 +20,8 @@ import (
 // Only the manager receives it. The devices never pass it on to the hub (devices/machine.go managerOnly): a manager
 // that does not answer it refuses it. The node sends it only to a manager that names ManagerFeatureOwnerLines in
 // node.configure's manager_features, and a manager names it, in a partial node.configure of its own, only to a node
-// that announces nodeproto.OwnerLines. The manager's side (judging each line with the owner_messages rule and keeping
-// the owner's in the owner_utterances queue) is the next step of #22393, in server/internal/assistant/ownerwords; until
-// it answers, no manager names the feature and no node reads or sends anything. The node keeps what was not taken (on disk,
+// that announces nodeproto.OwnerLines. The manager's side judges each line with the owner_messages rule and keeps
+// the owner's typed ones in the owner_utterances queue (ownerwords.Words.NodeLines, source.ReportedLine). The node keeps what was not taken (on disk,
 // ~/.persona/owner-lines.json) and sends it again once a manager takes it.
 
 // MethodOwnerLines: a node hands its manager a batch of user lines from its Agents' sessions.
@@ -40,6 +39,7 @@ const ManagerFeatureOwnerLines = "owner_lines_v1"
 const (
 	OwnerLinesBatchMax = 50       // lines in one request
 	OwnerLineTextMax   = 16 << 10 // bytes of one line's text (longer is clipped on the node)
+	OwnerLineReplyMax  = 2 << 10  // bytes of the reply before a line (the end of a longer one is kept)
 )
 
 // OwnerLinesRequest is one batch, oldest line first. The machine is the connection's, never named by the node.
@@ -76,6 +76,10 @@ type OwnerLine struct {
 	Text string `json:"text"`
 	// Clipped: Text was longer and was cut.
 	Clipped bool `json:"clipped,omitempty"`
+	// Reply is the end of the Agent's latest reply before the line in its transcript (its text items since the line
+	// before, joined, the last OwnerLineReplyMax bytes, masked as Text is; #29254): what a short answer such as "ok"
+	// answers. Empty when nothing the Agent wrote came before the line in what the node read of the transcript.
+	Reply string `json:"reply,omitempty"`
 	// TypedTurn: the transcript counts the line as a typed turn (transcript.UserInputPositions); a notice, a wake-up
 	// or a supervision line is not one.
 	TypedTurn bool `json:"typed_turn,omitempty"`
@@ -124,13 +128,16 @@ const (
 	OwnerLineMarkBot          OwnerLineMark = "bot"          // a bot host's trigger or bot message (proto.Item.Botmux)
 	OwnerLineMarkSendRoute    OwnerLineMark = "send_route"   // sent through Persona's message route (proto.Item.ClientMsgID)
 	OwnerLineMarkQueued       OwnerLineMark = "queued"       // typed while a turn ran and queued (proto.Item.Queued)
+	// OwnerLineMarkProgram: a program ran Claude Code's command line once with it (`claude -p`: the line's own
+	// entrypoint is "sdk-cli", transcript.ClaudeOneShot), in a session no runtime, desktop app or Persona runs (#29255).
+	OwnerLineMarkProgram OwnerLineMark = "program"
 )
 
 // Known says whether this build knows the mark.
 func (m OwnerLineMark) Known() bool {
 	switch m {
 	case OwnerLineMarkPeer, OwnerLineMarkEnvelope, OwnerLineMarkInjected, OwnerLineMarkNotification, OwnerLineMarkWake,
-		OwnerLineMarkSupervision, OwnerLineMarkBot, OwnerLineMarkSendRoute, OwnerLineMarkQueued:
+		OwnerLineMarkSupervision, OwnerLineMarkBot, OwnerLineMarkSendRoute, OwnerLineMarkQueued, OwnerLineMarkProgram:
 		return true
 	}
 	return false

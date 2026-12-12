@@ -46,6 +46,7 @@
     "connector.secrets.save": {"from": "program", "params": "ConnectorSecretSaveParams", "result": "Empty"},
     "connector.secrets.delete": {"from": "program", "params": "ConnectorParams", "result": "Empty"},
     "connector.posts.put": {"from": "program", "params": "ConnectorPostsPutParams", "result": "ConnectorPostsPut"},
+    "connector.items.put": {"from": "program", "params": "ConnectorItemsPutParams", "result": "ConnectorItemsPut"},
     "connector.posts.comments": {"from": "program", "params": "ConnectorPostsCommentsParams", "result": "Empty"},
     "connector.posts.pending": {"from": "program", "params": "ConnectorPostsPendingParams", "result": "ConnectorPostsPending"},
     "connector.archive.chats": {"from": "program", "params": "ConnectorArchiveChatsParams", "result": "ConnectorArchivedChats"},
@@ -517,6 +518,10 @@
           "type": "boolean",
           "description": "Set by Persona itself on an assistant conversation's tool list: a rarely used tool is sent by name only and loaded with tool search when needed (#7317). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
         },
+        "pinned_loading": {
+          "type": "boolean",
+          "description": "Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it."
+        },
         "work_guide_tool": {
           "type": "boolean",
           "description": "Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
@@ -824,6 +829,7 @@
         "media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
         "reply_to": {"$ref": "#/$defs/ConnectorThreadQuote"},
         "edited": {"type": "boolean"},
+        "recalled": {"type": "boolean", "description": "The source took this message back. Text and media are usually empty; show it as recalled and do not treat it as a new reply."},
         "url": {"type": "string"},
         "kind": {"type": "string", "description": "Empty for a message; review, code (a comment on a line), check (CI)."},
         "review": {"type": "string", "description": "approved, changes_requested, commented or dismissed."},
@@ -942,11 +948,13 @@
         "sender": {"type": "string"},
         "preview_media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
         "preview": {"type": "string"},
+        "last_text": {"type": "string", "maxLength": 4000, "description": "The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short display line. Without it the hub matches against preview."},
         "context": {"type": "string", "description": "The thread as text, for triage, drafting and the AI twin."},
         "at": {"type": "string", "format": "date-time"},
         "last": {"type": "string", "description": "Marks the newest move: a different last adds to the open item."},
         "url": {"type": "string"},
         "thread_state": {"type": "string", "description": "The observed lifecycle of a GitHub pull request: open, closed or merged."},
+        "head_oid": {"$ref": "#/$defs/ConnectorCommitOID", "description": "The pull request's current head when the source already read its details; absent means unknown and must not be inferred from prose."},
         "open_url": {"type": "string", "description": "A link the system opens instead (sms:…)."},
         "reply_to": {"type": "string", "description": "Where a reply goes and who sees it."},
         "can_reply": {"type": "boolean"},
@@ -970,6 +978,11 @@
         "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
       },
       "required": ["thread", "kind"]
+    },
+    "ConnectorCommitOID": {
+      "type": "string",
+      "x-id": "ConnectorCommitOID",
+      "description": "An observed Git commit object ID (SHA), not an entity identifier; empty means unknown."
     },
     "ConnectorChannelID": {
       "type": "string",
@@ -1293,6 +1306,7 @@
         "position": {"type": "string"},
         "sender_id": {"type": "string"},
         "sender_name": {"type": "string"},
+        "sender_type": {"$ref": "#/$defs/ConnectorArchiveSenderType", "description": "Sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent. Omit it or send an empty string when the source does not report the class; the hub treats an unreported class as a human sender (fail open). The knowledge base mentions rule can ignore bot/agent senders (selection rule ignore_bot_senders)."},
         "mine": {"type": "boolean"},
         "mentioned": {"type": "boolean", "description": "The owner is mentioned by name in it (an @-mention of the owner, or the owner's display names): the program decides, on archive.changes batches and history pages alike. An @all alone is mentioned_all."},
         "mentioned_all": {"type": "boolean", "description": "It mentions everyone in the chat (an @all / @everyone). Reported apart from mentioned: whether it counts as a mention is the knowledge base's selection (include_all)."},
@@ -1303,6 +1317,12 @@
         "sender_handles": {"type": "array", "items": {"$ref": "kb.schema.json#/$defs/KBHandle"}, "description": "Raw identity clues; the hub keeps only their HMAC."}
       },
       "required": ["id"]
+    },
+    "ConnectorArchiveSenderType": {
+      "description": "An archived message's sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["user", "bot", "agent"]
     },
     "ConnectorHistoryChats": {
       "description": "history.chats: the conversations the connector can import the history of. Read-only.",
@@ -1681,7 +1701,10 @@
         "session_id": {"type": "string", "description": "The Persona conversation that asked for the send, when one did. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "machine_id": {"type": "string", "description": "The computer that conversation ran on, when it names one. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "message_ref": {"type": "string", "description": "The sent message's id on the other side, when the service gave one. The hub trims it; one longer than 200 characters is dropped (the row has none), not cut."},
-        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."}
+        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."},
+        "authored": {"type": "string", "enum": ["model", "model_edited", "owner"], "description": "Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The extension's own word, which the hub cannot check; a value outside the list is invalid_params."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as a bidi override) is invalid_params."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions: tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it."}
       },
       "required": ["contribution", "target", "text"]
     },
@@ -1747,6 +1770,25 @@
         "statuses": {"type": "array", "items": {"type": "string"}}
       },
       "required": ["statuses"]
+    },
+    "ConnectorItemsPutParams": {
+      "description": "connector.items.put (archive): a connector's documents, meetings and calendar events into the knowledge base's unified item store, at most 200 a call, in the same shape connector.items.list returns. The hub binds the items' source to the calling connector's id; a source the program sends is replaced.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "items": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ConnectorKBItem"}}
+      },
+      "required": ["contribution", "items"]
+    },
+    "ConnectorItemsPut": {
+      "description": "connector.items.put's durable acknowledgment: counts of the single ingestion core for this batch. written is newly stored, updated is an existing item changed and rewritten, skipped is an item not written (idempotent unchanged, a selection or ownership gate, a stale revision or an expired document).",
+      "type": "object",
+      "properties": {
+        "written": {"type": "integer", "minimum": 0},
+        "updated": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0}
+      },
+      "required": ["written", "updated", "skipped"]
     },
     "ConnectorPostsCommentsParams": {
       "description": "connector.posts.comments: replace one of its archived posts' comments, read when it had comment_count.",

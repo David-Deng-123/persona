@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -291,14 +292,64 @@ func (s *Service) endDirection(ctx context.Context, id string) (bool, error) {
 func (s *Service) finishEndedDirection(ctx context.Context, id string) {
 	b := &s.directions
 	b.mu.Lock()
+	var cp *direction
 	if s.directionsLocked(ctx) {
 		if d := b.m[id]; d != nil {
 			d.By = directionByUser
 			s.saveDirectionsLocked(ctx)
+			c := *d
+			cp = &c
 		}
 	}
 	b.mu.Unlock()
+	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
 	s.handBackDirectionTasks(ctx, id)
+}
+
+func (s *Service) preserveDirectionTitle(ctx context.Context, id string) {
+	b := &s.directions
+	b.mu.Lock()
+	var cp *direction
+	if s.directionsLocked(ctx) && b.m[id] != nil {
+		c := *b.m[id]
+		cp = &c
+	}
+	b.mu.Unlock()
+	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
+}
+
+// preserveDirectionTitleLockedCopy copies a direction's current display name back to assistant.titles when it leaves
+// assistant.leaders so moving a conversation back from standing directions keeps the name the owner saw.
+func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Settings, id string, cp *direction) {
+	if cp != nil && cp.Outside != nil {
+		return
+	}
+	titles, _ := s.conversationTitles()
+	curTitle := titles[id].title
+	var pnames map[string]string
+	var pok bool
+	if cp != nil && cp.Project != "" {
+		pnames, pok = s.projectNames(ctx, cp.Project)
+	}
+	shown := strings.TrimSpace(nameOf(cp, curTitle, pnames, pok))
+	if shown == "" || shown == curTitle {
+		return
+	}
+	machine := ""
+	if cp != nil {
+		machine = cp.MachineID
+	}
+	if machine == "" {
+		machine = s.conversationMachine(ctx, id, cfg.MachineID)
+	}
+	if machine == "" {
+		machine = cfg.MachineID
+	}
+	by := titleByAssistant
+	if cp != nil && cp.Name != "" && cp.NameBy == directionByUser {
+		by = titleByUser
+	}
+	s.titleSet(machine, id, shown, by)
 }
 
 // handBackDirectionTasks gives the main conversation the open tasks of id, a direction that just ended (Unpin, or an
@@ -329,6 +380,7 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 	}
 	if err := s.transferTarget(ctx, cfg, main); err != nil {
 		s.logf("direction %s ended: its open tasks keep it as supervisor: %v", short(id), err)
+		s.clearEndedDirectionLabels(ctx, id)
 		return 0
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -358,7 +410,31 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 	if moved > 0 {
 		s.logf("direction %s ended: %d open tasks are supervised by the main conversation now", short(id), moved)
 	}
+	s.clearEndedDirectionLabels(ctx, id)
 	return moved
+}
+
+func (s *Service) clearEndedDirectionLabels(ctx context.Context, id string) {
+	if s.ensureTodosLoaded(ctx) != nil {
+		return
+	}
+	var ids []string
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if t != nil && !isAskTodo(t.ID) && !t.closedForGood() && supervisorOf(*t) == "" && t.DirectionID == id {
+			ids = append(ids, t.ID)
+		}
+	}
+	s.todos.mu.RUnlock()
+	none := ""
+	for _, tid := range ids {
+		if cur, ok := s.todoNow(tid); !ok || cur.closedForGood() || supervisorOf(cur) != "" || cur.DirectionID != id {
+			continue
+		}
+		if _, err := s.editTodo(ctx, tid, db.TodoEdit{DirectionID: &none}); err != nil {
+			s.logf("direction %s ended: to-do %s keeps its label: %v", short(id), tid, err)
+		}
+	}
 }
 
 // routeRoutes are the owner's taps on a direction (docs/protocol/protocol.md "REST (App → hub)").

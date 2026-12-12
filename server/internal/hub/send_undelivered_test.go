@@ -97,12 +97,12 @@ func sendAs(h *Hub, m *Machine, body string) *httptest.ResponseRecorder {
 
 // The assistant's process does not start (nothing typed): the hub hands the message as the app sent it to the manager,
 // answers 202 delivered "later" instead of a failure, and tells the chat's subscribers it is kept. A retry of the same
-// id — the app's operation replayed, as the web did on the night this was found — is answered the same, never typed.
+// id — the app's operation replayed, as a replayed operation would be — is answered the same, never typed.
 func TestSendToAnAssistantThatCannotStartIsKept(t *testing.T) {
 	var tries atomic.Int32
 	h, m, k := undeliveredHub(t, func(context.Context) error {
 		tries.Add(1)
-		return errors.New("the launcher did not start (16.6s), the message was not delivered")
+		return errors.New("the launcher did not start in time, the message was not delivered")
 	})
 	c := sendSubscriber(h, "box", "s1")
 	w := sendAs(h, m, `{"text":"check the backup job","client_msg_id":"keep-1"}`)
@@ -335,5 +335,46 @@ func TestSendRefusedCompactingIsKeptWithAttachmentsAndFIFO(t *testing.T) {
 	}
 	if kept[1].Code != assistantwire.CodeUndeliveredAhead || kept[1].Params["text"] != "follow-up during compaction" {
 		t.Fatalf("kept[1] = %+v, want undelivered_ahead second message in FIFO order", kept[1])
+	}
+}
+
+// When the node refuses a send only because background tasks remain running (CodeConversationBusy with
+// reason="background_tasks"), the hub forwards the blocker and task details to assistant.keep_undelivered
+// and returns the kept message carrying the blocker reason.
+func TestSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t *testing.T) {
+	started := time.Now().UTC().Add(-12 * time.Minute).Truncate(time.Second)
+	rawData, err := json.Marshal(map[string]any{
+		"delivered":              "none",
+		"reason":                 assistantwire.BusyReasonBackgroundTasks,
+		"background_tasks_count": 1,
+		"background_tasks": []proto.BlockingBackgroundTask{
+			{Description: "sleep 4200", StartedAt: started},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, m, k := undeliveredHub(t, func(context.Context) error {
+		return &rpc.Error{
+			Code:    assistantwire.CodeConversationBusy,
+			Message: "This conversation's information categories changed, and 1 background task is still running (sleep 4200).",
+			Data:    rawData,
+		}
+	})
+	w := sendAs(h, m, `{"text":"ping","client_msg_id":"keep-bg"}`)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"delivered":"later"`) {
+		t.Fatalf("answer: %d %s, want 202 delivered:later", w.Code, w.Body)
+	}
+	kept := k.keeps()
+	if len(kept) != 1 {
+		t.Fatalf("kept %d messages, want 1", len(kept))
+	}
+	if kept[0].Code != assistantwire.CodeConversationBusy ||
+		kept[0].Blocker != proto.UndeliveredBlockerBackgroundTasks ||
+		kept[0].BackgroundTasksCount != 1 ||
+		len(kept[0].BackgroundTasks) != 1 ||
+		kept[0].BackgroundTasks[0].Description != "sleep 4200" ||
+		!kept[0].BackgroundTasks[0].StartedAt.Equal(started) {
+		t.Fatalf("kept[0] = %+v, want background_tasks blocker and task metadata", kept[0])
 	}
 }

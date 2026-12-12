@@ -156,8 +156,8 @@ func chatOf(p *Plan, id string) *planChat {
 
 // chatFacts are the selection's facts for a plan chat. Every chat the history driver lists or finds comes from a
 // connector's chat-history capability, so it is a chat-domain fact: an empty or source-made-up kind is normalized
-// to group by kb.ChatFacts.EffectiveKind — the same single rule daily ingestion uses for chat-domain sources
-// (G2). The plan's synthetic Unlisted kind goes through the same normalization.
+// to group by kb.ChatFacts.EffectiveKind — the same single rule daily ingestion uses for chat-domain sources.
+// The plan's synthetic Unlisted kind goes through the same normalization.
 func chatFacts(connector string, c planChat) kb.ChatFacts {
 	source := c.FiledAs
 	if source == "" {
@@ -254,11 +254,11 @@ func currentReads(rec Plan, sel *kb.Selection, ret kb.Retention) historyconsent.
 		need := Need(sel, ret, rec.Source, c)
 		items = append(items, historyconsent.NewChatRead(
 			historyconsentadapt.ChatID(c.ID),
-			historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days),
+			historyconsentadapt.ReadOf(need.Read, need.Whole, need.Personal, need.Mine, need.Mentions, need.Context, need.MentionContext, need.Days, need.IgnoreBotSenders),
 		))
 	}
 	u := unlistedNeed(sel, ret, rec.Source)
-	unlisted := historyconsentadapt.ReadOf(u.Read, u.Whole, u.Personal, u.Mine, u.Mentions, u.Context, u.MentionContext, u.Days)
+	unlisted := historyconsentadapt.ReadOf(u.Read, u.Whole, u.Personal, u.Mine, u.Mentions, u.Context, u.MentionContext, u.Days, u.IgnoreBotSenders)
 	return historyconsent.NewCurrentReads(items, unlisted)
 }
 

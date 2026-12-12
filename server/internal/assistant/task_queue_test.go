@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"slices"
 	"strings"
 	"sync"
@@ -264,9 +266,7 @@ func failedSignalled(s *Service, id string) bool {
 func passGateThenFail(t *testing.T, s *Service, f *fakeHub, d *resourceDevs, p *TaskPlan, todoID string) {
 	t.Helper()
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	if err := s.patchPlanTask(context.Background(), p.ID, 0, func(pt *PlanTask) { pt.Queue.NextAt = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
@@ -316,17 +316,13 @@ func TestAdmissionQueueRetryThatFailsPastTheGateIsTold(t *testing.T) {
 func TestAdmissionQueueRetriedStartThatFailsPastTheGateKeepsOneReceipt(t *testing.T) {
 	s, f, d := admissionHub(t)
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	p, todo := queuedStart(t, s, "busy") // the gate is open; the launcher fails: a failed first start, told
 	if todo.DoneAt == nil || strings.Count(feedKinds(s, "conv1"), feedReceipt) != 1 {
 		t.Fatalf("precondition: a failed first start with its receipt: %+v, feed = %q", todo, feedKinds(s, "conv1"))
 	}
 	busyOverloaded(d)
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1527,9 +1523,9 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0, "")
 	saved, created, err := s.persistTodoContextHandoff(ctx, TodoContextHandoff{
-		ID:             "handoff_" + planID,
-		OperationID:    "op_" + planID,
-		TodoID:         todo.ID,
+		ID:             assistantwire.TodoHandoffID("handoff_" + planID),
+		OperationID:    assistantwire.TodoHandoffOperationID("op_" + planID),
+		TodoID:         wireids.TodoID(todo.ID),
 		Summary:        "Carry forward prior findings.",
 		DeliveryStatus: handoffDeliveryPending,
 		CreatedAt:      time.Now().UTC(),
@@ -1540,8 +1536,8 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 	}
 	task := admissionPlanTask("busy", machineFixed)
 	task.TodoID = todo.ID
-	task.HandoffID = saved.ID
-	task.HandoffOperationID = saved.OperationID
+	task.HandoffID = string(saved.ID)
+	task.HandoffOperationID = string(saved.OperationID)
 	if mutate != nil {
 		mutate(task, todo)
 	}
@@ -1594,7 +1590,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		if q == nil || q.Claimed || q.Attempt != 1 {
 			t.Fatalf("handoff pre-launch failure must unclaim so next sweep retries: %+v", q)
 		}
-		gotHandoff, err := s.getTodoContextHandoff(ctx, handoff.ID)
+		gotHandoff, err := s.getTodoContextHandoff(ctx, string(handoff.ID))
 		if err != nil || gotHandoff == nil || gotHandoff.DeliveryStatus != handoffDeliveryPending {
 			t.Fatalf("pre-launch failure must keep handoff pending: %+v err=%v", gotHandoff, err)
 		}
@@ -1609,7 +1605,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		if q := loadedQueue(t, s, p.ID); q != nil {
 			t.Fatalf("queue must clear after handoff retry succeeds: %+v", q)
 		}
-		gotHandoff, err = s.getTodoContextHandoff(ctx, handoff.ID)
+		gotHandoff, err = s.getTodoContextHandoff(ctx, string(handoff.ID))
 		if err != nil || gotHandoff == nil || gotHandoff.DeliveryStatus != handoffDeliveryAccepted {
 			t.Fatalf("successful handoff retry must record accepted delivery: %+v err=%v", gotHandoff, err)
 		}
@@ -1654,7 +1650,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		if q := loadedQueue(t, s, p.ID); q != nil {
 			t.Fatalf("request-gated handoff must clear its queue claim instead of wedging: %+v", q)
 		}
-		gotHandoff, err := s.getTodoContextHandoff(ctx, handoff.ID)
+		gotHandoff, err := s.getTodoContextHandoff(ctx, string(handoff.ID))
 		if err != nil || gotHandoff == nil || gotHandoff.DeliveryStatus != handoffDeliveryRejected {
 			t.Fatalf("request-gated handoff must record rejected delivery: %+v err=%v", gotHandoff, err)
 		}
@@ -1666,9 +1662,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		s, f, d := admissionHubWithStore(t, st)
 		p, _, handoff := queuedHandoffStart(t, s, d, "plan_handoff_unconfirmed", nil)
 
-		f.mu.Lock()
-		f.failStart = context.DeadlineExceeded
-		f.mu.Unlock()
+		f.setFailStart(context.DeadlineExceeded)
 		busyHealthy(d)
 
 		s.sweepAdmissionQueue(ctx)
@@ -1681,15 +1675,13 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		if q == nil || !q.Claimed {
 			t.Fatalf("unconfirmed handoff launch must keep Claimed=true: %+v", q)
 		}
-		gotHandoff, err := s.getTodoContextHandoff(ctx, handoff.ID)
+		gotHandoff, err := s.getTodoContextHandoff(ctx, string(handoff.ID))
 		if err != nil || gotHandoff == nil || gotHandoff.DeliveryStatus != handoffDeliveryUnknown {
 			t.Fatalf("unconfirmed handoff launch must record unknown delivery: %+v err=%v", gotHandoff, err)
 		}
 
 		// Even after clearing the failure, subsequent sweeps must never replay the unconfirmed handoff.
-		f.mu.Lock()
-		f.failStart = nil
-		f.mu.Unlock()
+		f.setFailStart(nil)
 		s.sweepAdmissionQueue(ctx)
 		queueSettle(t, s)
 

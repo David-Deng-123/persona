@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
@@ -36,8 +38,12 @@ import (
 // the same one (#9089).
 var agentToolNames = assistantwire.AgentToolNames
 
-// AgentTools are the agents' own tools (mcpTools for an agent).
-func (s *Service) AgentTools() []proto.Tool { return toolsNamed(agentToolNames) }
+// AgentTools are the agents' own tools (mcpTools for an agent). wait_until is deliberately excluded from the static
+// list and added per verified session only while assistant.wait_until is on.
+func (s *Service) AgentTools() []proto.Tool {
+	names := slices.DeleteFunc(slices.Clone(agentToolNames), func(name string) bool { return name == assistantwire.WaitUntilTool })
+	return toolsNamed(names)
+}
 
 func isAgentTool(name string) bool {
 	for _, n := range agentToolNames {
@@ -105,7 +111,8 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 			continue
 		}
 		pt := p.Tasks[idx]
-		if !pt.hasDedicatedTaskWorkspace() || strings.TrimSpace(pt.Cwd) == "" {
+		wsDir, dedicated := pt.dedicatedWorkspaceDir()
+		if !dedicated {
 			continue
 		}
 		if s.effectiveBoardMachine(pt.Machine) != effMachine {
@@ -120,7 +127,7 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 				return Todo{}, false
 			}
 		}
-		if dirKey(pt.Cwd) != wantCwd {
+		if dirKey(wsDir) != wantCwd {
 			continue
 		}
 		active := t.DoneAt == nil || t.failedStart()
@@ -133,13 +140,11 @@ func (s *Service) dedicatedTaskWorkspaceTodoWithKey(ctx context.Context, machine
 	return best, bestFound
 }
 
-// sessionInOwnedTaskWorkspace reports whether an unlinked runtime session c is
-// running inside a dedicated task workspace allocated for a Persona to-do owned
-// or supervised by self (or controlled by the main conversation), including
-// after the to-do has closed so leftover orphan sessions in that worktree can
-// still be stopped or cleaned up. Shared/existing directories never qualify so
-// external user sessions outside Persona-allocated task checkouts stay strictly
-// read-only.
+// sessionInOwnedTaskWorkspace reports whether an unlinked runtime session c is running inside a dedicated task
+// workspace allocated for a Persona to-do owned or supervised by self (or controlled by the main conversation),
+// including after the to-do has closed so leftover orphan sessions in that worktree can still be stopped or cleaned up.
+// Shared/existing directories never qualify so external user sessions outside Persona-allocated task checkouts stay
+// strictly read-only.
 func (s *Service) sessionInOwnedTaskWorkspace(ctx context.Context, self, machineID string, c proto.Session) bool {
 	if self == "" || c.Assistant || strings.TrimSpace(c.Cwd) == "" {
 		return false
@@ -151,11 +156,9 @@ func (s *Service) sessionInOwnedTaskWorkspace(ctx context.Context, self, machine
 	return t.Origin == self || supervisorOf(t) == self || s.backgroundSupervises(ctx, self, t) || s.isMain(ctx, self)
 }
 
-// isSupersededWorkspaceOrphan reports whether c is an unlinked non-assistant
-// session running inside a Persona-allocated dedicated task workspace whose
-// owning to-do is already closed (not a failed start) or already has another
-// active linked agent. Such orphan sessions must not raise user-facing triage
-// cards.
+// isSupersededWorkspaceOrphan reports whether c is an unlinked non-assistant session running inside a Persona-allocated
+// dedicated task workspace whose owning to-do is already closed (not a failed start) or already has another active
+// linked agent. Such orphan sessions must not raise user-facing triage cards.
 func (s *Service) isSupersededWorkspaceOrphan(ctx context.Context, machineID string, c proto.Session) bool {
 	return s.isSupersededWorkspaceOrphanWithKey(ctx, machineID, c, nil)
 }
@@ -189,10 +192,25 @@ var (
 	interruptSettleEvery = 500 * time.Millisecond
 )
 
-// toolAgentInterrupt stops an agent's turn (session.interrupt) and, with then, sends it the new instruction right
-// after: steering instead of agent_send's queueing behind the turn. An agent not working is not stopped; then still
-// goes to it. "Stopped" is said only once the turn has ended: the runtime saw it end (settled), or the agent no longer
-// reads as working; otherwise it says the stop was asked for and the instruction is queued behind the turn (#8097).
+// agentNow re-reads agent c on am after a phone confirmation wait (#10827).
+func agentNow(ctx context.Context, sessions func(context.Context, string) ([]proto.Session, error), am Device, c proto.Session) (proto.Session, error) {
+	list, err := sessions(ctx, am.ID)
+	if err != nil {
+		return c, fmt.Errorf("could not read %s again after the phone: nothing was stopped or sent: %w", agentLabel(c), err)
+	}
+	for _, now := range list {
+		if now.SessionID == c.SessionID {
+			if stoppedAgent(now) {
+				return c, fmt.Errorf("%s stopped while the user was asked: nothing to interrupt, and nothing was sent", agentLabel(now))
+			}
+			return now, nil
+		}
+	}
+	return c, fmt.Errorf("%s is no longer listed on %s: nothing was stopped or sent", agentLabel(c), am.Name)
+}
+
+// toolAgentInterrupt stops an agent's turn (session.interrupt) and, with then, sends it the new instruction right after.
+// "Stopped" is said only once the turn has ended (#8097); idle/done after phone confirmation skips Esc (#10827).
 func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine   string `json:"machine"`
@@ -211,8 +229,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	ownedFollowUp := then != "" && s.ensureTodosLoaded(ctx) == nil && s.ownedAgentFollowUp(ctx, machine, self, am, c)
 	confirmedStop := false
 	if ownedFollowUp {
-		c, err = s.ownedInterruptTarget(ctx, machine, self, am, c)
-		if err != nil {
+		if c, err = s.ownedInterruptTarget(ctx, machine, self, am, c); err != nil {
 			return "", err
 		}
 		confirmedStop = true
@@ -226,23 +243,18 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		} else if !ok {
 			return outboundNotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was"), nil
 		}
+		if c, err = agentNow(ctx, s.sessions, am, c); err != nil {
+			return "", err
+		}
 		confirmedStop = true
 	}
 	// The task assignment can change while the phone is waiting.
 	if err := s.interruptRefusal(ctx, self, am, c, then); err != nil {
 		return "", err
 	}
-	// Translate into custody.Release(stop): handles both running (StatusWorking) and confirmation-blocked (StatusBlocked)
-	// turns, without asking the user when the caller is on the target's custody chain.
 	rel, err := s.custodyRelease(ctx, custodyReleaseRequest{
-		CallerMachine: machine,
-		CallerSession: self,
-		Target:        am,
-		Session:       c,
-		Mode:          custody.ReleaseStop(),
-		Tool:          "agent_interrupt",
-		Args:          args,
-		SystemAuto:    confirmedStop,
+		CallerMachine: machine, CallerSession: self, Target: am, Session: c,
+		Mode: custody.ReleaseStop(), Tool: "agent_interrupt", Args: args, SystemAuto: confirmedStop,
 	})
 	if err != nil {
 		return "", err
@@ -250,17 +262,18 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	if rel.DeclinedText != "" {
 		return rel.DeclinedText, nil
 	}
-	working := rel.Active
-	stopped := rel.Settled
-	over := rel.Over
+	if then == "" && rel.Active && !rel.Over {
+		s.convergeInterruptedA2ATask(ctx, am.ID, c.SessionID, machine, self)
+	}
+	working, stopped, over := rel.Active, rel.Settled, rel.Over
 	const overSaid = "%s on %s had already ended its turn: nothing was interrupted, and its background work is still running " +
 		"(it can be stopped in the terminal on that computer). Do not tell the user it stopped."
 	if then == "" {
-		if !working {
-			return fmt.Sprintf("%s on %s was not working: nothing to stop.", agentLabel(c), am.Name), nil
-		}
 		if over {
 			return fmt.Sprintf(overSaid, agentLabel(c), am.Name), nil
+		}
+		if !working {
+			return fmt.Sprintf("%s on %s was not working: nothing to stop.", agentLabel(c), am.Name), nil
 		}
 		if !stopped {
 			return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet: it still reads as working after %s. "+
@@ -294,7 +307,9 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	}
 	note, err := s.noteAgentSend(sctx, self, am.ID, c.SessionID, "", then) // more from its task's conversation reopens an accepted task (#6726, #7539)
 	if err == nil {
-		err = s.call(sctx, am.ID, DeviceSessionSend, sendParams(c.SessionID, then, false), &sent)
+		p := sendParams(c.SessionID, then, false)
+		p["message_source"] = prompts.SentSource(self, then)
+		err = s.call(sctx, am.ID, DeviceSessionSend, p, &sent)
 	}
 	note.sent(sctx, err) // an unknown answer counts for the agent's next turn: it may still arrive
 	if err != nil {
@@ -314,15 +329,15 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 			s.logf("task %s: routed feed: %v", t.ID, err)
 		}
 	}
-	if !working {
-		return fmt.Sprintf("%s on %s was not working: sent the new instruction.", agentLabel(c), am.Name), nil
-	}
 	if over {
 		said := fmt.Sprintf(overSaid, agentLabel(c), am.Name)
 		if sent.Queued {
 			return said + " The new instruction is queued behind what it is doing now and is read when that ends.", nil
 		}
 		return said + " The new instruction was sent.", nil
+	}
+	if !working {
+		return fmt.Sprintf("%s on %s was not working: sent the new instruction.", agentLabel(c), am.Name), nil
 	}
 	if !stopped {
 		return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet (it still reads as working after %s): the new "+
@@ -885,6 +900,7 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 		} else {
 			h.todo.Supervision = &v
 		}
+		_ = s.reopenTodo(ctx, h.todo.ID) // #28527 new work leaves user_check; no-op otherwise
 	}
 	if _, err := s.appendFeed(ctx, h.self, feedRouted, h.todo.ID, map[string]string{"text": text, "from": routedFromAssistant,
 		"machine_id": h.run.MachineID, "session_id": h.run.SessionID}); err != nil {
@@ -945,11 +961,7 @@ const (
 	wakeResumed = "resumed"
 )
 
-// taskCardBody is a task card's body: none for a task that started its Agent.
-type taskCardBody struct {
-	Wake   string `json:"wake,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
+type taskCardBody = assistantwire.TaskCardBody
 
 // dropContinuation closes an aborted takeover and removes only its own brief link and scope event. Every current or
 // snapshot member follows the latest restored brief; a revision recheck prevents a stale brief read from overwriting a
@@ -1114,6 +1126,10 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 		if errors.Is(err, errNoSupervisor) {
 			return proto.TextResult(res, false) // not an error: there is nobody to tell, and the agent goes on
 		}
+		var limited supervisequeue.ReportRateLimitError
+		if errors.As(err, &limited) {
+			return proto.ErrorResult(proto.ToolErrorRateLimited, limited.Error(), limited.RetryAfterSeconds())
+		}
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
@@ -1136,34 +1152,59 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 			return proto.TextResult(err.Error(), true)
 		}
 		return proto.TextResult(res, false)
+	case assistantwire.WaitUntilTool:
+		res, err := s.toolWaitUntil(ctx, machine, session, args)
+		if err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+		return proto.TextResult(res, false)
 	}
 	return proto.TextResult("unknown tool "+name, true)
+}
+
+type queuedReportDeliveryKey struct{}
+
+// Report receipts are immutable once committed. A small lock set serializes the initial read/write race without
+// retaining one mutex for every report UUID over the manager's lifetime.
+var reportReceiptLocks [64]sync.Mutex
+
+func lockReportReceipt(key string) func() {
+	var hash uint64 = 1469598103934665603
+	for i := 0; i < len(key); i++ {
+		hash ^= uint64(key[i])
+		hash *= 1099511628211
+	}
+	lock := &reportReceiptLocks[hash%uint64(len(reportReceiptLocks))]
+	lock.Lock()
+	return lock.Unlock
 }
 
 // reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
 // for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
 // false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
-func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
+func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (answer string, reportErr error) {
 	if err := codereview.RejectWorkerReviewSkip(args); err != nil {
 		return "", err
 	}
 	var a struct {
-		Kind     string                       `json:"kind"`
-		Text     string                       `json:"text"`
-		Evidence []string                     `json:"evidence"`
-		Step     int                          `json:"step"`
-		Steps    int                          `json:"steps"`
-		Urgent   *bool                        `json:"urgent"`
-		Criteria []criterionReport            `json:"criteria"`
-		Handoff  *taskHandoffReceipt          `json:"handoff_receipt"`
-		Findings *[]investigationFinding      `json:"findings"`
-		Phase    *assistantwire.TaskPhase     `json:"phase"`
-		Wait     *assistantwire.TaskWaitState `json:"wait_state"`
-		PR       string                       `json:"delivery_pr"`
-		Watch    *agentParkWatchRequest       `json:"watch"`
+		ReportID   string                       `json:"report_id"`
+		ReportedAt time.Time                    `json:"reported_at"`
+		Kind       string                       `json:"kind"`
+		Text       string                       `json:"text"`
+		Evidence   []string                     `json:"evidence"`
+		Step       int                          `json:"step"`
+		Steps      int                          `json:"steps"`
+		Urgent     *bool                        `json:"urgent"`
+		Criteria   []criterionReport            `json:"criteria"`
+		Handoff    *taskHandoffReceipt          `json:"handoff_receipt"`
+		Findings   *[]investigationFinding      `json:"findings"`
+		Phase      *assistantwire.TaskPhase     `json:"phase"`
+		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
+		PR         string                       `json:"delivery_pr"`
+		Watch      *agentParkWatchRequest       `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %v", err)
+		return "", supervisequeue.FormatReportArgsError(err)
 	}
 	switch a.Kind {
 	case upReportProgress, upReportQuestion, upReportBlocked, upReportDone:
@@ -1245,6 +1286,34 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if !ok {
 		return "Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.", errNoSupervisor
 	}
+
+	var rejectionKey string
+	if a.ReportID != "" {
+		if len(a.ReportID) != 36 || strings.ContainsAny(a.ReportID, "/\\") || a.ReportedAt.IsZero() {
+			return "", errors.New("invalid report receipt identity")
+		}
+		receiptKey := "assistant.worker_report." + t.ID + "." + machine + "." + session + "." + a.ReportID
+		rejectionKey = receiptKey + ".rejection"
+		unlock := lockReportReceipt(receiptKey)
+		defer unlock()
+		if st := s.store(); st != nil {
+			var previous string
+			found, err := st.Setting(ctx, receiptKey, &previous)
+			if err != nil {
+				return "", err
+			}
+			if found {
+				return previous, nil
+			}
+			defer func() {
+				if reportErr == nil {
+					reportErr = st.PutSetting(ctx, receiptKey, answer)
+				}
+			}()
+		}
+		now = a.ReportedAt.UTC()
+		ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, true)
+	}
 	if s.agentSupervised(t) {
 		// A leader whose task closed leaves the worker to the conversation above it: rehome it now, so this report is
 		// told to that conversation instead of being lost until the next watch (task_leader.go). With nobody above, the
@@ -1266,14 +1335,23 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if err != nil {
 		return "", err
 	}
-	if !s.upReports.Allow(machine, session, now, reportLimit, reportWindow) {
-		return "", fmt.Errorf("too many reports: at most %d in %d minutes; put what is left into one report later", reportLimit, int(reportWindow.Minutes()))
-	}
+	var findings []investigationFinding
 	if a.Findings != nil {
-		findings, err := cleanInvestigationFindings(*a.Findings)
+		findings, err = cleanInvestigationFindings(*a.Findings)
 		if err != nil {
 			return "", err
 		}
+	}
+	allowed, retryAfter := s.upReports.AllowRetry(machine, session, now, reportLimit, reportWindow)
+	if !allowed {
+		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
+	}
+	defer func() {
+		if reportErr != nil {
+			s.upReports.Release(machine, session, now)
+		}
+	}()
+	if a.Findings != nil {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
 		if err != nil {
 			return "", err
@@ -1327,6 +1405,21 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
 		if a.PR != "" {
+			if st := s.store(); rejectionKey != "" && st != nil {
+				// Claim the notice under the receipt lock before raising it. The report itself can still succeed
+				// on retry if the delivery association or another prerequisite has changed.
+				var notified bool
+				found, readErr := st.Setting(ctx, rejectionKey, &notified)
+				if readErr != nil {
+					return "", errors.Join(err, readErr)
+				}
+				if found && notified {
+					return "", err
+				}
+				if writeErr := st.PutSetting(ctx, rejectionKey, true); writeErr != nil {
+					return "", errors.Join(err, writeErr)
+				}
+			}
 			detail, associationPR := err.Error(), ""
 			if errors.Is(err, errRuntimeDeliveryAssociation) {
 				repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
@@ -1522,8 +1615,20 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			autoReviewSuffix = codereview.FormatReportDoneSuffix(a.viewInput(t.ID, now.UTC()), fallback)
 		}
 	}
-	if !s.deliverReportingReport(ctx, t, g) {
-		s.signal(g)
+	// Suppressing a wake must still allow the report to update the ledger and feed.
+	if !s.deliverReportingReport(ctx, t, g) && s.supervisionAllowed(ctx, g) && !s.reporterStopped(ctx, t.Origin) {
+		if queued, _ := ctx.Value(queuedReportDeliveryKey{}).(bool); queued && g.level() != supervisionInfo {
+			if !s.signalReplacing(nil, g) && !s.supervisePendingDurably([]superviseSignal{g}) {
+				s.supervise.mu.Lock()
+				told := s.supervise.sent[g.id()] == g.Key
+				s.supervise.mu.Unlock()
+				if !told {
+					return "", errors.New("worker report delivery is not durable yet; retry after reconnecting")
+				}
+			}
+		} else {
+			s.signal(g)
+		}
 	}
 	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
 		machine: s.canonical(machine), session: session}

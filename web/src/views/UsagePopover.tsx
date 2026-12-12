@@ -35,7 +35,7 @@ import {
   type UsageViewMode,
 } from "../lib/usage-popover-model";
 import { isWindowPaused, unifiedTimeline, type TimelineLane, type UnifiedTimelineRow } from "../lib/usage-timeline";
-import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usePinnedUsageAccounts, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
+import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, setUsagePercentScale, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsagePercentScale, type UsageWindow } from "../lib/usage-windows";
 import { mediaMatches, NARROW } from "../lib/viewport";
 import { AgentMark } from "../ui/AgentMark";
 import { Collapse, cx, IconButton } from "../ui/atoms";
@@ -47,17 +47,33 @@ import { NARROW_QUERY, returnFocus, useMedia } from "../ui/overlay";
 import { PanelHeader } from "../ui/PanelHeader";
 import { TONE_BG, TONE_TEXT } from "./UsageBars";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
+import {
+  projectUsagePopover,
+  USAGE_PINNED_BAR,
+  USAGE_REFRESH,
+  USAGE_RESET_TIMELINE,
+  USAGE_SCALE_TOGGLE,
+  USAGE_UNCONNECTED,
+  USAGE_VIEW_TOGGLE,
+} from "./usage-popover-placements";
 import "./usage-popover.css";
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
+const roundPct = (p: number) => Math.round(p * 1e6) / 1e6;
 const shown = (p: number) => `${Math.round(p)}%`;
 
-/** Remaining-quota bar for the popover: fills left-to-right to `remaining%`, optional left-side `[0, reserve]`
- *  hatched exclusion zone + vertical line at `x = reserve`, and optional 1px tick at `expectedRemaining` (`100 - expectedUsed`). */
+/** Quota meter bar for the popover.
+ *  - In "remaining" scale: fills left-to-right to `remaining%`, draws optional `[0, R]` hatched reserve zone on the
+ *    left with line/flag at `R`, and places the pace tick at `expectedRemaining` (`100 - expectedUsed`).
+ *  - In "used" scale: fills left-to-right to `used%` (`100 - remaining`), draws optional `[protect_percent, 100]`
+ *    hatched cap zone on the right with line/flag at `protect_percent` (`100 - R`), and places the pace tick at
+ *    `expectedUsed` (`100 - expectedRemaining`). Color tone always reflects remaining headroom. */
 export function Meter({
   remaining,
   expectedRemaining,
   reserve,
+  scale = "remaining",
   label,
   tall,
   barClass,
@@ -66,6 +82,7 @@ export function Meter({
   remaining: number;
   expectedRemaining?: number;
   reserve?: number;
+  scale?: UsagePercentScale;
   label: string;
   tall?: boolean;
   barClass?: string;
@@ -74,33 +91,47 @@ export function Meter({
   const hasReserve = typeof reserve === "number" && Number.isFinite(reserve) && reserve >= 0 && reserve <= 100;
   const r = percent(remaining);
   const R = hasReserve ? percent(reserve) : 0;
-  const flagAlign = R <= 18 ? "left-0" : R >= 82 ? "right-0" : "-translate-x-1/2";
-  const flagStyle = R <= 18 || R >= 82 ? undefined : { left: `${R}%` };
+  const isUsed = scale === "used";
+  const value = isUsed ? roundPct(100 - r) : r;
+  const protectPos = isUsed ? roundPct(100 - R) : R;
+  const flagAlign = protectPos <= 18 ? "left-0" : protectPos >= 82 ? "right-0" : "-translate-x-1/2";
+  const flagStyle = protectPos <= 18 || protectPos >= 82 ? undefined : { left: `${protectPos}%` };
+  const protectAria = isUsed ? tr("usage.protect_label_used", { percent: Math.round(protectPos) }) : tr("usage.protect_label", { percent: Math.round(R) });
+  const protectFlag = isUsed ? tr("usage.protect_flag_used", { percent: Math.round(protectPos) }) : tr("usage.protect_flag", { percent: Math.round(R) });
+  const paceTickPos = expectedRemaining !== undefined
+    ? (isUsed ? roundPct(100 - percent(expectedRemaining)) : percent(expectedRemaining))
+    : undefined;
   return (
     <div
       role="progressbar"
-      aria-label={hasReserve ? `${label}, ${tr("usage.protect_label", { percent: Math.round(R) })}` : label}
+      aria-label={hasReserve ? `${label}, ${protectAria}` : label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={Math.round(r)}
+      aria-valuenow={Math.round(value)}
       className={cx("relative w-full rounded-full bg-inset", tall ? "h-1.5" : "h-1", hasReserve && reserveTop && "mt-3.5")}
     >
-      <div className={cx("h-full rounded-full transition-[width] duration-300", barClass ?? TONE_BG[remainingTone(r, R)])} style={{ width: `${r}%` }} />
+      <div className={cx("h-full rounded-full transition-[width] duration-300", barClass ?? TONE_BG[remainingTone(r, R)])} style={{ width: `${value}%` }} />
       {hasReserve && (
         <>
           <span
             aria-hidden
             data-protect-zone
-            className="pointer-events-none absolute inset-y-0 left-0"
-            style={{ width: `${R}%`, borderTopLeftRadius: "9999px", borderBottomLeftRadius: "9999px", backgroundImage: "repeating-linear-gradient(135deg, transparent 0 2px, color-mix(in srgb, var(--orange) 45%, transparent) 2px 3px)" }}
+            className={cx("pointer-events-none absolute inset-y-0", isUsed ? "right-0" : "left-0")}
+            style={{
+              width: `${R}%`,
+              ...(isUsed
+                ? { borderTopRightRadius: "9999px", borderBottomRightRadius: "9999px" }
+                : { borderTopLeftRadius: "9999px", borderBottomLeftRadius: "9999px" }),
+              backgroundImage: "repeating-linear-gradient(135deg, transparent 0 2px, color-mix(in srgb, var(--orange) 45%, transparent) 2px 3px)",
+            }}
           />
-          <span aria-hidden data-protect-line className="pointer-events-none absolute -top-1 -bottom-1 w-0.5 -translate-x-1/2 rounded-full bg-orange" style={{ left: `${R}%` }} />
+          <span aria-hidden data-protect-line className="pointer-events-none absolute -top-1 -bottom-1 w-0.5 -translate-x-1/2 rounded-full bg-orange" style={{ left: `${protectPos}%` }} />
           <span aria-hidden data-protect-flag className={cx("pointer-events-none absolute -top-4 whitespace-nowrap rounded-sm bg-surface px-0.5 text-submeta font-bold leading-none text-orange", flagAlign)} style={flagStyle}>
-            {tr("usage.protect_flag", { percent: Math.round(R) })}
+            {protectFlag}
           </span>
         </>
       )}
-      {expectedRemaining !== undefined && <span aria-hidden data-pace-tick className="pointer-events-none absolute -top-px -bottom-px w-px -translate-x-1/2 rounded-full bg-ink-3 ring-1 ring-surface" style={{ left: `${percent(expectedRemaining)}%` }} />}
+      {paceTickPos !== undefined && <span aria-hidden data-pace-tick className="pointer-events-none absolute -top-px -bottom-px w-px -translate-x-1/2 rounded-full bg-ink-3 ring-1 ring-surface" style={{ left: `${paceTickPos}%` }} />}
     </div>
   );
 }
@@ -609,6 +640,7 @@ export function UsagePopover({
   fitAnchor = false,
   now: fixed,
   defaultViewMode,
+  defaultPercentScale,
   defaultTimelineOpen,
   defaultUnconnectedOpen,
   refreshable = usageCanRefresh(),
@@ -623,6 +655,8 @@ export function UsagePopover({
   now?: number;
   /** Optional initial view mode override (for isolated previews / tests); when omitted, reads browser-local preference (default "cards"). */
   defaultViewMode?: UsageViewMode;
+  /** Optional initial percent scale override (for isolated previews / tests); when omitted, reads browser-local preference (default "remaining"). */
+  defaultPercentScale?: UsagePercentScale;
   /** Optional initial timeline fold override (for isolated previews / tests); when omitted, reads browser-local preference (default collapsed). */
   defaultTimelineOpen?: boolean;
   /** Optional initial unconnected-section fold override when connected accounts exist (default collapsed). */
@@ -646,6 +680,11 @@ export function UsagePopover({
   useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
   const narrow = useMedia(NARROW_QUERY);
+  const publicPlacements = usePublicUIPlacements();
+  const usagePlacement = useMemo(
+    () => projectUsagePopover(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const close = useCallback(() => onClose?.(), [onClose]);
   // On a narrow screen Back closes the popover before the drawer under it (lib/back-close.ts).
   useCloseOnBack(open, close, narrow);
@@ -693,6 +732,17 @@ export function UsagePopover({
     [defaultViewMode],
   );
 
+  const persistedScale = useUsagePercentScale();
+  const [localScale, setLocalScale] = useState<UsagePercentScale | undefined>(defaultPercentScale);
+  const percentScale: UsagePercentScale = defaultPercentScale !== undefined ? (localScale ?? defaultPercentScale) : persistedScale;
+  const pickPercentScale = useCallback(
+    (next: UsagePercentScale) => {
+      if (defaultPercentScale !== undefined) setLocalScale(next);
+      else setUsagePercentScale(next);
+    },
+    [defaultPercentScale],
+  );
+
   const persistedTimelineOpen = useUsageTimelineOpen();
   const [localTimelineOpen, setLocalTimelineOpen] = useState<boolean | undefined>(defaultTimelineOpen);
   const timelineOpen = defaultTimelineOpen !== undefined ? (localTimelineOpen ?? defaultTimelineOpen) : persistedTimelineOpen;
@@ -714,6 +764,8 @@ export function UsagePopover({
   const [aliasEdit, editAlias] = useAliasEdit(aliasStore);
   const groups = useMemo(() => groupByProvider(accounts, aliases), [accounts, aliases]);
   const hasAnyWindows = groups.some((g) => g.accounts.some((a) => a.windows.length > 0));
+  const hasAnyScaleData = hasAnyWindows || groups.some((g) => g.historicalReadings.length > 0);
+  const sortSubtitle = percentScale === "used" ? tr("usage.card_sort_subtitle_used") : tr("usage.card_sort_subtitle");
   const pinnedIds = usePinnedUsageAccounts();
   const pinnedSet = new Set(pinnedIds);
   const { items: selectedPins, custom: hasLivePins } = selectSidebarUsageItems(accounts, pinnedIds);
@@ -727,8 +779,8 @@ export function UsagePopover({
 
   const overlaps = useMemo(() => detectLocalExternalOverlaps(accounts, now, aliases), [accounts, now, aliases]);
   const tableModel = useMemo(
-    () => (viewMode === "table" && accounts.length > 0 ? buildUsageTable(groups, tableSort) : null),
-    [viewMode, accounts.length, groups, tableSort],
+    () => (viewMode === "table" && accounts.length > 0 ? buildUsageTable(groups, tableSort, percentScale) : null),
+    [viewMode, accounts.length, groups, tableSort, percentScale],
   );
   const tableColCount = tableModel ? tableModel.columns.length + (tableModel.hasOther ? 1 : 0) : 2;
   const timelineRows = useMemo(() => unifiedTimeline(groups, now), [groups, now]);
@@ -813,7 +865,7 @@ export function UsagePopover({
       vv?.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
-  }, [phase, recompute, accounts.length, unconnected.length, pinnedIds.length, effectiveViewMode, timelineOpen, unconnectedOpen]);
+  }, [phase, recompute, accounts.length, unconnected.length, pinnedIds.length, effectiveViewMode, timelineOpen, unconnectedOpen, usagePlacement]);
 
   useLayoutEffect(() => {
     if (phase === "open") updateScrollEdges(layout.availH);
@@ -846,6 +898,7 @@ export function UsagePopover({
       data-ready={ready ? "true" : undefined}
       data-cols={layout.cols}
       data-view={viewMode}
+      data-scale={percentScale}
       data-fit-anchor={flushCards ? "true" : undefined}
       className="usage-popover fixed z-50 rounded-card bg-surface shadow-overlay outline-none"
       style={{ left: `${layout.left}px`, bottom: `${layout.bottom}px`, width: `${layout.width}px` }}
@@ -872,34 +925,62 @@ export function UsagePopover({
         >
           <div ref={bodyRef} className="usage-popover-body" data-cols={layout.cols} style={bodyStyle}>
             {accounts.length > 0 ? (
-              <header data-usage-header className="usage-popover-span usage-popover-header flex items-start justify-between gap-2 border-b border-line pb-2">
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
-                  {hasAnyWindows && (
-                    <p data-usage-sort-subtitle className="mt-0.5 truncate text-submeta text-ink-3" title={tr("usage.card_sort_subtitle")}>
-                      {tr("usage.card_sort_subtitle")}
+              <header data-usage-header className="usage-popover-span usage-popover-header flex flex-col gap-1.5 border-b border-line pb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
+                    {!flushCards && hasAnyWindows && (
+                      <p data-usage-sort-subtitle className="mt-0.5 truncate text-submeta text-ink-3" title={sortSubtitle}>
+                        {sortSubtitle}
+                      </p>
+                    )}
+                    <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+                      {refreshText(refreshStatus)}
                     </p>
-                  )}
-                  <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
-                    {refreshText(refreshStatus)}
-                  </p>
-                  {detailsUnavailable && (
-                    <p data-usage-details-unavailable className="text-submeta text-ink-3">
-                      {tr("usage.details_unavailable")}
-                    </p>
-                  )}
+                    {detailsUnavailable && (
+                      <p data-usage-details-unavailable className="text-submeta text-ink-3">
+                        {tr("usage.details_unavailable")}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {usagePlacement.headerActionOrder.map((id) => {
+                      if (id === USAGE_REFRESH) {
+                        return refreshable ? (
+                          <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
+                            <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                          </span>
+                        ) : null;
+                      }
+                      if (id === USAGE_SCALE_TOGGLE) {
+                        return !flushCards && hasAnyScaleData ? (
+                          <UsageScaleToggle key={id} placementId={id} scale={percentScale} onPick={pickPercentScale} />
+                        ) : null;
+                      }
+                      if (id === USAGE_VIEW_TOGGLE) {
+                        return <UsageViewToggle key={id} placementId={id} viewMode={viewMode} onPick={pickViewMode} />;
+                      }
+                      return null;
+                    })}
+                    {fitAnchor && onClose && (
+                      <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
+                    )}
+                  </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  {refreshable && (
-                    <span data-usage-refresh className="shrink-0">
-                      <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-                    </span>
-                  )}
-                  <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />
-                  {fitAnchor && onClose && (
-                    <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
-                  )}
-                </div>
+                {flushCards && (hasAnyWindows || (usagePlacement.showScaleToggle && hasAnyScaleData)) && (
+                  <div className="flex items-center justify-between gap-2">
+                    {hasAnyWindows ? (
+                      <p data-usage-sort-subtitle className="min-w-0 flex-1 truncate text-submeta text-ink-3" title={sortSubtitle}>
+                        {sortSubtitle}
+                      </p>
+                    ) : (
+                      <span className="flex-1" />
+                    )}
+                    {usagePlacement.showScaleToggle && hasAnyScaleData && (
+                      <UsageScaleToggle placementId={USAGE_SCALE_TOGGLE} scale={percentScale} onPick={pickPercentScale} />
+                    )}
+                  </div>
+                )}
               </header>
             ) : unconnected.length > 0 ? (
               <header data-usage-header className="usage-popover-span usage-popover-header flex items-center justify-between gap-2 border-b border-line pb-2">
@@ -912,8 +993,8 @@ export function UsagePopover({
                 )}
               </header>
             ) : null}
-            {pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
-              <div data-usage-pinned-bar className="usage-popover-span usage-popover-pinned flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
+            {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
+              <div data-usage-pinned-bar data-ui-placement={USAGE_PINNED_BAR} className="usage-popover-span usage-popover-pinned flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
                 <span className="min-w-0 truncate text-ink-3">
                   {livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback")}
                 </span>
@@ -930,19 +1011,23 @@ export function UsagePopover({
             {viewMode === "table" && tableModel ? (
               <>
                 {tableModel.rows.length > 0 && (
-                  <UsageTable onEditAlias={editAlias} model={tableModel} sort={tableSort} onSort={setTableSort} pinnedSet={pinnedSet} overlaps={overlaps} now={now} />
+                  <UsageTable onEditAlias={editAlias} model={tableModel} sort={tableSort} onSort={setTableSort} pinnedSet={pinnedSet} overlaps={overlaps} scale={percentScale} now={now} />
                 )}
-                {groups.flatMap((g) => g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} now={now} />))}
+                {groups.flatMap((g) => g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} scale={percentScale} now={now} />))}
               </>
             ) : (
               groups.map((g) => (
-                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} compact={flushCards} />
+                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} scale={percentScale} compact={flushCards} />
               ))
             )}
-            {(timelineRows.length > 0 || unconnected.length > 0) && (
+            {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
               <div className={cx("usage-popover-span flex flex-col gap-0.5", accounts.length > 0 && "usage-popover-footer")}>
-                <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={flushCards} />
-                <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+                {usagePlacement.showResetTimeline && (
+                  <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={flushCards} />
+                )}
+                {usagePlacement.showUnconnected && (
+                  <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+                )}
               </div>
             )}
             {accounts.length > 0 && (
@@ -973,12 +1058,44 @@ export function UsagePopover({
 
 const EMPTY_PANEL_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
-function UsageViewToggle({ viewMode, onPick }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void }) {
+function UsageScaleToggle({ scale, onPick, placementId }: { scale: UsagePercentScale; onPick: (scale: UsagePercentScale) => void; placementId?: string }) {
+  return (
+    <div
+      role="group"
+      aria-label={tr("usage.scale_label")}
+      data-usage-scale-toggle
+      data-ui-placement={placementId}
+      className="inline-flex shrink-0 items-center rounded-control border border-line bg-inset p-0.5 text-submeta"
+    >
+      {(["remaining", "used"] as const).map((mode) => {
+        const active = scale === mode;
+        return (
+          <button
+            key={mode}
+            type="button"
+            data-usage-scale={mode}
+            aria-pressed={active}
+            onClick={() => onPick(mode)}
+            className={cx(
+              "whitespace-nowrap rounded-chip px-2 py-0.5 transition-colors",
+              active ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-3 hover:text-ink",
+            )}
+          >
+            {mode === "remaining" ? tr("usage.scale_remaining") : tr("usage.scale_used")}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function UsageViewToggle({ viewMode, onPick, placementId }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void; placementId?: string }) {
   return (
     <div
       role="group"
       aria-label={tr("usage.view_label")}
       data-usage-view-toggle
+      data-ui-placement={placementId}
       className="inline-flex shrink-0 items-center rounded-control border border-line bg-inset p-0.5 text-submeta"
     >
       {(["cards", "table"] as const).map((mode) => {
@@ -1009,6 +1126,7 @@ function ProviderCard({
   pinnedSet,
   overlaps,
   onEditAlias,
+  scale = "remaining",
   compact = false,
   className,
 }: {
@@ -1017,6 +1135,7 @@ function ProviderCard({
   pinnedSet: ReadonlySet<string>;
   overlaps: ReadonlyMap<string, string>;
   onEditAlias: (a: PopoverAccount) => void;
+  scale?: UsagePercentScale;
   compact?: boolean;
   className?: string;
 }) {
@@ -1098,11 +1217,12 @@ function ProviderCard({
             onEditAlias={onEditAlias}
             mergedHeader={mergedSingle}
             overlapWith={overlaps.get(a.id)}
+            scale={scale}
             align={cardAlign}
           />
         </div>
       ))}
-      {g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} now={now} />)}
+      {g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} scale={scale} now={now} />)}
     </section>
   );
 }
@@ -1115,6 +1235,7 @@ export function UsagePanel({
   unconnected: controlledUnconnected,
   now: fixed,
   defaultViewMode,
+  defaultPercentScale,
   defaultTimelineOpen,
   defaultUnconnectedOpen,
   refreshable = usageCanRefresh(),
@@ -1127,6 +1248,7 @@ export function UsagePanel({
   unconnected?: readonly UnconnectedProvider[];
   now?: number;
   defaultViewMode?: UsageViewMode;
+  defaultPercentScale?: UsagePercentScale;
   defaultTimelineOpen?: boolean;
   defaultUnconnectedOpen?: boolean;
   refreshable?: boolean;
@@ -1148,6 +1270,12 @@ export function UsagePanel({
 
   const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, true);
   useUsageAlertAt();
+  const narrow = useMedia(NARROW_QUERY);
+  const publicPlacements = usePublicUIPlacements();
+  const usagePlacement = useMemo(
+    () => projectUsagePopover(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
 
   const persistedViewMode = useUsageViewMode();
   const [localViewMode, setLocalViewMode] = useState<UsageViewMode | undefined>(defaultViewMode);
@@ -1158,6 +1286,17 @@ export function UsagePanel({
       else setUsageViewMode(next);
     },
     [defaultViewMode],
+  );
+
+  const persistedScale = useUsagePercentScale();
+  const [localScale, setLocalScale] = useState<UsagePercentScale | undefined>(defaultPercentScale);
+  const percentScale: UsagePercentScale = defaultPercentScale !== undefined ? (localScale ?? defaultPercentScale) : persistedScale;
+  const pickPercentScale = useCallback(
+    (next: UsagePercentScale) => {
+      if (defaultPercentScale !== undefined) setLocalScale(next);
+      else setUsagePercentScale(next);
+    },
+    [defaultPercentScale],
   );
 
   const persistedTimelineOpen = useUsageTimelineOpen();
@@ -1181,14 +1320,16 @@ export function UsagePanel({
 
   const groups = useMemo(() => groupByProvider(accounts, aliases), [accounts, aliases]);
   const hasAnyWindows = groups.some((g) => g.accounts.some((a) => a.windows.length > 0));
+  const hasAnyScaleData = hasAnyWindows || groups.some((g) => g.historicalReadings.length > 0);
+  const sortSubtitle = percentScale === "used" ? tr("usage.card_sort_subtitle_used") : tr("usage.card_sort_subtitle");
   const pinnedIds = usePinnedUsageAccounts();
   const pinnedSet = new Set(pinnedIds);
   const { items: selectedPins, custom: hasLivePins } = selectSidebarUsageItems(accounts, pinnedIds);
   const livePinnedCount = hasLivePins ? selectedPins.length : 0;
   const overlaps = useMemo(() => detectLocalExternalOverlaps(accounts, now, aliases), [accounts, now, aliases]);
   const tableModel = useMemo(
-    () => (viewMode === "table" && accounts.length > 0 ? buildUsageTable(groups, tableSort) : null),
-    [viewMode, accounts.length, groups, tableSort],
+    () => (viewMode === "table" && accounts.length > 0 ? buildUsageTable(groups, tableSort, percentScale) : null),
+    [viewMode, accounts.length, groups, tableSort, percentScale],
   );
   const timelineRows = useMemo(() => unifiedTimeline(groups, now), [groups, now]);
 
@@ -1203,20 +1344,34 @@ export function UsagePanel({
 
   return (
     <AliasEditContext.Provider value={aliasEdit}>
-    <div data-usage-panel data-view={effectiveViewMode} data-in-page={inPage || undefined} className={inPage ? undefined : "flex min-h-0 flex-1 flex-col bg-surface"}>
+    <div data-usage-panel data-view={effectiveViewMode} data-scale={percentScale} data-in-page={inPage || undefined} className={inPage ? undefined : "flex min-h-0 flex-1 flex-col bg-surface"}>
       {controlledUnconnected === undefined && (
         <UsageUnconnectedLoader accounts={controlledAccounts ?? storeAccounts} onChange={setLoadedUnconnected} />
       )}
       {(() => {
         const actions = (
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
             {(accounts.some((a) => canonicalUsageProvider(a.provider) === "antigravity") || unconnected.some((p) => canonicalUsageProvider(p.agent ?? "") === "antigravity" || canonicalUsageProvider(p.id) === "antigravity")) && <QuotaRecheckButton onCheck={queryAGYQuota} />}
-            {accounts.length > 0 && refreshable && (
-              <span data-usage-refresh className="shrink-0">
-                <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-              </span>
-            )}
-            {accounts.length > 0 && <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />}
+            {usagePlacement.headerActionOrder.map((id) => {
+              if (id === USAGE_REFRESH) {
+                return accounts.length > 0 && refreshable ? (
+                  <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
+                    <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                  </span>
+                ) : null;
+              }
+              if (id === USAGE_SCALE_TOGGLE) {
+                return hasAnyScaleData ? (
+                  <UsageScaleToggle key={id} placementId={id} scale={percentScale} onPick={pickPercentScale} />
+                ) : null;
+              }
+              if (id === USAGE_VIEW_TOGGLE) {
+                return accounts.length > 0 ? (
+                  <UsageViewToggle key={id} placementId={id} viewMode={viewMode} onPick={pickViewMode} />
+                ) : null;
+              }
+              return null;
+            })}
           </div>
         );
         if (inPage) return <div className="flex items-center justify-end gap-1.5 pb-2">{actions}</div>;
@@ -1224,7 +1379,7 @@ export function UsagePanel({
           <PanelHeader
             icon="activity"
             title={tr("usage.title")}
-            subtitle={hasAnyWindows ? tr("usage.card_sort_subtitle") : (!accounts.length && unconnected.length > 0 ? tr("usage.unconnected_title") : undefined)}
+            subtitle={hasAnyWindows ? sortSubtitle : (!accounts.length && unconnected.length > 0 ? tr("usage.unconnected_title") : undefined)}
             actions={actions}
             onClose={onClose}
           />
@@ -1244,8 +1399,8 @@ export function UsagePanel({
               )}
             </div>
           )}
-          {pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
-            <div data-usage-pinned-bar className="flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
+          {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
+            <div data-usage-pinned-bar data-ui-placement={USAGE_PINNED_BAR} className="flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
               <span className="min-w-0 truncate text-ink-3">
                 {livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback")}
               </span>
@@ -1262,21 +1417,25 @@ export function UsagePanel({
           {viewMode === "table" && tableModel ? (
             <>
               {tableModel.rows.length > 0 && (
-                <UsageTable onEditAlias={editAlias} model={tableModel} sort={tableSort} onSort={setTableSort} pinnedSet={pinnedSet} overlaps={overlaps} now={now} />
+                <UsageTable onEditAlias={editAlias} model={tableModel} sort={tableSort} onSort={setTableSort} pinnedSet={pinnedSet} overlaps={overlaps} scale={percentScale} now={now} />
               )}
-              {groups.flatMap((g) => g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} now={now} />))}
+              {groups.flatMap((g) => g.historicalReadings.map((a) => <HistoricalReading key={a.id} a={a} scale={percentScale} now={now} />))}
             </>
           ) : groups.length > 0 ? (
             <div className="grid grid-cols-1 gap-2.5 @[680px]:grid-cols-2">
               {groups.map((g) => (
-                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} className="!mb-0" />
+                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} scale={percentScale} className="!mb-0" />
               ))}
             </div>
           ) : null}
-          {(timelineRows.length > 0 || unconnected.length > 0) && (
+          {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
             <div className="flex flex-col gap-0.5">
-              <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
-              <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+              {usagePlacement.showResetTimeline && (
+                <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
+              )}
+              {usagePlacement.showUnconnected && (
+                <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+              )}
             </div>
           )}
         </div>
@@ -1409,7 +1568,7 @@ function PinToggle({
 }
 
 /** A file sample is inspectable even when the hub has no current subscription reading. */
-function HistoricalReading({ a, now }: { a: UsageAccount; now: number }) {
+function HistoricalReading({ a, scale = "remaining", now }: { a: UsageAccount; scale?: UsagePercentScale; now: number }) {
   return (
     <DisclosureSection data-usage-historical-reading className="rounded-control bg-inset px-2.5 text-submeta text-ink-2" headerClassName="flex min-h-11 w-full min-w-0 items-center gap-2 py-3.5 font-medium"
       header={<span className="min-w-0 break-words">{[tr("usage.codex_local_reading"), sourceNames(a).join(" · "), sampleAge(a.sampled_at, now)].filter(Boolean).join(" · ")}</span>}>
@@ -1420,7 +1579,11 @@ function HistoricalReading({ a, now }: { a: UsageAccount; now: number }) {
           <div key={windowKey(w)} className="flex flex-wrap items-baseline justify-between gap-x-2">
             <dt>{w.label}</dt>
             <dd className="flex flex-wrap justify-end gap-x-2 tabular-nums">
-              <span>{tr("usage.left_short", { percent: shown(remainingPercent(w.used_percent)) })}</span>
+              <span>
+                {scale === "used"
+                  ? tr("usage.used_short", { percent: shown(usedPercent(w.used_percent)) })
+                  : tr("usage.left_short", { percent: shown(remainingPercent(w.used_percent)) })}
+              </span>
               {w.resets_at && (
                 <time dateTime={w.resets_at} className="text-ink-3">
                   {tr("usage.reset_at", { time: formatDate(w.resets_at, { dateStyle: "short", timeStyle: "short" }) })}
@@ -1442,6 +1605,7 @@ function AccountSection({
   onEditAlias,
   mergedHeader = false,
   overlapWith,
+  scale = "remaining",
   align,
 }: {
   a: PopoverAccount;
@@ -1451,6 +1615,7 @@ function AccountSection({
   headerAge?: string;
   mergedHeader?: boolean;
   overlapWith?: string;
+  scale?: UsagePercentScale;
   align: CardWindowAlign;
 }) {
   const [staleOverlapOpen, setStaleOverlapOpen] = useState(false);
@@ -1481,7 +1646,7 @@ function AccountSection({
             <div key={`plain:${idx}`} className="flex flex-col gap-1.5">
               {section.windows.map((w) => {
                 const pinId = usageWindowPinId(a.id, w);
-                return <WindowRow key={windowKey(w)} name={name} w={w} stale={Boolean(a.stale)} now={now} pinId={pinId} pinned={pinnedSet.has(pinId)} align={align} />;
+                return <WindowRow key={windowKey(w)} name={name} w={w} stale={Boolean(a.stale)} scale={scale} now={now} pinId={pinId} pinned={pinnedSet.has(pinId)} align={align} />;
               })}
             </div>
           );
@@ -1495,6 +1660,7 @@ function AccountSection({
               w={section.window}
               inlineModel={section.model}
               stale={Boolean(a.stale)}
+              scale={scale}
               now={now}
               pinId={pinId}
               pinned={pinnedSet.has(pinId)}
@@ -1517,7 +1683,7 @@ function AccountSection({
             <div className="flex flex-col gap-1">
               {section.windows.map((w) => {
                 const pinId = usageWindowPinId(a.id, w);
-                return <WindowRow key={windowKey(w)} name={name} w={w} groupContext={section.title} stale={Boolean(a.stale)} now={now} pinId={pinId} pinned={pinnedSet.has(pinId)} align={align} />;
+                return <WindowRow key={windowKey(w)} name={name} w={w} groupContext={section.title} stale={Boolean(a.stale)} scale={scale} now={now} pinId={pinId} pinned={pinnedSet.has(pinId)} align={align} />;
               })}
             </div>
           </div>
@@ -1599,7 +1765,7 @@ function AccountSection({
     );
   }
 
-  const hasSubMeta = from.length > 0 || showAge || Boolean(overlapWith || problem || a.headline?.trim() || a.notice?.trim());
+  const hasSubMeta = from.length > 0 || showAge || Boolean(a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
   return (
     <section
       aria-label={name}
@@ -1637,6 +1803,7 @@ function AccountSection({
               )}
             </div>
           )}
+          {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
           {(from.length > 0 || showAge) && (
             <div className="flex min-w-0 items-baseline justify-between gap-2 text-submeta text-ink-3">
               {from.length > 0 ? (
@@ -1680,6 +1847,7 @@ function UsageTable({
   onSort,
   pinnedSet,
   overlaps,
+  scale = "remaining",
   now,
 }: {
   onEditAlias: (a: PopoverAccount) => void;
@@ -1688,6 +1856,7 @@ function UsageTable({
   onSort: (next: UsageTableSort | null) => void;
   pinnedSet: ReadonlySet<string>;
   overlaps: ReadonlyMap<string, string>;
+  scale?: UsagePercentScale;
   now: number;
 }) {
   const [expandedStaleIds, setExpandedStaleIds] = useState<Set<string>>(() => new Set());
@@ -1838,6 +2007,7 @@ function UsageTable({
                           </div>
                         )}
                       </div>
+                      {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
                       {(plan || metaLine) && (
                         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-submeta text-ink-3">
                           {plan && (
@@ -1916,6 +2086,7 @@ function UsageTable({
                                     w={w}
                                     subLabel={tableWindowSubLabel(w, col.head, list.length, tr("usage.table_plan_window"))}
                                     stale={Boolean(a.stale)}
+                                    scale={scale}
                                     now={now}
                                     pinId={pinId}
                                     pinned={pinnedSet.has(pinId)}
@@ -1945,6 +2116,7 @@ function UsageTable({
                                   full: [w.group?.trim(), w.model?.trim(), sub.full, w.label].filter((v, i, arr) => Boolean(v) && arr.findIndex((x) => x?.toLowerCase() === v?.toLowerCase()) === i).join(" · "),
                                 }}
                                 stale={Boolean(a.stale)}
+                                scale={scale}
                                 now={now}
                                 pinId={pinId}
                                 pinned={pinnedSet.has(pinId)}
@@ -1975,6 +2147,7 @@ function TableWindowCell({
   w,
   subLabel,
   stale,
+  scale = "remaining",
   now,
   pinId,
   pinned,
@@ -1983,12 +2156,15 @@ function TableWindowCell({
   w: UsageWindow;
   subLabel: { text: string; full: string };
   stale: boolean;
+  scale?: UsagePercentScale;
   now: number;
   pinId: string;
   pinned: boolean;
 }) {
   const p = accountPace({ stale }, w, now);
   const remaining = remainingPercent(w.used_percent);
+  const used = usedPercent(w.used_percent);
+  const displayPercent = scale === "used" ? used : remaining;
   const reserve = protectReserve(w.protect_percent);
   const tone = remainingTone(remaining, reserve ?? 0);
   const paused = isWindowPaused(w);
@@ -1998,11 +2174,16 @@ function TableWindowCell({
   const shortReset = compactResetText(w.resets_at, now);
   const pausedLabel = paused ? tr("usage.paused") : "";
   const note = w.note?.trim() ?? "";
-  const tip = [subLabel.full, shown(remaining), paceVerdict, pausedLabel, fullReset, note].filter(Boolean).join(" · ");
+  const tipMetric = scale === "used" ? tr("usage.used_short", { percent: shown(used) }) : tr("usage.left_short", { percent: shown(remaining) });
+  const tip = [subLabel.full, tipMetric, paceVerdict, pausedLabel, fullReset, note].filter(Boolean).join(" · ");
   const scope = w.model?.trim() || w.group?.trim() || w.title?.trim();
-  const meterBase = scope
-    ? tr("usage.window_model_remaining_label", { name, window: w.label, model: scope, percent: shown(remaining) })
-    : tr("usage.window_remaining_label", { name, window: w.label, percent: shown(remaining) });
+  const meterBase = scale === "used"
+    ? (scope
+      ? tr("usage.window_model_used_label", { name, window: w.label, model: scope, percent: shown(used) })
+      : tr("usage.window_used_label", { name, window: w.label, percent: shown(used) }))
+    : (scope
+      ? tr("usage.window_model_remaining_label", { name, window: w.label, model: scope, percent: shown(remaining) })
+      : tr("usage.window_remaining_label", { name, window: w.label, percent: shown(remaining) }));
   const pinLabel = windowPinLabel(name, w, pinned);
   const hasReset = Boolean(shortReset || paused);
   return (
@@ -2032,7 +2213,7 @@ function TableWindowCell({
           )}
         </div>
         <span data-usage-percent className={cx("shrink-0 whitespace-nowrap font-semibold tabular-nums", stale ? "text-ink-2" : TONE_TEXT[tone])}>
-          {shown(remaining)}
+          {shown(displayPercent)}
         </span>
         <PinToggle
           pinned={pinned}
@@ -2049,6 +2230,7 @@ function TableWindowCell({
           remaining={remaining}
           expectedRemaining={expectedRemaining}
           reserve={reserve ?? undefined}
+          scale={scale}
           barClass={TONE_BG[tone]}
           label={paceVerdict ? `${meterBase}, ${paceVerdict}` : meterBase}
           tall
@@ -2123,7 +2305,7 @@ function UnifiedTimelineSection({
   if (!rows.length) return null;
   const next = nextTimelineReset(rows);
   return (
-    <div data-usage-timeline-section className="usage-popover-span">
+    <div data-usage-timeline-section data-ui-placement={USAGE_RESET_TIMELINE} className="usage-popover-span">
       <button
         type="button"
         data-usage-timeline-toggle
@@ -2219,10 +2401,10 @@ function UnconnectedSection({
     </div>
   );
 
-  if (!collapsible) return <div data-usage-unconnected-section className="usage-popover-span">{list}</div>;
+  if (!collapsible) return <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">{list}</div>;
 
   return (
-    <div data-usage-unconnected-section className="usage-popover-span">
+    <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">
       <button
         type="button"
         data-usage-unconnected-toggle
@@ -2334,6 +2516,7 @@ export function UnifiedTimeline({
                   <span aria-hidden data-timeline-provider-dot={r.provider} className="size-1.5 shrink-0 rounded-full" style={{ background: providerHue(r.provider) }} />
                   <span data-timeline-account-name className="min-w-0 truncate">{r.displayName}</span>
                 </span>
+                {r.account.account_label && <small data-usage-account-label className="truncate pl-3 text-ink-2" title={r.account.account_label}>{r.account.account_label}</small>}
                 {plan && <small className="truncate pl-3 text-ink-3">{plan}</small>}
               </span>
               <div className="relative z-[2] flex min-w-0 flex-col justify-center gap-0.5">
@@ -2395,6 +2578,7 @@ function WindowRow({
   inlineModel,
   groupContext,
   stale,
+  scale = "remaining",
   now,
   pinId,
   pinned,
@@ -2405,6 +2589,7 @@ function WindowRow({
   inlineModel?: string;
   groupContext?: string;
   stale: boolean;
+  scale?: UsagePercentScale;
   now: number;
   pinId: string;
   pinned: boolean;
@@ -2413,6 +2598,8 @@ function WindowRow({
   const [expanded, setExpanded] = useState(false);
   const p = accountPace({ stale }, w, now);
   const remaining = remainingPercent(w.used_percent);
+  const used = usedPercent(w.used_percent);
+  const displayPercent = scale === "used" ? used : remaining;
   const reserve = protectReserve(w.protect_percent);
   const hasProtect = reserve !== null;
   const tone = remainingTone(remaining, reserve ?? 0);
@@ -2432,11 +2619,16 @@ function WindowRow({
     ? w.title.trim()
     : "";
   const windowLabelForAria = distinctTitle ? `${distinctTitle} (${w.label})` : w.label;
-  const meterBaseLabel = scopeLabel
-    ? tr("usage.window_model_remaining_label", { name, window: windowLabelForAria, model: scopeLabel, percent: shown(remaining) })
-    : tr("usage.window_remaining_label", { name, window: windowLabelForAria, percent: shown(remaining) });
+  const meterBaseLabel = scale === "used"
+    ? (scopeLabel
+      ? tr("usage.window_model_used_label", { name, window: windowLabelForAria, model: scopeLabel, percent: shown(used) })
+      : tr("usage.window_used_label", { name, window: windowLabelForAria, percent: shown(used) }))
+    : (scopeLabel
+      ? tr("usage.window_model_remaining_label", { name, window: windowLabelForAria, model: scopeLabel, percent: shown(remaining) })
+      : tr("usage.window_remaining_label", { name, window: windowLabelForAria, percent: shown(remaining) }));
   const meterLabel = paceVerdict ? `${meterBaseLabel}, ${paceVerdict}` : meterBaseLabel;
-  const rowTitle = [display.span, display.caption, shown(remaining), paceVerdict, fullResetWithPaused, display.note].filter(Boolean).join(" · ");
+  const rowMetric = scale === "used" ? tr("usage.used_short", { percent: shown(used) }) : tr("usage.left_short", { percent: shown(remaining) });
+  const rowTitle = [display.span, display.caption, rowMetric, paceVerdict, fullResetWithPaused, display.note].filter(Boolean).join(" · ");
   const pinLabel = windowPinLabel(name, w, pinned);
   const gridCols = align.hasReset
     ? "grid-cols-[1.5rem_minmax(1.5rem,1fr)_2.125rem_3rem_0.625rem] @[300px]:grid-cols-[1.75rem_minmax(2.5rem,1fr)_2.25rem_6.75rem_0.75rem]"
@@ -2483,6 +2675,7 @@ function WindowRow({
               remaining={remaining}
               expectedRemaining={expectedRemaining}
               reserve={reserve ?? undefined}
+              scale={scale}
               barClass={TONE_BG[tone]}
               reserveTop={false}
               label={meterLabel}
@@ -2490,7 +2683,7 @@ function WindowRow({
             />
           </span>
           <span data-usage-percent className={cx("col-start-3 whitespace-nowrap text-right font-medium tabular-nums", stale ? "text-ink-2" : TONE_TEXT[tone])}>
-            {shown(remaining)}
+            {shown(displayPercent)}
           </span>
           {align.hasReset && (
             fullResetWithPaused ? (

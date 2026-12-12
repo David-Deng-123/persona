@@ -31,41 +31,43 @@ const imessageExtensionID = "imessage"
 // imessageMigratedKey marks manager.json's imessage.machine moved into the extension (or found nothing to move).
 const imessageMigratedKey = "imessage.migrated_to_extension"
 
-func imessageConfig(l i18n.Lang) json.RawMessage {
-	t := func(key string) string { return i18n.T(l, "hub-imessage_extension.manifest_"+key) }
-	type field = map[string]any
-	machines, _ := json.Marshal(field{
-		"type": "array", "title": t("machines_title"), "description": t("machines_description"),
-		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true, "maxItems": 1,
-	})
-	return json.RawMessage(`{"type":"object","properties":{"machines":` + string(machines) + `}}`)
+// imessageConfigSchema is the settings form's canonical (English) schema; imessageTranslations supplies the
+// zh-Hans/ja field titles and descriptions through the extension L10n mechanism.
+func imessageConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-imessage_extension.cfg_"+key) }
+	return json.RawMessage(`{"type":"object","properties":{"machines":{"type":"array","title":` + jsonString(ct("machines_title")) +
+		`,"description":` + jsonString(ct("machines_description")) +
+		`,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"maxItems":1}}}`)
 }
 
-// imessageManifest is the built-in Messages extension's manifest in English (with imessageTranslations for the other
-// languages); nil in a build without the iMessage module, which has no such extension.
+// imessageManifest is the built-in Messages extension's manifest in English; imessageTranslations carries its name,
+// description and settings-form text in the other languages. It is nil in a build without the iMessage module, which
+// has no such extension.
 func imessageManifest(h *Manager) *extension.Manifest {
-	newRemote := imessageport.Factory(h.opts.Modules)
+	newRemote := imessageport.Factory(h.modules())
 	if newRemote == nil {
 		return nil
 	}
 	connector, _ := json.Marshal([]extension.ConnectorItem{{ID: imessagewire.ID, Name: newRemote(imessagewire.Config{}, "", nil).Name(),
 		Capabilities: []string{"status", "tools", "events", "inbox", "archive", "machines"}}})
 	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: imessageExtensionID,
-		Name: i18n.T(i18n.En, "hub-imessage_extension.manifest_name"), Version: h.version,
+		Name:        i18n.T(i18n.En, "hub-imessage_extension.manifest_name"),
+		Version:     h.version,
 		Description: i18n.T(i18n.En, "hub-imessage_extension.manifest_description"),
-		Contributes: map[string]json.RawMessage{"connectors": connector}, Configuration: imessageConfig(i18n.En), Node: builtinNode("machines")}
+		Contributes: map[string]json.RawMessage{"connectors": connector}, Configuration: imessageConfigSchema(), Node: builtinNode("machines")}
 }
 
-// imessageTranslations are the manifest's name, description and settings in every language but English.
+// imessageTranslations are the manifest's name, description and settings-form text in every language but English.
 func imessageTranslations() extension.Translations {
 	out := extension.Translations{}
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
-		t := func(key string) string { return i18n.T(l, "hub-imessage_extension.manifest_"+key) }
+		t := func(key string) string { return i18n.T(l, "hub-imessage_extension."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-imessage_extension.cfg_"+key) }
 		out[l] = &extension.Translation{
-			Name:        t("name"),
-			Description: t("description"),
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
 			Configuration: map[string]*extension.FieldText{
-				"machines": {Title: t("machines_title"), Description: t("machines_description")},
+				"machines": {Title: ct("machines_title"), Description: ct("machines_description")},
 			},
 		}
 	}

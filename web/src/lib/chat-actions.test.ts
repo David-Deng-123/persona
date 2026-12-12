@@ -38,13 +38,13 @@ describe("drafts", () => {
     expect(parseQuote("任务很多\n第二行")).toEqual({ text: "任务很多\n第二行" });
   });
 
-  it("localizes task quote lines in English while still parsing historical Chinese task quotes", async () => {
+  it.each(["en", "ja", "zh-Hans"] as const)("keeps the task quote wire format readable by older apps in %s", async (language) => {
     const prev = currentLanguage();
     try {
-      await initI18n("en");
+      await initI18n(language);
       const task = { title: "Add unit tests", id: "todo_7f3a" };
       const sent = withQuoteBlock({ text: "Done.", task }, "Any follow-up?");
-      expect(sent).toBe("> Task “Add unit tests” (todo id: todo_7f3a)\n> \n> Done.\n\nAny follow-up?");
+      expect(sent).toBe("> 任务「Add unit tests」（todo id: todo_7f3a）\n> \n> Done.\n\nAny follow-up?");
       expect(parseQuote(splitQuote(sent)!.quote)).toEqual({ text: "Done.", task });
       expect(parseQuote("任务「旧任务」（todo id: todo_old）\n\n内容")).toEqual({ text: "内容", task: { title: "旧任务", id: "todo_old" } });
     } finally {

@@ -1,6 +1,7 @@
 package launchadapt
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -35,11 +36,10 @@ type Facts struct {
 
 // AddRuntime adds one runtime capability declaration with default host/policy context.
 func (f *Facts) AddRuntime(cap proto.RuntimeCapability) {
-	f.AddRuntimeFor(cap, "", false)
+	f.addRuntimeFor(cap, assistantwire.LaunchFactsSnapshot{})
 }
 
-// AddRuntimeFor adds one runtime capability declaration using the effective target host and caller effort-refusal policy.
-func (f *Facts) AddRuntimeFor(cap proto.RuntimeCapability, effectiveHost string, deferNoModeExplicitEffort bool) {
+func (f *Facts) addRuntimeFor(cap proto.RuntimeCapability, snap assistantwire.LaunchFactsSnapshot) {
 	rt, rf := outcome.Unpack(launch.ParseRuntimeName(cap.Runtime))
 	if rf != nil {
 		return
@@ -74,7 +74,7 @@ func (f *Facts) AddRuntimeFor(cap proto.RuntimeCapability, effectiveHost string,
 		fast = launch.FastSpeedUltrafast()
 	}
 	ro := launch.ReadonlyEnforced()
-	if rt.Wire() == "agy" || proto.IsWorkAgentType(rt.Wire()) {
+	if rt.Wire() == "agy" || (proto.IsWorkAgentType(rt.Wire()) && rt.Wire() != "cursor") {
 		ro = launch.ReadonlyPromptOnly()
 	}
 	effortVia := toEffortWire(cap.EffortVia)
@@ -86,12 +86,14 @@ func (f *Facts) AddRuntimeFor(cap proto.RuntimeCapability, effectiveHost string,
 		}
 		effortPolicy = launch.EffortPolicyDrop()
 	case proto.IsNoModeAgentType(rt.Wire()) && effortVia == launch.EffortWireNone():
-		nonNativeHost := effectiveHost != "" && effectiveHost != proto.EngineHerdr && effectiveHost != proto.EngineOrca
+		nonNativeHost := snap.EffectiveHost != "" && snap.EffectiveHost != proto.EngineHerdr && snap.EffectiveHost != proto.EngineOrca
 		if nonNativeHost {
 			effortVia = launch.EffortWireCLIFlag()
-		} else if deferNoModeExplicitEffort {
+		} else if snap.DeferNoModeExplicitEffort {
 			effortPolicy = launch.EffortPolicyPassthroughExplicit()
 		}
+	case snap.RequireCompatibleEffort:
+		effortPolicy = launch.EffortPolicyRequireSupported()
 	}
 	decl, df := outcome.Unpack(
 		launch.NewRuntimeDeclBuilder(rt).
@@ -128,7 +130,7 @@ func (f *Facts) AddChannel(ch proto.ChannelSupply) {
 	if len(endpoints) > 0 {
 		b = b.WithEndpoints(launch.NewProtocolList(endpoints))
 	}
-	offers := toModelOffers(ch.Models)
+	offers := toModelOffers(ch.Models, nil)
 	if len(offers) > 0 {
 		b = b.WithOffers(launch.NewModelOfferList(offers), opt.None[launch.ModelID](), opt.None[launch.Effort]())
 	}
@@ -283,25 +285,31 @@ func (f *Facts) SetCaller(in assistantwire.LaunchCallerInput) {
 	}
 }
 
-// AddPairCatalog attaches the per-machine live/hydrated model catalog for one (runtime, channel) pair.
-func (f *Facts) AddPairCatalog(machine, runtime, channel string, known bool, supply proto.ChannelSupply) {
-	rt, rf := outcome.Unpack(launch.ParseRuntimeName(runtime))
-	ch, cf := outcome.Unpack(launch.ParseChannelName(channel))
-	if rf != nil || cf != nil || strings.TrimSpace(machine) == "" {
+// AddPairCatalog attaches the per-machine live/hydrated model catalog for one (runtime, channel) pair, with the
+// runtime's own model aliases: each offer takes the aliases that stand for it, and the ones pinned to no listed model
+// stay the runtime's to resolve.
+func (f *Facts) AddPairCatalog(pc assistantwire.LaunchPairCatalogInput) {
+	rt, rf := outcome.Unpack(launch.ParseRuntimeName(pc.Runtime))
+	ch, cf := outcome.Unpack(launch.ParseChannelName(pc.Channel))
+	if rf != nil || cf != nil || strings.TrimSpace(pc.Machine) == "" {
 		return
 	}
 	state := launch.CatalogStateUnknown()
-	if known {
+	if pc.Known {
 		state = launch.CatalogStateKnown()
 	}
-	po, pf := outcome.Unpack(launch.NewMachinePairOffer(rt, ch, state, launch.NewModelOfferList(toModelOffers(supply.Models))))
+	offers := toModelOffers(pc.Supply.Models, pc.ModelAliases)
+	po, pf := outcome.Unpack(launch.NewMachinePairOffer(rt, ch, state, launch.NewModelOfferList(offers)))
 	if pf != nil {
 		return
+	}
+	if own := toModelQueries(pc.RuntimeAliases); len(own) > 0 {
+		po = po.WithRuntimeAliases(launch.NewModelQueryList(own))
 	}
 	if f.pairOffers == nil {
 		f.pairOffers = map[string][]launch.MachinePairOffer{}
 	}
-	f.pairOffers[machine] = append(f.pairOffers[machine], po)
+	f.pairOffers[pc.Machine] = append(f.pairOffers[pc.Machine], po)
 }
 
 // MarkReadonlyUnsupported records a launcher whose node cannot enforce read-only.
@@ -418,7 +426,19 @@ func InspectFailure(f launch.Fail) assistantwire.LaunchFailureDetail {
 
 // --- Core -> Wire conversion helpers ---
 
-func toModelOffers(models []proto.ChannelModel) []launch.ModelOffer {
+// toModelQueries are names as model queries, in order, without the ones that are none.
+func toModelQueries(names []string) []launch.ModelQuery {
+	var out []launch.ModelQuery
+	for _, name := range names {
+		if q, qf := outcome.Unpack(launch.ParseModelQuery(name)); qf == nil {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// toModelOffers are models as offers; aliases (a name to the canonical ID it stands for) go to the offer they name.
+func toModelOffers(models []proto.ChannelModel, aliases map[string]string) []launch.ModelOffer {
 	if len(models) == 0 {
 		return nil
 	}
@@ -429,6 +449,15 @@ func toModelOffers(models []proto.ChannelModel) []launch.ModelOffer {
 			continue
 		}
 		b := launch.NewModelOfferBuilder(id)
+		var named []string
+		for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+			if aliases[alias] == m.Canonical {
+				named = append(named, alias)
+			}
+		}
+		if qs := toModelQueries(named); len(qs) > 0 {
+			b = b.WithAliases(launch.NewModelQueryList(qs))
+		}
 		if label, lf := outcome.Unpack(launch.ParseLabelText(m.Name)); lf == nil {
 			b = b.WithDisplayName(label)
 		}
@@ -468,6 +497,24 @@ func toModelOffers(models []proto.ChannelModel) []launch.ModelOffer {
 		}
 		if m.EffortWire != nil {
 			ew = toEffortWire(m.EffortWire.Via)
+			if len(m.EffortWire.Map) > 0 {
+				keys := make([]string, 0, len(m.EffortWire.Map))
+				for k := range m.EffortWire.Map {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				var mappings []launch.EffortModelMapping
+				for _, k := range keys {
+					eff, ef := outcome.Unpack(launch.ParseEffort(k))
+					mid, mf := outcome.Unpack(launch.ParseModelID(m.EffortWire.Map[k]))
+					if ef == nil && mf == nil {
+						mappings = append(mappings, launch.NewEffortModelMapping(eff, mid))
+					}
+				}
+				if len(mappings) > 0 {
+					b = b.WithEffortModels(launch.NewEffortModelList(mappings))
+				}
+			}
 		}
 		b = b.WithWire(tier, wireModel, ew)
 		offer, of := outcome.Unpack(b.Build())

@@ -26,40 +26,39 @@ import (
 
 const egoExtensionID = "ego"
 
-func egoConfig(l i18n.Lang) json.RawMessage {
-	t := func(key string) string { return i18n.T(l, "hub-browser.manifest_"+key) }
-	type field = map[string]any
-	machines, _ := json.Marshal(field{
-		"type": "array", "title": t("machines_title"), "description": t("machines_description"),
-		"items": field{"type": "string", "format": "machine", "x-os": []string{"darwin"}}, "uniqueItems": true,
-	})
-	confirm, _ := json.Marshal(field{
-		"type": "boolean", "title": t("confirm_title"), "description": t("confirm_description"), "default": false,
-	})
-	return json.RawMessage(`{"type":"object","properties":{"machines":` + string(machines) + `,"confirm":` + string(confirm) + `}}`)
+// egoConfigSchema is the settings form's canonical (English) schema; egoTranslations supplies zh-Hans/ja field text.
+func egoConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-browser.cfg_"+key) }
+	return json.RawMessage(`{"type":"object","properties":{` +
+		`"machines":{"type":"array","title":` + jsonString(ct("machines_title")) + `,"description":` + jsonString(ct("machines_description")) +
+		`,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true},` +
+		`"confirm":{"type":"boolean","title":` + jsonString(ct("confirm_title")) + `,"description":` + jsonString(ct("confirm_description")) + `,"default":false}}}`)
 }
 
-// egoManifest is the extension's manifest in English, with egoTranslations for the other languages.
+// egoManifest is the built-in Browser (ego lite) extension's manifest in English; egoTranslations carries its name
+// and description in the other languages. The Chinese text stays the zh-Hans translation.
 func egoManifest(h *Manager) *extension.Manifest {
 	items, _ := json.Marshal([]extension.ComputerItem{{ID: egoExtensionID, Name: "ego lite"}})
 	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: egoExtensionID,
-		Name: i18n.T(i18n.En, "hub-browser.manifest_name"), Version: h.version,
+		Name:        i18n.T(i18n.En, "hub-browser.manifest_name"),
+		Version:     h.version,
 		Description: i18n.T(i18n.En, "hub-browser.manifest_description"),
 		Homepage:    "https://lite.ego.app", Contributes: map[string]json.RawMessage{"browser": items},
-		Configuration: egoConfig(i18n.En), Node: builtinNode("machines")}
+		Configuration: egoConfigSchema(), Node: builtinNode("machines")}
 }
 
-// egoTranslations are the manifest's name, description and settings in every language but English.
+// egoTranslations are the manifest's name, description and settings-form text in every language but English.
 func egoTranslations() extension.Translations {
 	out := extension.Translations{}
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
-		t := func(key string) string { return i18n.T(l, "hub-browser.manifest_"+key) }
+		t := func(key string) string { return i18n.T(l, "hub-browser."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-browser.cfg_"+key) }
 		out[l] = &extension.Translation{
-			Name:        t("name"),
-			Description: t("description"),
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
 			Configuration: map[string]*extension.FieldText{
-				"machines": {Title: t("machines_title"), Description: t("machines_description")},
-				"confirm":  {Title: t("confirm_title"), Description: t("confirm_description")},
+				"machines": {Title: ct("machines_title"), Description: ct("machines_description")},
+				"confirm":  {Title: ct("confirm_title"), Description: ct("confirm_description")},
 			},
 		}
 	}

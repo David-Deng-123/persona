@@ -32,6 +32,8 @@ type Ports struct {
 	SecondOpinion SecondOpinionPort
 	// WebPublish is the web-publishing module's port (web_publish.go).
 	WebPublish WebPublishPort
+	// ReviewShares serves read-only external snapshot review queries (review_shares.go).
+	ReviewShares ReviewSharesPort
 }
 
 // TaskPort reads task/board/direction/metric state and weekly setup suggestions from the core.
@@ -89,9 +91,8 @@ type InboxPort interface {
 	SourceSyncFacts(ctx context.Context, now time.Time, lang string) []string
 }
 
-// LaterPort reads deferred questions and marks a question handled when its button is pressed.
+// LaterPort reads deferred questions.
 type LaterPort interface {
-	Handle(ctx context.Context, id string) (bool, error)
 	Rows(ctx context.Context, lang, web string, now time.Time, limit int) ([]BriefBoardRow, int)
 }
 

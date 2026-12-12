@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // codexArgs are app-server's own flags: the persona MCP server (its session is the conversation's key until the
@@ -81,6 +83,12 @@ func codexShell(launcher string) string { return codexShellWith(launcher, "app-s
 // codexShellWith is codexShell for another subcommand of the launcher's codex (`debug models`,
 // assistant_fallback_window.go).
 func codexShellWith(launcher, sub string) string {
+	if runtime.GOOS == "windows" {
+		if sub != "" {
+			return powerShellCodexPrelude + launcher + " " + sub
+		}
+		return powerShellCodexPrelude + launcher
+	}
 	return `__persona_args=("$@")
 function __persona_codex {
   if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then
@@ -108,6 +116,28 @@ func (n *Node) spawnCodex(id, cwd, launcher string, resume, spare bool, options 
 // codexAssistantCommand is the command that runs the Codex assistant's app-server with launcher in shell.
 func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exec.Cmd {
 	env := identity.Environment(withoutEnv(os.Environ(), []string{categoriesEnv}), "PERSONA_ASSISTANT=1")
+	if runtime.GOOS == "windows" {
+		command := n.launcherForScript(launcher) + " app-server"
+		if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
+			catalog, _ := n.codexCatalogFor(provider)
+			managed := managedEnv(provider)
+			prefix := launchArgv("codex", nil, provider.Args, launcherDefaultEffort(provider), provider.Model, managed, catalog)
+			args = append(append(prefix[1:], args...), "app-server")
+			env = identity.Environment(withoutEnv(env, envClearFor(provider)), managed...)
+			command = "& 'codex'"
+			env = append(env, powerShellManagedEnvironment(managed))
+		}
+		line := command + localShellArgs(args)
+		if launcher == "codex" {
+			line = powerShellCodexCommand(command, args)
+		}
+		if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
+			line = powerShellCodexCommand(command, args)
+		}
+		cmd := exec.Command(shell, "-NoLogo", "-NonInteractive", "-Command", powerShellProcessScript(line))
+		cmd.Env = withOpGuardEnv(env, n.dir)
+		return cmd
+	}
 	var script string
 	if provider, ok := n.managedLauncher(launcher); ok && provider.AgentType() == "codex" {
 		catalog, _ := n.codexCatalogFor(provider)
@@ -135,6 +165,7 @@ func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exe
 	} else {
 		script = codexShell(n.launcherForScript(launcher))
 	}
+
 	cmd := exec.Command(shell, append([]string{shellFlag(shell), script, "persona"}, args...)...)
 	cmd.Env = withOpGuardEnv(env, n.dir)
 	return cmd
@@ -188,6 +219,13 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	compaction := n.assistantCompactionPolicy(launcher, cwd, "", execution)
 	args, personaMCPOnly := n.codexAssistantArgs(key, n.dir, cwd, compaction.codexLimit())
+	var writePolicy proto.AssistantWriteBoundary
+	if agent == "codex" && procOrigin != originInbox {
+		writePolicy = n.assistantWriteLaunchPolicy(context.Background(), execution)
+		if !writePolicy.IsZero() {
+			args = append(args, n.codexBoundaryArgs(key)...)
+		}
+	}
 	if instructions := n.assistantCompactInstructions(id); instructions != "" {
 		args = append(args, codexCompactPromptArgs(instructions)...)
 	}
@@ -214,7 +252,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	// process, and a hot update hands it to the next one instead of stopping it.
 	var runner *runnerProcess
 	var proc atomic.Pointer[assistantProc]
-	if runner, err = n.prepareCodexRunner(key, agent); err != nil {
+	if runner, err = n.prepareCodexRunner(key, id, agent); err != nil {
 		return nil, err
 	}
 	defer runner.abort()
@@ -222,6 +260,12 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, n.gateProxyAddr())
 	cmd.Env = identity.Environment(cmd.Env, gateEnv...)
 	cmd.Env = identity.Environment(cmd.Env, modelSourceEnvironment(sourceSession(assistantModelSource(execution), id), n.bin)...)
+	if agent == "codex" {
+		cmd, err = n.confineCodexStart(writePolicy, cwd, cmd)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	msysCmdLine(cmd)
 	instructions := instructionsDigest(cwd)
@@ -241,7 +285,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		stderrDone: make(chan struct{}),
 		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
 		instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin,
-		pidStart: assistantPIDStart(cmd)}
+		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
 	proc.Store(p)
 	c := &codexConn{n: n, p: p, key: key, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
 		nameGates: nameGates, resumeSource: source}

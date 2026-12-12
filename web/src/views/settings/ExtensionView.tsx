@@ -9,7 +9,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ApiError, credentialOwner, errorText, getToken, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
 import { browserStorage } from "../../lib/compatibility";
-import { BASE } from "../../lib/base";
+import { BASE, stripBase } from "../../lib/base";
 import type { ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { extIdOf } from "../../lib/extension-api";
 import { openLink } from "../../lib/links";
@@ -21,7 +21,7 @@ import {
 import { takeOverlayEntry, withoutOverlayState } from "../../lib/back-close";
 import { navigate } from "../../lib/router";
 import { isResumed } from "../../lib/reconnect";
-import { appSocketReady, onAppSocket, onHubEvent } from "../../lib/store";
+import { appSocketReady, onAppSocket, onHubEvent, useStore } from "../../lib/store";
 import { wideView } from "../../lib/code-view";
 import { applySetAction, evalBindableBoolean } from "../../lib/view-expr";
 import { INERT, sectionVisible, ViewSections, type ViewHandlers } from "../extensions/ViewBody";
@@ -31,14 +31,12 @@ import { keepLoaded, patchView } from "../../lib/code-review";
 import { KeysHelp, ReviewBar, ReviewKeys, ReviewProvider, ReviewToolbar, reviewing } from "../extensions/DiffReview";
 import { Icon } from "../../ui/icons";
 import { Tabs as SharedTabs } from "../../ui/Tabs";
-import { getState, useStore } from "../../lib/store";
 import { canTryUIStream } from "../../lib/extension-ui-stream-gate";
 import { lazyPage } from "../../lib/lazy-page";
 import { PageBoundary } from "../PageBoundary";
 import { sendDraft } from "../../lib/drafts";
-import { conversationPage } from "../../lib/conversation-page";
-import { feedCacheScope, mainConversationMachine } from "../../lib/feed-cache";
-import { chosenManager, defaultKnown, defaultManager, messageManager, otherManager, useKnownDefault, useLinkManager } from "../../lib/manager-choice";
+import { feedCacheScope } from "../../lib/feed-cache";
+import { defaultKnown, defaultManager, messageManager, otherManager, useKnownDefault, useLinkManager } from "../../lib/manager-choice";
 import { clearKeptState, keepState, keepView, NATIVE_UI_VERSION, readKeptState, readKeptView, secretFieldValues } from "../../lib/extension-view-cache";
 import type { UIRowControl } from "../../lib/extension-ui-v6";
 import { ExtensionSetupNotice } from "./ExtensionSetupNotice";
@@ -48,8 +46,9 @@ import { HEALTH_INTAKE_UI, STRENGTH_EVENT } from "../../lib/health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "../../lib/subscriptions-ui";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
 
-const inputClass =
-  "h-8 w-full rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const fieldBaseClass =
+  "h-8 rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const inputClass = `w-full ${fieldBaseClass}`;
 
 /**
  * Draws again while the view is on screen (docs/extensions/extensions.md "Refresh"): `delay` ms after it was last drawn, never while the
@@ -195,9 +194,11 @@ type ExtensionUIProps = Parameters<typeof LegacyExtensionUI>[0] & {
    *  it again (lib/extension-view-cache.ts). */
   remember?: boolean;
   webBundlePlace?: Pick<UIPlace, "web_bundle" | "fallback_ui" | "icon" | "nav_icon_url">;
+  /** Called by a custom Web bundle page when its authorized sandbox host enters or leaves active full-viewport mode. */
+  onFullViewport?: (active: boolean) => void;
 };
 
-export function ExtensionUI({ client, manager, webBundlePlace, ...props }: ExtensionUIProps) {
+export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, ...props }: ExtensionUIProps) {
   const defaultId = useKnownDefault();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "offline");
   const explicit = client?.managerId ?? manager;
@@ -221,6 +222,7 @@ export function ExtensionUI({ client, manager, webBundlePlace, ...props }: Exten
             fallbackUi={webBundlePlace.fallback_ui}
             icon={webBundlePlace.icon}
             navIconUrl={webBundlePlace.nav_icon_url}
+            onFullViewport={onFullViewport}
             onSwitchToFallback={(page) => navigate(pageHref(props.extension, page))}
             onOpenReviewSession={(sid, mid) => { if (mid) navigate({ name: "session", mid, sid }); }}
           />
@@ -862,7 +864,6 @@ export function LegacyExtensionUI({
       if (r.settings) openOwnExtensionSettings(extension, actionOwner, r.settings, client);
       // the subscription pages' Set Up with … (persona://ask): the text to the assistant's main conversation, which opens
       if (r.ask) askAssistant(r.ask, actionOwner);
-      // an extension's own quick prompt (persona://compose?prompt=<id>&text=<text>): into the main composer, not sent
       if (r.compose) composeAssistant(r.compose);
       if (r.push) push(r.push);
       if (r.pop) pop();
@@ -1213,7 +1214,7 @@ function SearchFilterBar({
           value={filterValue}
           disabled={!!busy}
           onChange={(e) => onFilter(e.target.value)}
-          className={cx(inputClass, "w-auto max-w-[200px] shrink-0")}
+          className={cx(fieldBaseClass, "w-auto max-w-[200px] shrink-0")}
         >
           {filter.choices.map((c) => (
             <option key={c.value} value={c.value}>
@@ -1303,18 +1304,7 @@ export function askAssistant(text: string, assistantId: string) {
     .catch((e: unknown) => toast(t("settings-extensionview.action_failed", { error: errorText(e) }), "error"));
 }
 
-/** Puts one of an extension's quick prompts in the assistant's main composer, without sending it: the main
- *  conversation opens on the computer it really runs on (main_machine_id, lib/feed-cache.ts), or the
- *  new-conversation page when there is none yet, and the owner sends when ready. */
 export function composeAssistant(text: string) {
-  const a = getState().assistant;
-  const machine = mainConversationMachine(a);
-  if (a?.main && machine) {
-    sendDraft(`${machine}/${a.main}`, { type: "replace", text });
-    navigate(conversationPage(a.main, machine, chosenManager() ?? undefined));
-    return;
-  }
   sendDraft("persona-new", { type: "replace", text });
-  const onStarter = typeof location !== "undefined" && (location.pathname === "/persona/new" || (location.pathname === "/persona" && !a?.main));
-  if (!onStarter) navigate("/persona/new");
+  if (stripBase(location.pathname) !== "/persona/new") navigate("/persona/new");
 }

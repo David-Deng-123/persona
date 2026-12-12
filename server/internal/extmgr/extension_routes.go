@@ -55,9 +55,9 @@ type ExtensionDetail struct {
 	// docs/extensions/extensions.md "Programs that run on computers"): the apps show that program's state on each (Nodes) in the
 	// field's rows.
 	NodeMachines string `json:"node_machines,omitempty"`
-	// SecretsCleared are the secrets this change deleted (PUT …/-/config of the voice extension moving its address to
-	// another host deletes its key, docs/extensions/extensions.md "Built-in voice extension"; a line in Warnings says so too). An
-	// error answer carries it too when they went before the configuration could not be saved.
+	// SecretsCleared are the secrets this change deleted (PUT …/-/config moving a direct usage source's address to
+	// another host deletes its key, docs/extensions/extensions.md "Usage extensions"). An error answer carries it too when they
+	// went before the configuration could not be saved.
 	SecretsCleared []string `json:"secrets_cleared,omitempty"`
 	// SecretUsers: for a secret provider, the other extensions' secrets that hold its references (secret_refs.go).
 	SecretUsers []SecretUserView `json:"secret_users,omitempty"`
@@ -461,10 +461,13 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			// Defer the separate choice until the config save is accepted.
 			in.Config, meetings = volcConfigDraft(in.Config)
 		}
-		// Only an opted-in full editor may change entry lists. An immediate save can explicitly preserve them while
-		// still receiving the opted-in detail; older full-config drafts always preserve the hub's current arrays.
-		preserveLists := r.URL.Query().Get("entry_lists") != "1" || r.URL.Query().Get("preserve_entries") == "1"
-		cleared, err := reg.SaveConfig(r.Context(), p.Record.ID, in.Config, actor(r), preserveLists, revision)
+		// Only an opted-in full editor may change entry lists (entry_lists=1) or plain object lists (object_lists=1).
+		// An immediate save can explicitly preserve both while still receiving the opted-in detail; older full-config
+		// drafts always preserve the hub's current arrays.
+		preserveEntries := r.URL.Query().Get("preserve_entries") == "1"
+		preserveLists := r.URL.Query().Get("entry_lists") != "1" || preserveEntries
+		preserveObjects := r.URL.Query().Get("object_lists") != "1" || preserveEntries
+		cleared, err := reg.SaveConfigPreserving(r.Context(), p.Record.ID, in.Config, actor(r), preserveLists, preserveObjects, revision)
 		if err != nil {
 			var fe *extension.FieldError
 			if errors.As(err, &fe) {
@@ -515,9 +518,6 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		d := ps().detail(r.Context(), p)
 		if len(cleared) > 0 {
 			d.SecretsCleared = cleared
-			if ps().isVoiceProvider(p) {
-				d.Warnings = append(slices.Clone(d.Warnings), i18n.T(h.contextLang(r.Context()), "hub-voice_extension.key_cleared"))
-			}
 		}
 		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
@@ -544,7 +544,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		}
 		if err := set(); err != nil {
 			code := "invalid_secret"
-			if errors.As(err, new(keyNeedsURLError)) { // the voice extension's key is for an address (voice_extension.go)
+			if errors.As(err, new(keyNeedsURLError)) { // a direct usage source's key is for its address (extension_usage_query.go)
 				code = "needs_url"
 			}
 			if writeSettingsCheckError(w, r, err) {
@@ -724,8 +724,8 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			hp = ps().get(id)
 		}
 		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/extensions/"+id)
-		// /transcription/ is the manager's only (transcription.go): a meeting's audio never comes from an app.
-		if hp == nil || hp.proxy == nil || hp.proc == nil || strings.HasPrefix(rest, "/-/") || transcriptionPath(rest) {
+		// /transcription/ and /meeting-audio/ are the manager's only: meeting audio never comes from an app.
+		if hp == nil || hp.proxy == nil || hp.proc == nil || strings.HasPrefix(rest, "/-/") || transcriptionPath(rest) || meetingAudioPath(rest) {
 			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
 			return
 		}

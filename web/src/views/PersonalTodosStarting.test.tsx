@@ -4,8 +4,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("./settings/assistant-modules", async (original) => ({
-  ...(await original<typeof import("./settings/assistant-modules")>()),
+vi.mock("../lib/settings/manager-modules", async (original) => ({
+  ...(await original<typeof import("../lib/settings/manager-modules")>()),
   getAssistantModules: vi.fn(),
   setAssistantModuleState: vi.fn(),
   restartManager: vi.fn(),
@@ -16,14 +16,18 @@ vi.mock("../lib/store", async (original) => ({
   reconnectNow: vi.fn(),
   refreshAssistant: vi.fn(async () => {}),
 }));
+vi.mock("../lib/managers", async (original) => ({
+  ...(await original<typeof import("../lib/managers")>()),
+  loadRoster: vi.fn(async () => {}),
+}));
 import { t } from "../i18n";
 import { forgetModuleSwitches, moduleSwitchedOff } from "../core/module-switch";
 import { setModuleSwitchedOff } from "../core/module-switch-write";
 import { ApiError } from "../lib/api";
+import { loadRoster } from "../lib/managers";
 import { reconnectNow } from "../lib/store";
-import { isPersonalTodosExplicitlyDisabled, resetPersonalTodosExplicitlyDisabledForTest } from "../lib/todos-split";
 import { PersonalTodosStarting } from "./PersonalTodosStarting";
-import { getAssistantModules, restartManager, setAssistantModuleState, type AssistantModulesView } from "./settings/assistant-modules";
+import { getAssistantModules, restartManager, setAssistantModuleState, type AssistantModulesView } from "../lib/settings/manager-modules";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -36,7 +40,6 @@ const click = (text: string) => act(() => [...host.querySelectorAll("button")].f
 beforeEach(() => {
   localStorage.clear();
   forgetModuleSwitches();
-  resetPersonalTodosExplicitlyDisabledForTest();
   vi.useFakeTimers();
   host = document.createElement("div");
   document.body.append(host);
@@ -46,20 +49,37 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   forgetModuleSwitches();
-  resetPersonalTodosExplicitlyDisabledForTest();
   localStorage.clear();
   vi.useRealTimers();
   vi.resetAllMocks();
 });
 
 describe("PersonalTodosStarting", () => {
-  it("turns Personal To-dos on in one step: saved, the assistant restarted, then the page asked for", async () => {
+  it("opens Personal To-dos on the selected assistant even when another module needs a restart", async () => {
+    modules.mockResolvedValueOnce(view({}));
+    act(() => root.render(<PersonalTodosStarting targetManager="personal-manager" />));
+    await flush();
+    vi.mocked(setAssistantModuleState).mockResolvedValueOnce(view({
+      enabled: ["personal-todos"], loaded: ["personal-todos"], disabled: ["cold-module"], restart_required: true,
+    }));
+    click(t("todos-split.turn_on"));
+    await flush();
+    expect(setAssistantModuleState).toHaveBeenCalledWith("personal-manager", "personal-todos", "enabled");
+    expect(loadRoster).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain(t("todos-split.checking"));
+    expect(restartManager).not.toHaveBeenCalled();
+    expect(reconnectNow).not.toHaveBeenCalled();
+  });
+
+  it("restarts an older assistant when its receipt does not list Personal To-dos as loaded", async () => {
     modules.mockResolvedValueOnce(view({}));
     act(() => root.render(<PersonalTodosStarting />));
     await flush();
     expect(phase()).toBe("off");
     expect(host.textContent).toContain(t("todos-split.off_title"));
-    vi.mocked(setAssistantModuleState).mockResolvedValueOnce(view({ enabled: ["personal-todos"], restart_required: true }));
+    vi.mocked(setAssistantModuleState).mockResolvedValueOnce(view({
+      enabled: ["personal-todos"], loaded: ["another-module"], restart_required: true,
+    }));
     vi.mocked(restartManager).mockResolvedValueOnce({ ok: true, manager: "assistant" });
     // offline while it restarts, then up with the module
     modules.mockRejectedValueOnce(new ApiError(503, "offline", { code: "assistant_offline" })).mockResolvedValueOnce(view({ enabled: ["personal-todos"], loaded: ["personal-todos"] }));
@@ -100,6 +120,16 @@ describe("PersonalTodosStarting", () => {
     expect(host.textContent).toContain(t("settings-labs.manager_restart_err_quiesced"));
   });
 
+  it("offers a retry if the assistant loads the module but discovery never shows it", async () => {
+    modules.mockResolvedValueOnce(view({ enabled: ["personal-todos"], loaded: ["personal-todos"] }));
+    act(() => root.render(<PersonalTodosStarting />));
+    await flush();
+    expect(phase()).toBe("starting");
+    await act(() => vi.advanceTimersByTimeAsync(90_000));
+    expect(phase()).toBe("failed");
+    expect(host.textContent).toContain(t("todos-split.retry"));
+  });
+
   it("tells an assistant too old for it to update", async () => {
     modules.mockRejectedValueOnce(new ApiError(404, "not found", {}));
     act(() => root.render(<PersonalTodosStarting />));
@@ -126,14 +156,13 @@ describe("PersonalTodosStarting", () => {
     expect(restartManager).not.toHaveBeenCalled();
   });
 
-  it("clears browser-local hide on turnOn and syncs explicit disabled state from getAssistantModules", async () => {
+  it("offers Turn On for an explicitly disabled module and clears the browser hide on enable", async () => {
     setModuleSwitchedOff("personal-todos", true);
     modules.mockResolvedValueOnce(view({ disabled: ["personal-todos"], loaded: [] }));
     act(() => root.render(<PersonalTodosStarting />));
     await flush();
 
     expect(phase()).toBe("off");
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(true);
 
     vi.mocked(setAssistantModuleState).mockResolvedValueOnce(view({ enabled: ["personal-todos"], restart_required: true }));
     vi.mocked(restartManager).mockResolvedValueOnce({ ok: true, manager: "assistant" });
@@ -142,7 +171,6 @@ describe("PersonalTodosStarting", () => {
     click(t("todos-split.turn_on"));
     await flush();
     expect(moduleSwitchedOff("personal-todos")).toBe(false);
-    expect(isPersonalTodosExplicitlyDisabled("assistant")).toBe(false);
     expect(restartManager).toHaveBeenCalled();
   });
 

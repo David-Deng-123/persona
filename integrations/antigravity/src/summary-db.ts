@@ -24,7 +24,13 @@ const NON_INTERACTIVE = 2;
 export interface TranscriptHeadStep {
   type?: unknown;
   source?: unknown;
+  content?: unknown;
 }
+
+// ORCA_WORKER_PREAMBLE opens the first prompt of every worker an Orca coordinator dispatches (Orca's orchestration).
+// Such a conversation reports to its coordinator, so the row lists it as a subagent (docs/integrations/orca.md
+// "Mapping", #25242).
+export const ORCA_WORKER_PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
 
 export interface RawSummaryRow {
   conversation_id: string;
@@ -84,6 +90,24 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
       type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" ||
       (type === "USER_INPUT" && Boolean(source) && source !== "USER_EXPLICIT" && source !== "SYSTEM")
     );
+  }
+  return false;
+}
+
+// USER_REQUEST_TAG wraps a prompt typed into agy as its transcript stores it: "<USER_REQUEST>\n<the prompt>…" (#25337).
+const USER_REQUEST_TAG = "<USER_REQUEST>";
+
+// isOrcaWorkerHead: the conversation's first prompt is Orca's dispatch preamble, bare or inside agy's USER_REQUEST tag.
+export function isOrcaWorkerHead(steps: readonly unknown[] | null | undefined): boolean {
+  if (!Array.isArray(steps)) return false;
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    const typed = step as TranscriptHeadStep;
+    if (String(typed.type || "").trim().toUpperCase() !== "USER_INPUT") continue;
+    if (typeof typed.content !== "string") return false;
+    let text = typed.content.trimStart();
+    if (text.startsWith(USER_REQUEST_TAG)) text = text.slice(USER_REQUEST_TAG.length).trimStart();
+    return text.startsWith(ORCA_WORKER_PREAMBLE);
   }
   return false;
 }
@@ -149,8 +173,29 @@ export function summaryFileSignature(target: string): string {
   }
 }
 
+interface SummaryDbStat {
+  id: string;
+  exists: boolean;
+  stamp: string;
+}
+
+function statSummaryDb(dbPath: string): SummaryDbStat {
+  let id = "";
+  let exists = false;
+  let dbSig = "-";
+  try {
+    const s = statSync(dbPath, { bigint: true });
+    id = `${s.dev}:${s.ino}`;
+    exists = true;
+    dbSig = `${id}:${s.size}:${s.mtimeNs}`;
+  } catch {
+    // Missing or unreadable DB keeps default sentinel signature.
+  }
+  return { id, exists, stamp: `${dbSig}|wal:${summaryFileSignature(`${dbPath}-wal`)}` };
+}
+
 export function summaryStamp(dbPath: string): string {
-  return `${summaryFileSignature(dbPath)}|wal:${summaryFileSignature(`${dbPath}-wal`)}`;
+  return statSummaryDb(dbPath).stamp;
 }
 
 function shapedRow(row: RawSummaryRow): SummaryStateRow {
@@ -215,10 +260,11 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
     probeStmt = undefined;
     modeStmt = undefined;
     identity = undefined;
+    modes.clear();
   }
 
-  function connection(): DatabaseSync | undefined {
-    const { id, exists } = fileIdentity();
+  function connection(prefetched?: { id: string; exists: boolean }): DatabaseSync | undefined {
+    const { id, exists } = prefetched ?? fileIdentity();
     if (!exists) {
       closeConnection();
       return undefined;
@@ -259,14 +305,15 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
     }
   }
 
-  function states(): Map<string, SummaryStateRow> {
-    const stamp = summaryStamp(dbPath);
+  function states(prefetched?: SummaryDbStat): Map<string, SummaryStateRow> {
+    const info = prefetched ?? statSummaryDb(dbPath);
+    const stamp = info.stamp;
     if (snapshot && stamp === snapshotStamp) {
       stats.cacheHits++;
       return snapshot;
     }
     try {
-      const conn = connection();
+      const conn = connection(info);
       if (!conn || !allStmt) {
         snapshot = new Map();
         snapshotStamp = stamp;
@@ -292,9 +339,9 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
     return undefined;
   }
 
-  function probe(): void {
+  function probe(prefetched?: { id: string; exists: boolean }): void {
     try {
-      const conn = connection();
+      const conn = connection(prefetched);
       if (conn && probeStmt) {
         probeStmt.get();
         stats.probes++;
@@ -306,8 +353,9 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
   }
 
   function checkedStates(): Map<string, SummaryStateRow> {
-    const map = states();
-    probe();
+    const info = statSummaryDb(dbPath);
+    const map = states(info);
+    probe(info);
     return map;
   }
 
@@ -355,6 +403,7 @@ export function createSummaryStateStore(dbPath: string): SummaryStateStore {
   function invalidate(): void {
     snapshot = undefined;
     snapshotStamp = undefined;
+    modes.clear();
   }
 
   function close(): void {

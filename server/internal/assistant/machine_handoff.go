@@ -310,7 +310,7 @@ func (s *Service) advanceMachineHandoff(ctx context.Context, st machineHandoffSt
 func finishMachineHandoffItem(item *assistantwire.MachineHandoffItem, h *TodoContextHandoff, code string) {
 	item.AttemptUntil = time.Time{}
 	if h != nil && h.DeliveryStatus == handoffDeliveryAccepted {
-		item.State, item.TargetSessionID = assistantwire.MachineHandoffItemStateMoved, wireids.SessionID(h.TargetSession)
+		item.State, item.TargetSessionID = assistantwire.MachineHandoffItemStateMoved, h.TargetSession
 		return
 	}
 	if code == "prior_unconfirmed" || code == "interrupted" && h == nil ||
@@ -322,7 +322,7 @@ func finishMachineHandoffItem(item *assistantwire.MachineHandoffItem, h *TodoCon
 	switch code {
 	case "source_changed", "todo_not_found":
 		item.Reason = assistantwire.MachineHandoffReasonAgentChanged
-	case "safety_refusal", "unresolved_approval", "handoff_in_progress", "handoff_blocked":
+	case "unresolved_approval", "handoff_in_progress", "handoff_blocked":
 		item.Reason = assistantwire.MachineHandoffReasonAgentNeedsAttention
 	case "workspace_not_quiescent":
 		item.Reason = assistantwire.MachineHandoffReasonSourceUnavailable

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -16,6 +18,7 @@ func (h *Hub) adminArtifactRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/artifacts", h.adminListArtifacts)
 	mux.HandleFunc("PUT /api/v1/admin/artifacts/pause", h.adminSetArtifactsPause)
 	mux.HandleFunc("POST /api/v1/admin/artifacts/{id}/revoke", h.adminRevokeArtifact)
+	mux.HandleFunc("POST /api/v1/admin/artifacts/{id}/permanent-delete", h.adminPermanentDeleteArtifact)
 }
 
 // adminArtifactDTO intentionally omits url, token, token_hash, and token_sealed:
@@ -42,6 +45,9 @@ type adminArtifactDTO struct {
 	RevokedReason     string     `json:"revoked_reason,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
+	// The page's stored data in total (#26565); administrators never see its keys or values.
+	StateBytes    int64 `json:"state_bytes"`
+	StateKeyCount int   `json:"state_key_count"`
 }
 
 type adminArtifactsListResponse struct {
@@ -54,6 +60,8 @@ type adminArtifactsListResponse struct {
 	PauseUpdatedAt *time.Time            `json:"pause_updated_at"`
 	StorageBytes   int64                 `json:"storage_bytes"`
 	BlobCount      int64                 `json:"blob_count"`
+	StateBytes     int64                 `json:"state_bytes"`
+	StateKeyCount  int64                 `json:"state_key_count"`
 	Limits         ArtifactsLimitsConfig `json:"limits"`
 	Artifacts      []adminArtifactDTO    `json:"artifacts"`
 }
@@ -67,7 +75,16 @@ type adminArtifactsPauseResponse struct {
 type adminArtifactRevokeResponse struct {
 	ArtifactID string `json:"artifact_id"`
 	Status     string `json:"status"`
+	Revision   int64  `json:"revision"`
 	Reason     string `json:"reason"`
+}
+
+type adminArtifactPermanentDeleteResponse struct {
+	ArtifactID          string `json:"artifact_id"`
+	Deleted             bool   `json:"deleted"`
+	Reason              string `json:"reason"`
+	AuditID             string `json:"audit_id"`
+	NotifiedCredentials int    `json:"notified_credentials"`
 }
 
 func (h *Hub) adminListArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +108,7 @@ func (h *Hub) adminListArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storageBytes, blobCount, _ := s.ArtifactBlobStorageStats(ctx)
+	stateBytes, stateKeys, _ := s.ArtifactStateHubTotals(ctx)
 
 	labelBySub := map[string]string{}
 	if auth := h.ownerAuthStore(); auth != nil && h.hubID() != "" {
@@ -133,6 +151,8 @@ func (h *Hub) adminListArtifacts(w http.ResponseWriter, r *http.Request) {
 			RevokedReason:     row.RevokedReason,
 			CreatedAt:         row.CreatedAt,
 			UpdatedAt:         row.UpdatedAt,
+			StateBytes:        row.StateBytes,
+			StateKeyCount:     row.StateKeys,
 		})
 	}
 
@@ -160,6 +180,8 @@ func (h *Hub) adminListArtifacts(w http.ResponseWriter, r *http.Request) {
 		PauseUpdatedAt: pauseUpdatedAt,
 		StorageBytes:   storageBytes,
 		BlobCount:      blobCount,
+		StateBytes:     stateBytes,
+		StateKeyCount:  stateKeys,
 		Limits:         h.artifactLimits(),
 		Artifacts:      out,
 	})
@@ -244,7 +266,7 @@ func (h *Hub) adminRevokeArtifact(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	artID := r.PathValue("id")
-	err := s.AdminRevokeArtifact(ctx, h.hubID(), artID, sess.IDHash, reason, time.Now().UTC())
+	rev, err := s.AdminRevokeArtifactWithRevision(ctx, h.hubID(), artID, sess.IDHash, reason, time.Now().UTC())
 	if errors.Is(err, db.ErrArtifactNotFound) {
 		h.artifactErr(w, r, http.StatusNotFound, "not_found", "artifacts.not_found")
 		return
@@ -253,9 +275,113 @@ func (h *Hub) adminRevokeArtifact(w http.ResponseWriter, r *http.Request) {
 		h.artifactErr(w, r, http.StatusInternalServerError, "unavailable", "artifacts.unavailable")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, adminArtifactRevokeResponse{
 		ArtifactID: artID,
 		Status:     "revoked",
+		Revision:   rev,
 		Reason:     reason,
 	})
+}
+
+func (h *Hub) adminPermanentDeleteArtifact(w http.ResponseWriter, r *http.Request) {
+	if h.memberRefuses(w) {
+		return
+	}
+	sess, ok := h.adminSession(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		ExpectedRevision int64  `json:"expected_revision"`
+		Reason           string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil || in.ExpectedRevision <= 0 {
+		h.artifactErr(w, r, http.StatusBadRequest, "invalid_request", "artifacts.invalid_request")
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" || len(reason) > 500 {
+		h.artifactErr(w, r, http.StatusBadRequest, "reason_required", "artifacts.admin_delete_reason_required")
+		return
+	}
+	s, ok := h.artifactStore()
+	if !ok {
+		h.artifactErr(w, r, http.StatusServiceUnavailable, "unavailable", "artifacts.unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	artID := r.PathValue("id")
+	res, err := s.AdminPermanentDeleteArtifact(ctx, h.hubID(), artID, in.ExpectedRevision, sess.IDHash, reason, time.Now().UTC())
+	if err != nil {
+		h.writeArtifactMutationErr(w, r, err)
+		return
+	}
+	h.clearArtifactViews(res.ArtifactID)
+	for _, draft := range res.RevokedDrafts {
+		h.notifyArtifactDraftSettled(draft, "withdrawn", "", 0, false, "", nil)
+	}
+	notified := h.notifyArtifactDeletedByAdmin(ctx, s, res.OwnerSubject, res.ArtifactID, res.Title, reason)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, adminArtifactPermanentDeleteResponse{
+		ArtifactID:          res.ArtifactID,
+		Deleted:             true,
+		Reason:              reason,
+		AuditID:             strconv.FormatInt(res.AuditID, 10),
+		NotifiedCredentials: notified,
+	})
+}
+
+func (h *Hub) notifyArtifactDeletedByAdmin(ctx context.Context, s *db.DB, ownerSubject, artifactID, title, reason string) int {
+	if s == nil || ownerSubject == "" {
+		return 0
+	}
+	creds, err := s.ArtifactOwnerActiveCredentials(ctx, h.hubID(), ownerSubject)
+	if err != nil || len(creds) == 0 {
+		return 0
+	}
+	allowed := make(map[string]bool, len(creds))
+	for _, cid := range creds {
+		if cid != "" {
+			allowed[cid] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return 0
+	}
+	build := func(l i18n.Lang) map[string]any {
+		alertTitle := i18n.T(l, "artifacts.admin_deleted_title")
+		var body string
+		if strings.TrimSpace(title) != "" {
+			body = i18n.T(l, "artifacts.admin_deleted_body", i18n.Args{
+				"title":  i18n.Verbatim(title),
+				"reason": i18n.Verbatim(reason),
+			})
+		} else {
+			body = i18n.T(l, "artifacts.admin_deleted_body_untitled", i18n.Args{
+				"reason": i18n.Verbatim(reason),
+			})
+		}
+		return map[string]any{
+			"aps": map[string]any{
+				"alert": map[string]any{"title": alertTitle, "body": body},
+				"sound": "default",
+			},
+			"kind":        "artifact_deleted_by_admin",
+			"artifact_id": artifactID,
+		}
+	}
+	if h.push != nil {
+		policy := pushPolicy{
+			kind:   kindAlert,
+			level:  assistantwire.LevelP0,
+			system: true,
+		}
+		h.push.sendFromPolicy("", policy, build, "artifact_delete:"+artifactID, nil, quietNone, func(d Device) bool {
+			return d.CredentialID != "" && allowed[d.CredentialID]
+		}, nil)
+	}
+	h.notifyWSForCredentials("artifact_deleted_by_admin", build, allowed)
+	return len(allowed)
 }

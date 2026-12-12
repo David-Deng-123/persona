@@ -179,7 +179,7 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		if t.Done != "" {
 			if open != nil {
 				// The user's reply is evidence for the settle pass, not a filing (inbox_owner_response.go).
-				if deferred, moved := b.deferOwnerReply(open, t); deferred {
+				if deferred, moved := b.deferOwnerReply(open, t, now); deferred {
 					if moved && !containsItem(changed, open) {
 						changed = append(changed, open)
 					}
@@ -399,8 +399,14 @@ func (b *inboxBook) settleThing(open *InboxItem, t connector.InboxThing, now tim
 	b.roundWrite(open)
 	if t.ThreadState != "" && open.Connector != nil {
 		open.Connector.ThreadState = t.ThreadState
+		open.Connector.HeadOID = t.HeadOID
 	}
 	if t.Done == connector.DoneReplied {
+		replyAt := now
+		if t.OwnerResponse != nil && !t.OwnerResponse.At.IsZero() && !t.OwnerResponse.At.After(now) {
+			replyAt = t.OwnerResponse.At
+		}
+		b.noteOwnerChatActive(open, replyAt, now)
 		b.noteSelfReplied(open, now)
 		open.done(now, t.Done)
 		if replaceableReplyDraft(open, currentSuggestion(open)) {
@@ -434,6 +440,7 @@ func moveCount(t connector.InboxThing) int {
 func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	it.Kind, it.Title, it.Sender, it.Preview, it.Context = t.Kind, t.Title, t.Sender, t.Preview, t.Context
 	it.UpdatedAt, it.Last, it.Rules = t.At, t.Last, t.Rules
+	it.lastText, it.lastTextOf = cleanExternalText(t.LastText, inboxLastTextMax), t.Last
 	// A connector may use the existing document block while it is still a
 	// generic connector source (lark-cli does this for read-only comments). The
 	// generic connector block remains present for source/thread bookkeeping, but
@@ -450,7 +457,7 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	if it.Connector != nil && it.Connector.ReleaseEntity.Key() != "" {
 		release = it.Connector.ReleaseEntity // a stable source thread cannot be reassigned to another release
 	}
-	it.Connector = &InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
+	it.Connector = &InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, HeadOID: t.HeadOID, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
 		PreviewMedia: t.PreviewMedia, Avatar: thingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
 	if ch, ok := t.Channel.Usable(); ok {
 		it.Connector.Channel = &ch

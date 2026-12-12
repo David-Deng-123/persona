@@ -160,11 +160,20 @@ func TestIMessageManifestAvoidsLegacyConnectorPath(t *testing.T) {
 	if m == nil {
 		t.Fatal("expected imessage manifest")
 	}
-	if strings.Contains(m.Description, "Settings › Connectors › Messages") {
+	if strings.Contains(m.Description, "设置 › 连接器 › 信息") {
 		t.Fatalf("manifest description still hardcodes legacy path: %q", m.Description)
 	}
+	// The manifest's canonical text is English (the translated-builtin pattern, as for iphone/volc); the Chinese
+	// guidance stays in the zh-Hans translation and must keep the "Hand to Persona" wording.
 	if !strings.Contains(m.Description, "Hand to Persona") {
-		t.Fatalf("manifest description missing expected guidance: %q", m.Description)
+		t.Fatalf("English manifest description missing Hand to Persona guidance: %q", m.Description)
+	}
+	zh := imessageTranslations()[i18n.ZhHans]
+	if zh == nil || !strings.Contains(zh.Description, "交给 Persona") {
+		t.Fatalf("zh-Hans translation missing 交给 Persona guidance: %+v", zh)
+	}
+	if strings.Contains(zh.Description, "设置 › 连接器 › 信息") {
+		t.Fatalf("zh-Hans description still hardcodes legacy path: %q", zh.Description)
 	}
 	var schema struct {
 		Properties struct {
@@ -177,19 +186,15 @@ func TestIMessageManifestAvoidsLegacyConnectorPath(t *testing.T) {
 		t.Fatalf("unmarshal imessage config schema: %v", err)
 	}
 	desc := schema.Properties.Machines.Description
-	if strings.Contains(desc, "Settings › Connectors › Messages") {
+	if strings.Contains(desc, "设置 › 连接器 › 信息") {
 		t.Fatalf("machines description still hardcodes legacy path: %q", desc)
 	}
+	// The canonical schema is English; the original Chinese Full Disk Access guidance lives in the zh-Hans form text.
 	if !strings.Contains(desc, "Full Disk Access") {
-		t.Fatalf("machines description missing Full Disk Access guidance: %q", desc)
+		t.Fatalf("English machines description missing Full Disk Access guidance: %q", desc)
 	}
-	ts := imessageTranslations()
-	zhDesc := ts.Description(i18n.ZhHans, m.Description)
-	if strings.Contains(zhDesc, "设置 › 连接器 › 信息") || !strings.Contains(zhDesc, "交给 Persona") {
-		t.Fatalf("zh-Hans manifest description invalid: %q", zhDesc)
-	}
-	zhFieldDesc := ts[i18n.ZhHans].Configuration["machines"].Description
-	if strings.Contains(zhFieldDesc, "设置 › 连接器 › 信息") || !strings.Contains(zhFieldDesc, "完全磁盘访问权限") {
-		t.Fatalf("zh-Hans machines description invalid: %q", zhFieldDesc)
+	zhForm := zh.Configuration["machines"]
+	if zhForm == nil || !strings.Contains(zhForm.Description, "完全磁盘访问权限") {
+		t.Fatalf("zh-Hans machines form text missing Full Disk Access guidance: %+v", zhForm)
 	}
 }

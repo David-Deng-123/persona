@@ -98,39 +98,83 @@ func parseLarkCLI(args []string, risk larkRisk, remote bool) (c larkCall, deny s
 	return parseLarkCLIWithOpts(args, risk, larkDownloadOpts{remote: remote})
 }
 
-func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (c larkCall, deny string, ok bool) {
-	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
-	var words, flags []string
-	for _, f := range args {
-		if f == "--profile" || strings.HasPrefix(f, "--profile=") {
-			return c, "lark-cli 的配置档由管理者定（manager.json 的 lark.cli.profile），不要自己传 --profile。", false
-		}
-	}
-	i := 0
-	for i < len(args) && strings.HasPrefix(args[i], "-") {
-		name, _, inline := strings.Cut(args[i], "=")
-		if !strings.Contains(" --as --format -q --jq -o --output ", " "+name+" ") {
-			break
-		}
-		flags = append(flags, args[i])
-		i++
-		if !inline {
-			if i == len(args) {
-				return c, "", false
-			}
-			flags = append(flags, args[i])
-			i++
-		}
-	}
-	for ; i < len(args); i++ {
+// parseLarkCLIArgs skips shell-expansion heuristics only for actual runtime argv.
+func parseLarkCLIArgs(args []string, risk larkRisk, remote, actual bool) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, larkDownloadOpts{remote: remote}, actual)
+}
+
+// splitLarkCLIArgs separates lark-cli argv into positional command words and the flag tokens with their values. It
+// follows Cobra/pflag's interspersed parsing (mirroring cobra's stripFlags): flags may occur between command words,
+// a bare flag without "=" consumes the next token unless it is a known boolean flag, and an unknown bare flag is
+// assumed to take a value exactly as Cobra does (Lookup fails -> NoOptDefVal empty). "--" ends flag parsing; the rest
+// are positionals Cobra hands to the resolved command, so command-word recovery stops there. leadingUnknown reports an
+// unrecognized flag encountered before the first command word, where the command identity itself cannot be trusted;
+// callers fail closed instead of classifying a possibly wrong route.
+func splitLarkCLIArgs(args []string) (words, flags []string, leadingUnknown bool) {
+	seenWord := false
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "-") {
+		switch {
+		case a == "--":
+			// Everything after "--" is a positional argument to the resolved command, not a command word; keep it in
+			// flags so the dynamic-expansion scan still sees a "$" there.
 			flags = append(flags, args[i:]...)
-			break
+			return words, flags, leadingUnknown
+		case a == "-" || !strings.HasPrefix(a, "-"):
+			words = append(words, a)
+			seenWord = true
+		case strings.HasPrefix(a, "--"):
+			flags = append(flags, a)
+			key, _, inline := strings.Cut(a, "=")
+			if inline {
+				continue
+			}
+			if !larkCLIKnownBoolFlags[key] && !larkCLIKnownValueFlags[key] && !seenWord {
+				leadingUnknown = true
+			}
+			if larkCLIKnownBoolFlags[key] {
+				continue
+			}
+			if i+1 < len(args) { // a value flag consumes the next token even when it starts with "-"
+				i++
+				flags = append(flags, args[i])
+			}
+		default: // short flag(s)
+			flags = append(flags, a)
+			if strings.Contains(a, "=") || len(a) > 2 || larkCLIKnownBoolFlags[a] {
+				continue // attached value (-ofile), a boolean cluster (-vh), or a known boolean short flag
+			}
+			if !larkCLIKnownBoolFlags[a] && !larkCLIKnownValueFlags[a] && !seenWord {
+				leadingUnknown = true
+			}
+			// A bare two-character short flag (-o, -q, or an unknown -x) consumes the next word: Cobra does the
+			// same when the flag has no NoOptDefVal, and an unknown short flag cannot be proven boolean here.
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
 		}
-		words = append(words, a)
 	}
-	if strings.Contains(strings.Join(words, " "), "$") || larkCLIDynamicFlagsUnsafe(flags) {
+	return words, flags, leadingUnknown
+}
+
+func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (c larkCall, deny string, ok bool) {
+	return parseLarkCLIArgsWithOpts(args, risk, opts, false)
+}
+
+func parseLarkCLIArgsWithOpts(args []string, risk larkRisk, opts larkDownloadOpts, actual bool) (c larkCall, deny string, ok bool) {
+	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
+	if hasLarkCLIProfileFlag(args) {
+		return c, "lark-cli 的配置档由管理者定（manager.json 的 lark.cli.profile），不要自己传 --profile。", false
+	}
+	// The command words are collected with Cobra/pflag interspersed semantics: a flag may sit between the domain,
+	// resource and verb (`im --as user +messages-send`), and a bare value flag consumes the next token. Stopping at
+	// the first flag used to truncate the route to its domain, which let a send hide behind an interspersed flag.
+	words, flags, leadingUnknown := splitLarkCLIArgs(args)
+	if leadingUnknown {
+		return c, "", false // an unrecognized leading option could move or hide the command path
+	}
+	if !actual && (slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "$") }) || larkCLIDynamicFlagsUnsafe(flags)) {
 		return c, "", false // a variable names the command, a sensitive flag, or a flag/positional slot: risk or actor is unknown
 	}
 	c.Path = "/" + strings.Join(words, "/")
@@ -407,7 +451,12 @@ func safeRelaxedLarkDownloadOutput(val string, opts larkDownloadOpts) bool {
 	if opts.secretCheck != nil && opts.secretCheck(val, opts.cwd) {
 		return false
 	}
-	return safeDownloadFilesystemTarget(clean)
+	for _, cand := range candidates {
+		if !safeDownloadFilesystemTarget(cand) {
+			return false
+		}
+	}
+	return true
 }
 
 var downloadSystemDirs = []string{
@@ -433,29 +482,34 @@ func isSystemOrShellStartupPath(cand, home string) bool {
 		homes = append(homes, realHome)
 	}
 	for _, h := range homes {
-		if !within(clean, h) {
+		hSlash := strings.ToLower(filepath.ToSlash(h))
+		if lowerSlash == hSlash {
+			return true
+		}
+		prefix := hSlash
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
+		if !strings.HasPrefix(lowerSlash, prefix) {
 			continue
 		}
-		if clean == h {
-			return true
-		}
-		rel, err := filepath.Rel(h, clean)
-		if err != nil || rel == "." {
-			return true
-		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) == 0 {
+		rel := strings.TrimPrefix(lowerSlash, prefix)
+		parts := strings.Split(rel, "/")
+		if len(parts) == 0 || parts[0] == "" {
 			return true
 		}
 		// Reject top-level hidden dotfiles under $HOME (~/.bashrc, ~/.zshrc, ~/.profile, ~/.gitconfig, ...).
 		if len(parts) == 1 && strings.HasPrefix(parts[0], ".") {
 			return true
 		}
-		// Reject ~/.config/** and ~/.local/bin/**.
+		// Reject ~/.config/**, ~/.local/bin/**, and macOS ~/Library/LaunchAgents/** (case-insensitively).
 		if parts[0] == ".config" {
 			return true
 		}
 		if len(parts) >= 2 && parts[0] == ".local" && parts[1] == "bin" {
+			return true
+		}
+		if len(parts) >= 2 && parts[0] == "library" && parts[1] == "launchagents" {
 			return true
 		}
 	}
@@ -464,31 +518,97 @@ func isSystemOrShellStartupPath(cand, home string) bool {
 
 var downloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp", "/tmp"}
 
+const maxDownloadSymlinkHops = 16
+
+func downloadTempRoots() []string {
+	return downloadTempRootsFor(downloadSharedTempRoots, os.TempDir())
+}
+
+func downloadTempRootsFor(base []string, envTempDir string) []string {
+	roots := make([]string, 0, len(base)+2)
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !filepath.IsAbs(clean) {
+			return
+		}
+		slash := filepath.ToSlash(clean)
+		if slash == "/" {
+			return
+		}
+		if !slices.Contains(roots, slash) {
+			roots = append(roots, slash)
+		}
+	}
+	for _, root := range base {
+		add(root)
+	}
+	if envTempDir != "" {
+		cleanTmp := filepath.Clean(envTempDir)
+		add(cleanTmp)
+		if realTmp := realPath(cleanTmp); realTmp != "" {
+			add(realTmp)
+		}
+	}
+	return roots
+}
+
 func sharedTempRootOf(clean string) string {
-	slash := filepath.ToSlash(clean)
-	for _, root := range downloadSharedTempRoots {
-		if slash == root || strings.HasPrefix(slash, root+"/") {
-			return filepath.FromSlash(root)
+	return sharedTempRootOfWith(clean, downloadTempRoots())
+}
+
+func sharedTempRootOfWith(clean string, roots []string) string {
+	slash := filepath.ToSlash(filepath.Clean(clean))
+	for _, root := range roots {
+		if len(slash) < len(root) {
+			continue
+		}
+		if !strings.EqualFold(slash[:len(root)], root) {
+			continue
+		}
+		if len(slash) == len(root) || slash[len(root)] == '/' {
+			return filepath.FromSlash(slash[:len(root)])
 		}
 	}
 	return ""
 }
 
+func isNonStickyWorldWritable(info os.FileInfo) bool {
+	return info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0
+}
+
 func safeDownloadFilesystemTarget(clean string) bool {
-	if !filepath.IsAbs(clean) {
+	return safeDownloadFilesystemTargetWith(clean, os.Geteuid(), fileInfoSys, downloadTempRoots())
+}
+
+func safeDownloadFilesystemTargetWith(clean string, uid int, ownerOf func(os.FileInfo, string) fileOwner, tempRoots []string) bool {
+	return safeDownloadFilesystemTargetVisit(clean, uid, ownerOf, tempRoots, map[string]uint8{}, 0)
+}
+
+func safeDownloadFilesystemTargetVisit(clean string, uid int, ownerOf func(os.FileInfo, string) fileOwner, tempRoots []string, state map[string]uint8, depth int) bool {
+	clean = filepath.Clean(clean)
+	if !filepath.IsAbs(clean) || depth > maxDownloadSymlinkHops {
 		return false
 	}
+	if st := state[clean]; st == 2 {
+		return true
+	} else if st == 1 {
+		return false
+	}
+	state[clean] = 1
 	if info, err := os.Lstat(clean); err == nil {
 		if !info.Mode().IsRegular() {
 			return false
 		}
-		if owner := fileInfoSys(info, clean); !owner.ok || owner.uid != os.Geteuid() {
+		if owner := ownerOf(info, clean); !owner.ok || owner.uid != uid {
 			return false
 		}
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	tmpRoot := sharedTempRootOf(clean)
+	tmpRoot := sharedTempRootOfWith(clean, tempRoots)
 	for dir := filepath.Dir(clean); ; {
 		info, err := os.Lstat(dir)
 		if err == nil {
@@ -497,15 +617,30 @@ func safeDownloadFilesystemTarget(clean string) bool {
 				if !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
 					return false
 				}
-				if owner := fileInfoSys(info, dir); !owner.ok || owner.uid != os.Geteuid() {
+				if owner := ownerOf(info, dir); !owner.ok || owner.uid != uid {
 					return false
 				}
 			} else if info.Mode()&os.ModeSymlink != 0 {
 				targetInfo, statErr := os.Stat(dir)
-				if statErr != nil || !targetInfo.IsDir() {
+				if statErr != nil || !targetInfo.IsDir() || isNonStickyWorldWritable(targetInfo) {
 					return false
 				}
-			} else if !info.IsDir() {
+				linkTarget, readErr := os.Readlink(dir)
+				if readErr != nil {
+					return false
+				}
+				if !filepath.IsAbs(linkTarget) {
+					linkTarget = filepath.Join(filepath.Dir(dir), linkTarget)
+				}
+				rel, relErr := filepath.Rel(dir, clean)
+				if relErr != nil {
+					return false
+				}
+				hopPath := filepath.Clean(filepath.Join(linkTarget, rel))
+				if hopPath != clean && !safeDownloadFilesystemTargetVisit(hopPath, uid, ownerOf, tempRoots, state, depth+1) {
+					return false
+				}
+			} else if !info.IsDir() || isNonStickyWorldWritable(info) {
 				return false
 			}
 		} else if !os.IsNotExist(err) {
@@ -517,12 +652,17 @@ func safeDownloadFilesystemTarget(clean string) bool {
 		}
 		dir = parent
 	}
+	state[clean] = 2
 	return true
 }
 
 // /tmp can be a system symlink (macOS). The resource directory beneath it and an existing output must be direct
 // entries. lark-cli creates a missing directory privately and validates the final path again when saving.
 func safeLarkCLITempOutput(name string) bool {
+	return safeLarkCLITempOutputForUID(name, os.Geteuid(), fileInfoSys)
+}
+
+func safeLarkCLITempOutputForUID(name string, uid int, ownerOf func(os.FileInfo, string) fileOwner) bool {
 	if !filepath.IsAbs(name) {
 		return false
 	}
@@ -534,12 +674,19 @@ func safeLarkCLITempOutput(name string) bool {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 {
 		return false
 	}
-	owner := fileInfoSys(info, dir)
-	if !owner.ok || owner.uid != os.Geteuid() {
+	dirOwner := ownerOf(info, dir)
+	if !dirOwner.ok || dirOwner.uid != uid {
 		return false
 	}
 	info, err = os.Lstat(name)
-	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular()
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	fileOwner := ownerOf(info, name)
+	return fileOwner.ok && fileOwner.uid == uid
 }
 
 // cliRead: a lark-cli call that only reads (its own risk level, or a GET through `lark-cli api`).
@@ -579,8 +726,8 @@ func flagOn(flags []string, names ...string) bool {
 			}
 			continue
 		}
-		if !inline && !larkCLIBoolFlags[key] {
-			if i+1 < len(flags) && strings.HasPrefix(flags[i+1], "-") {
+		if !inline && !larkCLIUnambiguousBoolFlag(key) {
+			if !larkCLIUnambiguousValueFlag(key) && i+1 < len(flags) && strings.HasPrefix(flags[i+1], "-") {
 				return false
 			}
 			i++ // a value flag consumes even a dash-prefixed argument
@@ -592,6 +739,50 @@ func flagOn(flags []string, names ...string) bool {
 var larkCLIBoolFlags = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-v": true, "--dry-run": true,
 	"--reply-in-thread": true,
+}
+
+// larkCLIUnambiguousBoolFlag reports whether key is known to take no value argument
+// across every lark-cli subcommand (never overlapping larkCLIKnownValueFlags).
+func larkCLIUnambiguousBoolFlag(key string) bool {
+	return larkCLIBoolFlags[key] || (larkCLIKnownBoolFlags[key] && !larkCLIKnownValueFlags[key])
+}
+
+// larkCLIUnambiguousValueFlag reports whether key is known to always take a value argument
+// across every lark-cli subcommand (never overlapping larkCLIKnownBoolFlags or larkCLIBoolFlags).
+func larkCLIUnambiguousValueFlag(key string) bool {
+	return larkCLIKnownValueFlags[key] && !larkCLIKnownBoolFlags[key] && !larkCLIBoolFlags[key]
+}
+
+// hasLarkCLIProfileFlag reports whether args pass --profile as a flag rather than as
+// the value of an unambiguous value flag or as a positional argument after "--" (when
+// no prior unknown/ambiguous flag could have consumed "--" as its own value).
+func hasLarkCLIProfileFlag(args []string) bool {
+	sawUnknown := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if !sawUnknown {
+				break
+			}
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			continue
+		}
+		key, _, inline := strings.Cut(a, "=")
+		if key == "--profile" {
+			return true
+		}
+		if inline || larkCLIUnambiguousBoolFlag(key) {
+			continue
+		}
+		if larkCLIUnambiguousValueFlag(key) {
+			i++
+			continue
+		}
+		sawUnknown = true
+	}
+	return false
 }
 
 // larkCLIReadBoolFlags are read-side boolean flags that take no separate value argument.
@@ -673,13 +864,20 @@ func flagValue(flags []string, name string) string {
 		}
 		key, val, inline := strings.Cut(f, "=")
 		if !inline {
-			if larkCLIBoolFlags[key] {
+			if larkCLIUnambiguousBoolFlag(key) {
 				continue
 			}
-			// An unknown flag may be boolean or consume the next flag as text. Neither
-			// interpretation may retain an earlier bot identity as a bypass exemption.
-			if key != name && (i+1 >= len(flags) || strings.HasPrefix(flags[i+1], "-")) {
-				return ""
+			if key != name {
+				if i+1 >= len(flags) {
+					// A trailing flag of unknown arity cannot change a value already parsed; keep it.
+					break
+				}
+				// An unknown or ambiguous flag followed by another dash token may be a value flag consuming that
+				// token as its value (so a later --as is not an option). Neither interpretation may retain an
+				// earlier bot identity as a bypass exemption.
+				if !larkCLIUnambiguousValueFlag(key) && strings.HasPrefix(flags[i+1], "-") {
+					return ""
+				}
 			}
 			if i+1 >= len(flags) {
 				if key == name {
@@ -805,7 +1003,7 @@ func (n *Node) larkCLIBin(c *proto.LarkCLI) string {
 	}
 	if p, _ = exec.LookPath(bin); p == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		out := larkShellOutput(ctx, "command -v "+shellQuote(bin))
+		out := larkShellOutput(ctx, localCommandPath(bin))
 		cancel()
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		if last := strings.TrimSpace(lines[len(lines)-1]); filepath.IsAbs(last) {
@@ -853,7 +1051,7 @@ func (n *Node) larkLoginPATH() []string {
 		return dirs
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	out := larkShellOutput(ctx, `printf '\n`+larkLoginPATHMark+`%s\n' "$PATH"`)
+	out := larkShellOutput(ctx, localEnvironmentRead("PATH", larkLoginPATHMark))
 	cancel()
 	dirs = parseLoginPATH(out)
 	n.mu.Lock()
@@ -916,7 +1114,7 @@ func larkCLIEnv(bin string) []string {
 
 // writeLarkCLIWrapper puts `lark-cli` on the assistant's PATH (dir): the configured binary with the configured
 // profile. Without lark-cli in the config, or when it cannot be found, there is none.
-func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
+func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) bool {
 	path := filepath.Join(dir, "lark-cli")
 	bin := ""
 	if c != nil {
@@ -924,7 +1122,7 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	if bin == "" || bin == path {
 		_ = os.Remove(path)
-		return
+		return false
 	}
 	args := ""
 	for _, a := range larkCLIProfile(c) {
@@ -932,5 +1130,9 @@ func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) {
 	}
 	wrapper := "#!/bin/sh\n# lark-cli as manager.json lark.cli says (node/larkcligate.go), on the assistant's PATH.\nPATH=" +
 		shellQuote(filepath.Dir(bin)) + ":\"$PATH\" exec " + shellQuote(bin) + args + " \"$@\"\n"
-	_ = os.WriteFile(path, []byte(wrapper), 0o755)
+	if n.bin != "" {
+		wrapper = "#!/bin/sh\n# lark-cli runtime approval; not a credential sandbox.\nexec " +
+			shellQuote(n.bin) + " lark-cli-run -- \"$@\"\n"
+	}
+	return os.WriteFile(path, []byte(wrapper), 0o755) == nil && n.bin != ""
 }

@@ -7,6 +7,20 @@ import { sessionLoadError } from "./session-link";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("readable hub errors", () => {
+  it("keeps the original CLI failure identifier visible with its readable reason", () => {
+    const message = "The source application rejected the reply text before sending.";
+    const error = new ApiError(502, message, { code: "inbox_send_failed", error: message, delivered: "none", retryable: true,
+      source_error: { type: "validation", subtype: "invalid_argument", param: "--text", reason: message, stderr: "private diagnostic" } });
+    expect(errorText(error)).toBe(`${message} [invalid_argument]`);
+    expect(errorText(error)).not.toContain("private diagnostic");
+  });
+
+  it("does not duplicate a CLI failure identifier already present in the hub sentence", () => {
+    const message = "The source application rejected the reply text. [invalid_argument]";
+    expect(errorText(new ApiError(502, message, { code: "inbox_send_failed", error: message, delivered: "none",
+      source_error: { subtype: "invalid_argument" } }))).toBe(message);
+  });
+
   it.each([
     [503, "kb_disabled", "lib-api.knowledge_disabled"],
     [503, "kb_unavailable", "lib-api.knowledge_unavailable"],
@@ -56,6 +70,32 @@ describe("readable hub errors", () => {
   ])("explains missing content or an unsupported endpoint: %s", (error) => {
     expect(errorText(error)).toBe(t("lib-api.not_found", { detail: `HTTP ${error.status}: ${error.message}` }));
     expect(errorText(error)).toContain(error.message);
+  });
+
+  // #28383: a live Agent whose history its computer can't find: the hub's sentence says why, not "update the app".
+  it("gives the hub's words for a computer's history not found with a reason", () => {
+    const words = "Persona can't find the record of this conversation on the computer it's on.";
+    expect(errorText(new ApiError(404, words, { code: "not_found", reason: "no_transcript", detail: "transcript for session s not found" }))).toBe(words);
+    // only words, never the computer's detail; and without a reason (the hub's own 404) the generic explanation stays
+    expect(errorText(new ApiError(404, "transcript for session s not found", { code: "not_found", detail: "transcript for session s not found" })))
+      .toBe(t("lib-api.not_found", { detail: "HTTP 404: transcript for session s not found" }));
+    expect(errorText(new ApiError(404, "", { code: "not_found", reason: "no_transcript" })))
+      .toBe(t("lib-api.not_found", { detail: "HTTP 404" }));
+  });
+
+  // The hub's sentences for the three reasons (server i18n apierr-apierr: session_no_transcript, session_unknown,
+  // session_unreadable), each with Persona as its one subject (#28383).
+  it.each([
+    ["no_transcript", "Persona can't find the record of this conversation on the computer it's on."],
+    ["unknown_session", "Persona can't find this conversation."],
+    ["session_unreadable", "This conversation can no longer be opened. Start a new conversation to continue."],
+  ])("gives the hub's words for history reason %s", (reason, words) => {
+    expect(errorText(new ApiError(404, words, { code: "not_found", reason }))).toBe(words);
+  });
+
+  it("keeps the generic line for a not_found reason the hub has no sentence of its own for", () => {
+    const error = new ApiError(404, "The requested resource was not found.", { code: "not_found", reason: "some_other_reason" });
+    expect(errorText(error)).toBe(t("lib-api.not_found", { detail: `HTTP 404: ${error.message}` }));
   });
 
   it("declares client features including counts_view and tool_views on REST requests unless overridden", async () => {

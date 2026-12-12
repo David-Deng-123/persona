@@ -171,8 +171,12 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 	case assistantwire.LaunchFailEffortConflict:
 		text = i18n.T(lang, "assistant-execution.refusal_effort_conflict", i18n.Args{"model": d.Query, "effort": d.RequestedEffort})
 	case assistantwire.LaunchFailEffortUnsupported:
+		target := cmp.Or(d.Channel, d.Runtime)
+		if d.Query != "" {
+			target += " / " + d.Query
+		}
 		text = i18n.T(lang, "assistant-execution.refusal_effort_unsupported", i18n.Args{
-			"runtime": d.Runtime, "effort": d.RequestedEffort, "supported": cmp.Or(strings.Join(d.SupportedEfforts, ", "), "none"),
+			"runtime": target, "effort": d.RequestedEffort, "supported": cmp.Or(strings.Join(d.SupportedEfforts, ", "), "none"),
 		})
 	case assistantwire.LaunchFailSpeedUnsupported:
 		msg := i18n.ErrEnglish("assistant-execution.refusal_speed_unsupported", i18n.Args{"runtime": d.Runtime, "speed": d.BlockReason})
@@ -229,7 +233,21 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 		}
 		text += " " + i18n.T(lang, "assistant-execution.refusal_alternatives", i18n.Args{"alternatives": strings.Join(alts, ", ")})
 	}
-	return &assistantwire.LaunchRefusalError{Code: d.Code, Message: text}
+	refusal := &assistantwire.LaunchRefusalError{Code: d.Code, Message: text}
+	switch d.Code {
+	case assistantwire.LaunchFailModelNotFound:
+		refusal.Model = d.Query
+		avail := make([]string, 0, len(d.Available))
+		for _, m := range d.Available {
+			if m.Canonical != "" && !slices.Contains(avail, m.Canonical) {
+				avail = append(avail, m.Canonical)
+			}
+		}
+		refusal.Available = avail
+	case assistantwire.LaunchFailLauncherUnknown:
+		refusal.Launcher = d.Query
+	}
+	return refusal
 }
 
 // FormatFailureWithContext translates any launch.Fail into its structured RPC/API error

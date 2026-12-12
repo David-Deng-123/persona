@@ -46,6 +46,8 @@ var Routes = []string{
 	"PUT /api/v1/settings/inbox-twin",
 	"GET /api/v1/settings/collab",
 	"PUT /api/v1/settings/collab",
+	"GET /api/v1/settings/collab/lark",
+	"PUT /api/v1/settings/collab/lark",
 	"/api/v1/collab/",
 	"/api/v1/imessage",
 	"/api/v1/imessage/",
@@ -457,6 +459,15 @@ const (
 	// HubMachinesStatus: {extension, request} → wire.MachinesStatusResult: returns the current connection and
 	// confirmation status of a computer.
 	HubMachinesStatus = "machines.status"
+	// HubDeviceRelayDevices: {extension, request} → wire.DeviceRelayDevicesResult: lists online paired
+	// full-access devices advertising a named relay channel over /api/v1/ws.
+	HubDeviceRelayDevices = "device.relay.devices"
+	// HubDeviceRelayCall: {extension, request} → wire.DeviceRelayCallResult: relays an opaque JSON payload
+	// to one specific paired device on a named channel without cross-device fallback.
+	HubDeviceRelayCall = "device.relay.call"
+	// HubDeviceRelayCancel: {extension, request} → wire.DeviceRelayCancelResult: cancels an in-flight relay
+	// call owned by the calling extension.
+	HubDeviceRelayCancel = "device.relay.cancel"
 	// HubViewLinkMint: {ttl_seconds?} → {token, expires_at}: mints a short-lived read-only view link token
 	// (jv_...) for owner-only private channel links; cannot be exchanged for a permanent credential.
 	HubViewLinkMint = "auth.view_link"

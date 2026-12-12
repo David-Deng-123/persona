@@ -3,6 +3,7 @@ package persona.core.designsystem
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +97,12 @@ class AppStyleStore(context: Context) {
     private val preferences = app.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE)
     private val currentStyle = MutableStateFlow(AppStyle.fromKey(preferences.getString(KEY_STYLE, null)))
     private val currentGlass = MutableStateFlow(GlassPreference.fromKey(preferences.getString(KEY_GLASS, null)))
+    private val glassBuild by lazy {
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+        val sdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) Build.VERSION.SDK_INT_FULL else Build.VERSION.SDK_INT
+        "$version:$sdk"
+    }
+    private val glassScope get() = "$glassBuild:${currentGlass.value.key}:"
     val style: StateFlow<AppStyle> = currentStyle.asStateFlow()
     val glass: StateFlow<GlassPreference> = currentGlass.asStateFlow()
     private val currentNativeInboxChats = MutableStateFlow(preferences.getBoolean(KEY_NATIVE_INBOX_CHATS, true))
@@ -104,6 +111,15 @@ class AppStyleStore(context: Context) {
         preferences.edit().putBoolean(KEY_NATIVE_INBOX_CHATS, enabled).apply()
         currentNativeInboxChats.value = enabled
     }
+
+    /** Settings › Labs: the experimental terminal renderer, off by default on each device. */
+    private val currentTerminalNativeVt = MutableStateFlow(preferences.getBoolean(KEY_TERMINAL_NATIVE_VT, false))
+    val terminalNativeVt: StateFlow<Boolean> = currentTerminalNativeVt.asStateFlow()
+    fun setTerminalNativeVt(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_TERMINAL_NATIVE_VT, enabled).apply()
+        currentTerminalNativeVt.value = enabled
+    }
+
     /** Settings › Connectors › Lark: the optional Messages place on this device, independent of the current hub. */
     private val currentLarkHomeMessages = MutableStateFlow(preferences.getBoolean(KEY_LARK_HOME_MESSAGES, false))
     val larkHomeMessages: StateFlow<Boolean> = currentLarkHomeMessages.asStateFlow()
@@ -182,6 +198,17 @@ class AppStyleStore(context: Context) {
         SidebarIconMode.fromKey(preferences.getString(KEY_SIDEBAR_ICON_MODE, null))
     } catch (_: ClassCastException) {
         SidebarIconMode.Default
+    }
+
+    /** Settings › Appearance: show conversation task trees on this device, off by default. */
+    private val currentSidebarConversationTree = MutableStateFlow(preferences.getBoolean(KEY_SIDEBAR_CONVERSATION_TREE, false))
+    val sidebarConversationTreeEnabled: StateFlow<Boolean> = currentSidebarConversationTree.asStateFlow()
+
+    fun setSidebarConversationTreeEnabled(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true) else remove(KEY_SIDEBAR_CONVERSATION_TREE)
+        }.apply()
+        currentSidebarConversationTree.value = enabled
     }
 
     private val currentTheme = MutableStateFlow(preferences.getString(KEY_THEME, null))
@@ -265,9 +292,33 @@ class AppStyleStore(context: Context) {
         ActiveStyle.value = style
     }
 
+    @MainThread
     fun setGlass(preference: GlassPreference) {
-        preferences.edit().putString(KEY_GLASS, preference.key).apply()
+        preferences.edit().putString(KEY_GLASS, preference.key).remove(KEY_GLASS_CEILING).apply()
         currentGlass.value = preference
+        GlassThrottle.preferenceChanged(this)
+    }
+
+    /** Restores the learned level before the main window draws its first frame. */
+    @MainThread
+    fun restoreGlassThrottle() {
+        val saved = try {
+            preferences.getString(KEY_GLASS_CEILING, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+        val level = saved?.let { record ->
+            val scope = glassScope
+            GlassLevel.entries.firstOrNull { record == "$scope${it.name}" }
+        }
+        if (level == null && preferences.contains(KEY_GLASS_CEILING)) {
+            preferences.edit().remove(KEY_GLASS_CEILING).apply()
+        }
+        GlassThrottle.restore(this, level ?: GlassLevel.Liquid)
+    }
+
+    internal fun saveGlassCeiling(level: GlassLevel) {
+        preferences.edit().putString(KEY_GLASS_CEILING, "$glassScope${level.name}").apply()
     }
 
     fun setFace(design: PersonaDesign) = setPersonaId(design.id)
@@ -296,35 +347,57 @@ class AppStyleStore(context: Context) {
         const val KEY_SIDEBAR = "sidebar-layout"
         const val KEY_STYLE = "style"
         const val KEY_GLASS = "glass"
+        const val KEY_GLASS_CEILING = "glass-ceiling-v1"
         const val KEY_PERSONA = "persona"
         const val KEY_THEME = "extension-theme"
         const val KEY_SCHEME = "scheme"
         const val KEY_COLOR = "color"
         const val KEY_DENSITY = "layout-density"
         const val KEY_NATIVE_INBOX_CHATS = "native-inbox-chats"
+        const val KEY_TERMINAL_NATIVE_VT = "terminal-native-vt"
         const val KEY_LARK_HOME_MESSAGES = "integrations.lark.enabled"
         const val KEY_NEEDS_YOU_AUTO_OPEN = "needs_you_auto_open"
         const val KEY_RETURN_KEY_SENDS = "return_key_sends"
         const val KEY_AGENT_ICON_BACKDROP = "agent_icon_backdrop"
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
         const val KEY_SIDEBAR_ICON_MODE = "sidebar_icons"
+        const val KEY_SIDEBAR_CONVERSATION_TREE = "sidebar_conversation_tree"
     }
 }
 
 val LocalAppStyleStore = staticCompositionLocalOf<AppStyleStore?> { null }
 
-/**
- * Lowered at runtime when glass makes scrolling miss frames (see the app's frame monitor). Session-only: a new
- * launch tries the device level again.
- */
+/** Lowers glass for sustained missed frames and remembers the result for the current build, SDK, and preference. */
 object GlassThrottle {
     val ceiling = mutableStateOf(GlassLevel.Liquid)
 
+    @Volatile
+    var evaluation = 0L
+        private set
+
+    private var store: AppStyleStore? = null
+
+    @MainThread
+    internal fun restore(store: AppStyleStore, level: GlassLevel) {
+        this.store = store
+        ceiling.value = level
+        evaluation++
+    }
+
+    @MainThread
+    internal fun preferenceChanged(store: AppStyleStore) {
+        if (this.store === store) restore(store, GlassLevel.Liquid)
+    }
+
+    @MainThread
     fun lower(deviceLevel: GlassLevel = GlassLevel.Liquid) {
-        ceiling.value = when (maxOf(deviceLevel, ceiling.value)) {
+        val level = when (maxOf(deviceLevel, ceiling.value)) {
             GlassLevel.Liquid -> GlassLevel.Frosted
-            else -> GlassLevel.Solid
+            GlassLevel.Frosted -> GlassLevel.Solid
+            GlassLevel.Solid -> return
         }
+        store?.saveGlassCeiling(level)
+        ceiling.value = level
     }
 }
 

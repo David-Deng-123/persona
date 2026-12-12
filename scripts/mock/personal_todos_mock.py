@@ -6,12 +6,26 @@ until /mock/reset.
 
 =off and =restart: the module not loaded yet (#24893), the hello's `modules` without it: switched off, or switched on
 and waiting for the assistant's restart (GET / PUT /api/v1/assistant/modules). POST /api/v1/managers/{id}/restart
-loads it three seconds later, after which a new hello names it and its routes answer."""
+loads it three seconds later, after which a new hello names it and its routes answer.
+With the split on, Personal To-dos joins navigation when the module loads. Item and calendar links can open setup before then.
+
+The assistant's `tasks_kernel` setting (Labs' switch, #24893) is served beside the others on GET / PUT /api/v1/assistant
+for a named assistant. MOCK_CORE_TASKS=1 starts the fixture with the setting on, and PUT changes the settings response."""
 import copy
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 MODE = os.environ.get("MOCK_PERSONAL_TODOS", "")
+# how long a restart takes before the module is up (MOCK_PERSONAL_TODOS_RESTART seconds, default 3): screenshots of the
+# restart under way
+RESTART_S = float(os.environ.get("MOCK_PERSONAL_TODOS_RESTART") or 3)
+# MOCK_PERSONAL_TODOS_SECTIONS=1: two items in sections of the user's own ("Home", "Paperwork"), for screenshots of how
+# the due buckets sit with them (#25804)
+SECTIONS = os.environ.get("MOCK_PERSONAL_TODOS_SECTIONS", "") == "1"
+# MOCK_PERSONAL_TODOS_BUSY_DAY=1: a busy today, done and open to-dos around this hour (some already past due, some
+# later), for screenshots of a day's card (#26076)
+BUSY_DAY = os.environ.get("MOCK_PERSONAL_TODOS_BUSY_DAY", "") == "1"
 PREFIX = r"/api/v1/modules/personal-todos"
 
 
@@ -40,12 +54,67 @@ def _items():
         ("todo_pt_report", "Weekly report", {"due_at": at(3, 15), "schedule_only": True}),
         ("todo_pt_books", "Return the library books", {}),
     ]
+    if BUSY_DAY:
+        start, end = today + timedelta(minutes=5), today + timedelta(hours=23, minutes=55)
+        def around(hours):
+            return _stamp(min(max(now + timedelta(hours=hours), start), end))
+        busy = [("Morning run", -4, True), ("Reply to the landlord", -3, True), ("Pick up the parcel", -2, False),
+                ("Book the train tickets", -1.5, True), ("Send the invoice", -1, False), ("Pay the electricity bill", 1, False),
+                ("Buy a birthday card", 1.5, True), ("Call the plumber", 2, False), ("Water the plants", 3, True)]
+        for n, (title, hours, done) in enumerate(busy):
+            extra = {"due_at": around(hours)}
+            if done:
+                extra["done_at"] = around(min(hours, 0) - 0.1)
+            rows.append(("todo_pt_busy_%d" % n, title, extra))
     out = []
     for i, (tid, title, extra) in enumerate(rows):
         item = {"id": tid, "title": title, "created_at": _stamp(now - timedelta(days=3, hours=i)),
                 "updated_at": _stamp(now - timedelta(hours=i))}
         item.update(extra)
+        if SECTIONS and tid in ("todo_pt_rent", "todo_pt_passport"):
+            item["section"] = "Home" if tid == "todo_pt_rent" else "Paperwork"
         out.append(item)
+    return out
+
+
+def _due(items, now=None):
+    """The list's `due` (#24893), as the module answers it (server/internal/modules/personal-todos/due.go, the To-dos
+    board's rule): the active items (not done, not set aside for Someday past now) in overdue / due_today / later, in
+    this machine's zone (the simulator's and the browser's), with the next moment one changes bucket."""
+    now = now or datetime.now().astimezone()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    members = {"overdue": [], "due_today": [], "later": []}
+    nxt = None
+    for i, item in enumerate(items):
+        until = item.get("someday_until")
+        if item.get("done_at") or until and datetime.strptime(until, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) > now:
+            continue
+        at = day = None
+        all_day = False
+        if item.get("due_at"):
+            at = datetime.strptime(item["due_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(now.tzinfo)
+            day = at.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif item.get("due_date"):
+            day = datetime.strptime(item["due_date"], "%Y-%m-%d").replace(tzinfo=now.tzinfo)
+            at, all_day = day + timedelta(days=1), True
+        m = (i, item["id"], at, day, all_day)
+        if at is not None and now >= at:
+            members["overdue"].append(m)
+        elif at is not None and day == today:
+            members["due_today"].append(m)
+            nxt = at if nxt is None or at < nxt else nxt
+        else:
+            members["later"].append(m)
+            if day is not None:
+                nxt = day if nxt is None or day < nxt else nxt
+    members["overdue"].sort(key=lambda m: (-m[2].timestamp(), m[0]))
+    soonest = lambda m: (m[3] is None, m[3].timestamp() if m[3] else 0, not m[4], m[2].timestamp() if m[2] else 0, m[0])
+    members["due_today"].sort(key=soonest)
+    members["later"].sort(key=soonest)
+    out = {"groups": [{"key": k, "total_count": len(v), "visible_count": len(v), "todo_ids": [m[1] for m in v]}
+                      for k, v in members.items()]}
+    if nxt is not None:
+        out["next_boundary"] = nxt.isoformat()
     return out
 
 
@@ -59,20 +128,50 @@ def _calendar_day(item):
 
 
 def register(d):
-    d.help("MOCK_PERSONAL_TODOS=1|off|restart  Personal To-dos module routes and items around today (#24892), with MOCK_CORE_TASKS=1 beside Tasks; off / restart: not loaded yet, switched off or waiting for a restart, which loads it (#24893)")
+    d.help("MOCK_PERSONAL_TODOS=1|off|restart  Personal To-dos module routes and items around today (#24892), with MOCK_CORE_TASKS=1 beside Tasks; off / restart: not loaded yet, switched off or waiting for a restart, which loads it (#24893); MOCK_PERSONAL_TODOS_SECTIONS=1: two items in sections of their own (#25804); MOCK_PERSONAL_TODOS_BUSY_DAY=1: a busy today, done and open around this hour (#26076)")
     if not MODE:
         return
 
     state = {"items": _items(), "enabled": MODE != "off", "up": MODE not in ("off", "restart"), "at": None}
 
+    def flag_managers():
+        """The roster's per-manager module flags, which the iPhone reads before the hello's (TasksDiscovery.module)."""
+        for m in d.hub.MANAGERS["list"]:
+            m["module_features"] = ["modules", "module.personal-todos"] if state["up"] else ["modules"]
+
     def up():
         if not state["up"] and state["at"] is not None and datetime.now().timestamp() >= state["at"]:
             state["up"] = True
+            flag_managers()
+            # restarted: the roster says since when, as the clients wait for
+            for m in d.hub.MANAGERS["list"]:
+                m["since"] = _stamp(datetime.now())
         return state["up"]
+
+    def reset():
+        state.update(items=_items(), enabled=MODE != "off", up=MODE not in ("off", "restart"), at=None)
+        flag_managers()
+
+    def ledger():
+        """The items in the hub's one to-do ledger too (`GET /api/v1/todos`), as personal ones (`item_type`), as the real
+        manager keeps them: what the apps read to tell a personal to-do from a task (#24893)."""
+        todos = d.hub.TODOS
+        known = {t.get("id") for t in todos}
+        for item in state["items"]:
+            if item["id"] in known or item.get("schedule_only"):
+                continue
+            row = {"id": item["id"], "title": item["title"], "created_at": item["created_at"],
+                   "updated_at": item["updated_at"], "item_type": "personal", "agents": [], "spaces": []}
+            for key in ("due_at", "due_date", "done_at", "priority", "remind_at"):
+                if item.get(key):
+                    row[key] = item[key]
+            todos.append(row)
 
     d.feature("modules")
     d.feature("module.personal-todos", when=up)
-    d.on_reset(lambda: state.update(items=_items(), enabled=MODE != "off", up=MODE not in ("off", "restart"), at=None))
+    flag_managers()
+    ledger()
+    d.on_reset(lambda: (reset(), ledger()))
 
     def modules_view():
         loaded = ["personal-todos"] if up() else []
@@ -87,9 +186,33 @@ def register(d):
 
     def restart(h, req):
         if state["enabled"]:
-            state["at"] = datetime.now().timestamp() + 3
+            state["at"] = datetime.now().timestamp() + RESTART_S
+            # comes up by itself, as a restarted assistant does, whoever asks next
+            timer = threading.Timer(RESTART_S + 0.1, up)
+            timer.daemon = True
+            timer.start()
         h.send_json({"ok": True, "manager": req.match["id"]})
 
+    kernel = {"on": bool(os.environ.get("MOCK_CORE_TASKS"))}
+    d.on_reset(lambda: kernel.update(on=bool(os.environ.get("MOCK_CORE_TASKS"))))
+
+    def assistant(h, req):
+        """The named assistant's settings with `tasks_kernel`; the mock's own answer otherwise."""
+        if not h.headers.get("X-Persona-Manager"):
+            return False
+        if req.method == "PUT":
+            body = req.json()
+            if not isinstance(body.get("tasks_kernel"), bool):
+                return False
+            kernel["on"] = body["tasks_kernel"]
+        answer = d.hub.assistant_for_manager(h)
+        if answer is None:  # the default assistant: the mock's own
+            answer = (d.hub.assistant_state("", False), 200)
+        if answer[1] != 200:
+            return False
+        h.send_json(dict(answer[0], tasks_kernel=kernel["on"]))
+
+    d.route(["GET", "PUT"], r"/api/v1/assistant", assistant)
     d.route("GET", r"/api/v1/assistant/modules", lambda h, req: h.send_json(modules_view()))
     d.route("PUT", r"/api/v1/assistant/modules", switch)
     d.route("POST", r"/api/v1/managers/(?P<id>[^/]+)/restart", restart)
@@ -106,7 +229,8 @@ def register(d):
         return next((x for x in state["items"] if x["id"] == item_id), None)
 
     def listed(h, req):
-        h.send_json({"items": [x for x in state["items"] if not x.get("schedule_only")]})
+        listed_items = [x for x in state["items"] if not x.get("schedule_only")]
+        h.send_json({"items": listed_items, "due": _due(listed_items)})
 
     def one(h, req):
         item = find(req.match["id"])

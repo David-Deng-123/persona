@@ -46,6 +46,10 @@ data class ExtensionManifest(
      */
     val icon: String? = null,
     /**
+     * Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions.
+     */
+    val categories: List<String>? = null,
+    /**
      * What the market shows and searches (docs "Extension market"): at most 16, each 1 to 24 characters. Packages and
      * indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries
      * them instead.
@@ -462,6 +466,11 @@ data class ExtensionPermissions(
      */
     @SerialName("routine_facts") val routineFacts: Boolean? = null,
     /**
+     * The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+     * recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio.
+     */
+    @SerialName("meeting_audio") val meetingAudio: Boolean? = null,
+    /**
      * It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
      * user names, machine names or IP addresses). Needed by contributes.error_reports.
      */
@@ -506,6 +515,7 @@ data class ExtensionContributes(
     val connectors: List<ExtensionConnectorItem>? = null,
     val voice: List<ExtensionNamedItem>? = null,
     val transcription: List<ExtensionNamedItem>? = null,
+    @SerialName("meeting_audio") val meetingAudio: List<ExtensionMeetingAudioItem>? = null,
     val speech: List<ExtensionNamedItem>? = null,
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
@@ -557,6 +567,7 @@ private data class ExtensionContributesKnown(
     val connectors: List<ExtensionConnectorItem>? = null,
     val voice: List<ExtensionNamedItem>? = null,
     val transcription: List<ExtensionNamedItem>? = null,
+    @SerialName("meeting_audio") val meetingAudio: List<ExtensionMeetingAudioItem>? = null,
     val speech: List<ExtensionNamedItem>? = null,
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
@@ -603,7 +614,7 @@ private data class ExtensionContributesKnown(
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -615,6 +626,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             connectors = fields.connectors,
             voice = fields.voice,
             transcription = fields.transcription,
+            meetingAudio = fields.meetingAudio,
             speech = fields.speech,
             computer = fields.computer,
             browser = fields.browser,
@@ -667,6 +679,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             connectors = value.connectors,
             voice = value.voice,
             transcription = value.transcription,
+            meetingAudio = value.meetingAudio,
             speech = value.speech,
             computer = value.computer,
             browser = value.browser,
@@ -1507,6 +1520,26 @@ data class ExtensionRoutineFactsItem(
 )
 
 /**
+ * Identifies one meeting audio contribution within its extension. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionMeetingAudioContributionID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the
+ * manager. Requires an HTTP runtime and permissions.meeting_audio.
+ */
+@Serializable
+data class ExtensionMeetingAudioItem(
+    val id: ExtensionMeetingAudioContributionID = ExtensionMeetingAudioContributionID(""),
+    val name: String? = null,
+    val kinds: List<String> = emptyList(),
+)
+
+/**
  * Identifies one scheduled job within its extension. It encodes as the bare string.
  */
 @Serializable
@@ -2006,6 +2039,23 @@ object ExtensionMCPToolAccess {
 }
 
 /**
+ * The tool's exposure class for the protocol-layer MCP folding policy (#23568). When the field is omitted the class
+ * is normal (the code default). normal is an ordinary tool. outward is a tool that sends or writes outside Persona
+ * (mail_send, message_send…); it may stay in a fixed core set. high is an S2 tool: privileged execution, credential
+ * stores, network/host operations, desktop or device control, or endpoint probing. High tools never enter a fixed
+ * core set and are excluded from tools/list, search and call by default in ordinary, Space and coding-Agent
+ * conversations unless the owner explicitly allowlists the name in MCP tool visibility; in the main conversation they
+ * stay folded and discoverable. Declare high for credential-manager, network-operations, remote-control and
+ * endpoint-probing tools; the hub keeps an exact built-in S2 table and never guesses from names.
+ */
+object ExtensionMCPToolSensitivity {
+    const val NORMAL = "normal"
+    const val OUTWARD = "outward"
+    const val HIGH = "high"
+    val ALL = listOf("normal", "outward", "high")
+}
+
+/**
  * The tool's parameters as a JSON Schema object (type object), at most 16 KB, with no enum the stricter model APIs
  * refuse. Opaque JSON: A JSON Schema shown to the model; the hub checks its shape at install and never reads its
  * values.
@@ -2026,6 +2076,7 @@ data class ExtensionMCPToolItem(
     val description: String = "",
     @SerialName("input_schema") val inputSchema: ExtensionMCPToolInputSchema = JsonNull,
     val access: String = "",
+    val sensitivity: String? = null,
     /**
      * The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or
      * one under extension dev. Without it only the assistant's conversations get it.
@@ -2530,7 +2581,11 @@ object ExtensionHubCapability {
     const val TOOL_IMAGES = "tool_images"
     const val TOOL_VIEWS = "tool_views"
     const val RELEASE_ENTITIES = "release_entities"
-    val ALL = listOf("inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities")
+    const val MEMORY_APPLICABILITY = "memory_applicability"
+    const val MEMORY_APPLICABILITY_REINCLUDED = "memory_applicability_reincluded"
+    const val ASSISTANT_SESSION_PLACES = "assistant_session_places"
+    const val STYLE_CARDS = "style_cards"
+    val ALL = listOf("inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards")
 }
 
 /**
@@ -2623,6 +2678,16 @@ data class ExtensionInitializeResult(
 )
 
 /**
+ * The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified
+ * callers. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionViewerDeviceID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 @Serializable
@@ -2642,6 +2707,7 @@ data class ExtensionUIParams(
     val tz: String? = null,
     val locale: String? = null,
     val platform: String? = null,
+    @SerialName("viewer_device_id") val viewerDeviceId: ExtensionViewerDeviceID? = null,
     val machine: ExtensionUIMachine? = null,
     val launcher: ExtensionUILauncher? = null,
     val item: ExtensionUIInboxItem? = null,
@@ -3674,6 +3740,14 @@ data class ExtensionView(
      * for none. The card's root only: a detail page carries none, and extension views leave it out.
      */
     val counts: List<ExtensionViewCount>? = null,
+    /**
+     * The one number of an assistant card that a client folding it into an entry (the main chat's Summary capsule,
+     * #25535) shows on that entry: what on the card waits for the owner's own hand, counted by the hub (the progress
+     * card: its replies nobody answered plus its lines still to sort; its decisions are counted under Needs you
+     * already). Clients draw it as given and never pick it out of counts. Absent for none, and from a hub before it:
+     * the entry then shows no number. The card's root only.
+     */
+    @SerialName("entry_count") val entryCount: Int? = null,
     /**
      * An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the
      * owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`)

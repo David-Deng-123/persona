@@ -176,6 +176,8 @@ type BriefEvent struct {
 	Added         []string      `json:"added,omitempty"`
 	Dropped       []string      `json:"dropped,omitempty"`
 	Approval      *BriefRequest `json:"approval,omitempty"`
+	DecisionID    string        `json:"decision_id,omitempty"`
+	ScopeRevision time.Time     `json:"scope_revision,omitzero"`
 	// Entries are the memory entries a memory event's start carried, SensitiveEntries the sensitive ones among them
 	// (#13532): what the first message took of the user's memory, for the owner to check.
 	Entries          []string `json:"entries,omitempty"`
@@ -1203,6 +1205,18 @@ func (s *Service) backfillBriefs(ctx context.Context, tasks []Todo) {
 	}
 }
 
+// briefExternalSupervision opens a message sent in the owner's name by an outside supervisor, not typed by the owner.
+// TEMPORARY: matching this text prefix is a stopgap. The lasting fix (to-do todo_f9448c3be5103da6) is for the outside
+// supervisor to send a structured Source{Kind:"supervision"} with the message, and ownerAsked to read that instead.
+const briefExternalSupervision = "<外部督办>" // i18n-ignore: the literal prefix of that message
+
+// ownerAsked: the owner themselves started this work. Their message is the request and it is not an outside
+// supervisor's relay.
+func ownerAsked(b TaskBrief) bool {
+	return b.StartedBy == briefByOwner && b.Request != nil &&
+		!strings.HasPrefix(strings.TrimSpace(b.Request.Text), briefExternalSupervision)
+}
+
 // ---- who asked ----
 
 // toolCallerKey carries the conversation a model's tool call came from (Tool), for what is made deep inside a tool to
@@ -1289,6 +1303,11 @@ func (s *Service) callerOrigin(ctx context.Context, conversation string) briefRe
 	c, ok := ctx.Value(toolCallerKey{}).(toolCaller)
 	if !ok || c.conversation != conversation {
 		return briefRecord{StartedBy: briefByHub, Conversation: conversation}
+	}
+	if aside, ok := ctx.Value(asideCallerKey{}).(asideCallerRef); ok && aside.source == conversation {
+		rec := s.briefOrigin(ctx, c.machine, aside.session)
+		rec.Conversation = conversation
+		return rec
 	}
 	return s.briefOrigin(ctx, c.machine, conversation)
 }

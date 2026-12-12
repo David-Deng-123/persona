@@ -37,6 +37,8 @@ object AssistantSidebarShade {
     const val Inbox = "inbox"
     const val Messages = "messages"
     const val Todos = "todos"
+    const val Tasks = "tasks"
+    const val PersonalTodos = "personal-todos"
     const val Knowledge = "knowledge"
     const val Machines = "machines"
     const val Schedule = "schedule"
@@ -49,6 +51,12 @@ object AssistantSidebarShade {
     /** A domain space's row (#13500). */
     fun space(slug: String) = "space:$slug"
 }
+
+/** Split sidebar navigation for Tasks Kernel: Core Tasks and optional Personal To-dos. */
+data class SidebarTasksSplit(
+    val onCoreTasks: (() -> Unit)? = null,
+    val onPersonalTodos: (() -> Unit)? = null,
+)
 
 /** The Agents list supplies the scroll viewport and places the footer below its Needs You jump. */
 class MergedSidebarContent(
@@ -118,6 +126,8 @@ fun AssistantSidebarContent(
     onOverview: (() -> Unit)? = null,
     overviewCount: Int = 0,
     overviewDot: Boolean = false,
+    tasksSplit: SidebarTasksSplit? = null,
+    pendingRequests: List<persona.core.contracts.Interaction> = emptyList(),
 ) {
     val choice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val received = snapshot.takeIf { it.managerId == choice.shown }
@@ -225,12 +235,13 @@ fun AssistantSidebarContent(
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         received.copy(conversationOrder = conversationArrangeUi.order)
     } else received
-    val groups = remember(orderedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
+    val conversationTreeEnabled = sidebarConversationTreeEnabled()
+    val groups = remember(conversationTreeEnabled, orderedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
         conversationGroups(orderedSnapshot.copy(conversations = history.tagged(orderedSnapshot.conversations.filter {
             !it.deleted && it.key !in archived && it.key !in history.deleted
         }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
-        })), query, words, activeTag = history.activeTag)
+        })), query, words, activeTag = history.activeTag, conversationTreeEnabled = conversationTreeEnabled)
     }
     val latestArrangeActivityIds = rememberUpdatedState(groups.others.map { it.sessionId })
     val beginArrange: (() -> Unit)? = conversationArranger?.let { controller ->
@@ -340,7 +351,7 @@ fun AssistantSidebarContent(
                 onTodos = onTodos, todoCount = todoCount, showTodos = showTodos,
                 settingsCount = settingsCount, settingsDot = settingsDot, settingsBadge = settingsBadge,
                 pages = pages, onPage = onPage, onOpenTodo = onOpenTodo, onOpenAgent = onOpenAgent, switcher = switcher,
-                found = foundChats, searchPartial = searchPartial,
+                found = foundChats, searchPartial = searchPartial, pendingRequests = pendingRequests,
                 fullWindowSearch = fullWindowSearch,
                 onFullSearch = { if (fullWindowSearch) openSearch(merged?.agentsInFront == true) },
                 shadedPlace = shadedPlace,
@@ -354,7 +365,8 @@ fun AssistantSidebarContent(
                 onNewSpace = { sidebarHost?.openSpace = SpacesModel.NEW; onAction(AssistantSidebarAction.Space) },
                 frontSpace = sidebarHost?.spaceInFront,
                 sidebarPrefs = sidebarNavigation?.state?.collectAsStateWithLifecycle()?.value?.prefs ?: sidebarPrefs,
-                onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot)
+                onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot,
+                tasksSplit = tasksSplit)
             JToastHost(toast, Modifier.align(Alignment.TopCenter))
         }
     }
