@@ -1742,6 +1742,23 @@ progress. The projection now reads those rows from their runs (`unsettledStop` i
 and test the case where that event never comes. Compare a stuck view with the linked sessions (`GET /api/v1/sessions`)
 before trusting the stored state.
 
+## An unrelated turn must not spend a valid park (2026-12-10)
+
+A parked task's Agent starting *any* turn ends the park (`taskWorks` -> `supervisedWorking`), because a send
+normally means the task has work again. The same long-lived session can instead run an unrelated peer turn; its
+final reply is then classified by `taskDoneWithoutModel` as the deterministic `checkReasonSideTurn` not_done
+(the localized "last reply did not report this task"), and `superviseJudged` raised the idle stop all the way
+to the owner's Needs you even though the park's deadline and events were still pending. The fix is at the
+completion-check exit (`restoreParkAfterSideTurn` in `parked.go`, called from `applyTaskDone`), keyed only on
+that mechanical reason key (never on a model verdict or on judging relevance): when the ledger's last review is
+the park this stretch ended (`ParkEndedAt` at/after the judged `work`), its deadline is future and no observer
+trace landed, clear `ParkEndedAt`, stamp `ParkRestoredAt`, set `State=parked`, and drop the side-turn `Check`.
+Restoring the same review preserves its `At/Until/Reason/Evidence` and its original `parked_due` key and
+deadline. Agent-owned waits, handoffs, expired parks, parks an event already woke, tasks that were never parked,
+and model-judged `not_done` follow their existing paths. Verify with the full
+20:16 park -> 21:10 unrelated turn -> 21:12 check -> 22:40 parked_due timeline, plus expired and never-parked
+controls; a mutation run with the `applyTaskDone` hook removed must fail the timeline test.
+
 ## A rule in the canonical projection misses rows with no stored state (2026-12-10, #27864)
 
 #27083 taught `canonicalStepRollup` to lift a To-do parent to Just finished when a subtask's finished work is unseen.

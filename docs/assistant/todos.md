@@ -1536,6 +1536,13 @@ are refused. Missing old words cannot be reconstructed from an Agent's claim.
 
 ## Parked tasks
 
+**An unrelated turn can restore a park.** When an Agent starts a turn that ends a park, the completion check may
+classify its last reply as a side turn (`check_side_turn`, "the last reply did not report this task"). The hub
+restores the review that turn ended when its deadline is still ahead and the recorded wait condition is still
+pending. The review records the restoration time and keeps its start, deadline, reason, and evidence. The
+side-turn check is cleared, and `parked_due` keeps its original key and deadline. Agent-owned waits, handoffs,
+expired parks, and parks whose events already landed follow their existing paths.
+
 **External PR events (#9775, #18954).** Set `evidence.pr_event: "merged"` on an `external_event` or
 `merge_review` park to wait for this exact GitHub PR to merge. For other `external_event` waits, use `terminal` when merge or
 closure ends the wait, or to `terminal_or_review` when a new submitted review also ends it. Set `evidence.url`
