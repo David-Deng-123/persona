@@ -86,6 +86,8 @@ export interface ContextMeterPopoverProps {
 export interface ContextMeterProps {
   session: Session;
   compact?: boolean;
+  /** Compact percent-first presentation for the refined status line lab. */
+  refined?: boolean;
   items?: readonly Item[];
   assistant?: boolean;
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
@@ -106,6 +108,7 @@ export interface ContextMeterProps {
 export function ContextMeter({
   session,
   compact = false,
+  refined = false,
   items,
   assistant,
   onCompact,
@@ -193,15 +196,21 @@ export function ContextMeter({
           aria-label={tip}
           aria-description={description}
           title={isOpen ? undefined : title}
-          className={cx("touch-hit -mx-1.5 flex shrink-0 items-center gap-1.5 rounded-chip px-1.5 text-submeta whitespace-nowrap text-ink-3 transition-colors", isOpen && "bg-hover")}
+          className={cx(
+            "touch-hit -mx-1.5 flex shrink-0 items-center gap-1.5 rounded-chip px-1.5 text-submeta whitespace-nowrap text-ink-3 transition-colors",
+            refined && "hover:bg-hover hover:text-ink",
+            isOpen && "bg-hover",
+          )}
         >
           {usage ? (
             <>
-              {!compact && <ContextUsageBar usage={usage} className="h-1 w-10" />}
-              <span className={cx("tabular-nums", TIER_TEXT[tier])}>{label}</span>
+              {!compact && <ContextUsageBar usage={usage} className={refined ? "h-1 w-8 @min-[28rem]/agent-status:w-10" : "h-1 w-10"} />}
+              <span className={cx("tabular-nums", TIER_TEXT[tier])}>{refined ? `${usage.used}%` : label}</span>
             </>
           ) : (
-            <span className="tabular-nums" data-context-tokens>{label}</span>
+            <span className="tabular-nums" data-context-tokens>
+              {refined ? t("chat-runningstatusbar.token_count", { tokens: formatTokens(tokens) }) : label}
+            </span>
           )}
         </button>
       ) : (
