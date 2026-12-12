@@ -125,7 +125,11 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 	children := map[string]taskapp.SnapshotChildren{}
 	for _, row := range s.todos.todos {
 		if parentID := snapshotPartOf(*row); parentID != "" {
-			children[parentID] = children[parentID].Count(row.DoneAt != nil && !row.Cancelled() && row.StartError == "")
+			var outcome string
+			if row.DoneAt != nil || row.Cancelled() || row.StartError != "" {
+				outcome, _ = parentCloseoutChildOutcome(*row)
+			}
+			children[parentID] = children[parentID].Count(outcome)
 		}
 		t := copyTodoLocked(row)
 		if asked[t.ID] {
@@ -155,6 +159,7 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 	loc := zoneOf(cfg.Timezone)
 	asks := s.todoAsksInZone(ctx, loc, nil)
 	var blockersByTodo map[string][]assistantwire.TodoActiveBlocker
+	hasPrerequisites := make(map[string]bool)
 	if len(list) > 0 {
 		tmp := make([]listedTodo, len(list))
 		for i := range list {
@@ -163,6 +168,9 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		s.populateTodoActiveBlockers(ctx, tmp)
 		blockersByTodo = make(map[string][]assistantwire.TodoActiveBlocker)
 		for i := range tmp {
+			if len(tmp[i].Prerequisites) > 0 {
+				hasPrerequisites[tmp[i].ID] = true
+			}
 			if len(tmp[i].ActiveBlockers) > 0 {
 				blockersByTodo[tmp[i].ID] = tmp[i].ActiveBlockers
 			}
@@ -273,11 +281,13 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		if t.DoneAt == nil {
 			if task.Session == "" && !todoHasActiveAgent(t) {
 				children[t.ID].SetSnapshotProgress(&task)
-				if len(t.After) > 0 {
+				if hasPrerequisites[t.ID] {
 					plan, err := s.readinessPlan(ctx, t)
 					if err == nil {
 						readiness, err := s.readTodoReadiness(ctx, t, plan, false)
-						task.After = taskapp.SnapshotAfter(s.todoAfterOutcomes(t, readiness.prerequisites), err == nil && readiness.ready() && len(readiness.prerequisites) == len(cleanIDs(t.After)))
+						if err == nil && len(readiness.prerequisiteIDs) > 0 {
+							task.After = taskapp.SnapshotAfter(s.todoAfterOutcomes(readiness), readiness.ready())
+						}
 					}
 				}
 			}

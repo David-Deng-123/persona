@@ -38,7 +38,7 @@ func TestAfterAttentionAndSnapshot(t *testing.T) {
 }
 
 func TestSnapshotChildrenAndAfterRendering(t *testing.T) {
-	children := SnapshotChildren{}.Count(true).Count(true).Count(false).RollState("waiting").RollState("working")
+	children := SnapshotChildren{}.Count("done").Count("done").Count("cancelled").Count("start_failed").Count("").RollState("waiting").RollState("working")
 	if children.ParentState("not_started") != "working" {
 		t.Fatalf("unexpected child rollup: %+v", children)
 	}
@@ -50,7 +50,7 @@ func TestSnapshotChildrenAndAfterRendering(t *testing.T) {
 		{ID: "blocked", After: SnapshotAfter([]prompts.SupervisePrerequisite{{Reason: "cancelled"}, {Reason: "start_failed"}}, false)},
 		{ID: "pending", After: SnapshotAfter(nil, false)},
 	}})
-	for _, want := range []string{"子项 2/3 已完成", "前置已就绪，待执行或收口", "前置阻塞，待处置（1 项已取消）（1 项启动失败）", "等待前置就绪"} {
+	for _, want := range []string{"子项 2/5 已完成，1 项已取消，1 项启动失败", "前置已就绪，待执行或收口", "前置阻塞，待处置（1 项已取消）（1 项启动失败）", "等待前置就绪"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("snapshot does not contain %q:\n%s", want, got)
 		}

@@ -1166,3 +1166,113 @@ func TestTodoDeliveredUserCheckAdvisory(t *testing.T) {
 		}
 	})
 }
+
+func TestTodoAfterReadyCanonicalAttention(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		cancel, mixed, recover bool
+	}{
+		{name: "failed start"},
+		{name: "cancelled", cancel: true},
+		{name: "legacy completes last", mixed: true},
+		{name: "sweep recovers missing wake", recover: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, f := newTodoReadyService(t, newMemBlockerStore())
+			pre := createRequestAndPiece(t, s, "conv1", "Prepare data", "", "", nil)
+			var after []string
+			if tc.mixed {
+				other := createRequestAndPiece(t, s, "conv1", "Verify inputs", "", "", nil)
+				after = []string{other.ID}
+			}
+			dep := createRequestAndPiece(t, s, "conv1", "Publish findings", "", "", after)
+			edge := mustAddTodoBlocker(t, ctx, s, dep.ID, todoBlockerKindTodoDone, pre.ID, "")
+			if edge.LegacyAfter || len(todoNow(s, dep.ID).After) != len(after) {
+				t.Fatal("canonical blocker must be independent of legacy After")
+			}
+			want := "启动失败"
+			switch {
+			case tc.recover:
+				// Simulate a restart between recording the failure and observing the edge.
+				now := time.Now()
+				s.todos.mu.Lock()
+				s.todos.todos[pre.ID].DoneAt = &now
+				s.todos.todos[pre.ID].StartError = "launcher unavailable"
+				s.todos.mu.Unlock()
+				s.sweepTodoAfterReady(ctx)
+			case tc.cancel:
+				want = "已取消"
+				if err := s.superviseTodo(ctx, pre.ID, "conv1", nil, 0); err != nil {
+					t.Fatal(err)
+				}
+				if closed, err := s.reviewDoneTodo(ctx, pre.ID, "cancelled", false); err != nil || !closed {
+					t.Fatalf("cancel prerequisite: closed=%t err=%v", closed, err)
+				}
+			default:
+				if err := s.failTodo(ctx, pre.ID, "launcher unavailable"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mixed {
+				requireNoTodoReadyQueued(t, s, "another prerequisite is open")
+				done := true
+				if _, err := s.editTodo(ctx, after[0], db.TodoEdit{Done: &done}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForTodoReadyReceipt(t, s, dep)
+			s.evaluateTodoAfterDependents(ctx, pre.ID)
+			s.sweepTodoAfterReady(ctx)
+			requireNoTodoReadyQueued(t, s, "duplicate canonical wake")
+			got := wakeupDigests(f, "conv1", dep.ID, sigTodoReady)
+			if len(got) != 1 || !strings.Contains(got[0], pre.ID+"，"+want) || !strings.Contains(got[0], "调整依赖") {
+				t.Fatalf("expected one decision wake for %s, got %q", want, got)
+			}
+			if _, ready := s.todoAfterReadyState(ctx, dep); ready || s.checkTodoStartReadiness(ctx, PlanTask{TodoID: dep.ID}) == nil {
+				t.Fatal("attention must leave dispatch blocked")
+			}
+			snapshot := prompts.RenderSnapshot(prompts.Snapshot{Tasks: s.snapshotTasksIncludingRecent(ctx, "", false)})
+			if !strings.Contains(snapshot, "前置阻塞，待处置（1 项"+want+"）") {
+				t.Fatalf("missing canonical failure in snapshot: %s", snapshot)
+			}
+		})
+	}
+}
+
+func TestTodoAfterReadyMixedAndBlankSnapshot(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newTodoReadyService(t, newMemBlockerStore())
+	legacy := createRequestAndPiece(t, s, "conv1", "Prepare outline", "", "", nil)
+	canonical := createRequestAndPiece(t, s, "conv1", "Collect examples", "", "", nil)
+	dep := createRequestAndPiece(t, s, "conv1", "Write guide", "", "", []string{legacy.ID})
+	mustAddTodoBlocker(t, ctx, s, dep.ID, todoBlockerKindTodoDone, canonical.ID, "")
+	blank := createRequestAndPiece(t, s, "conv1", "Independent", "", "", nil)
+	s.todos.mu.Lock()
+	s.todos.todos[blank.ID].After = []string{" ", ""}
+	s.todos.mu.Unlock()
+	for i, id := range []string{legacy.ID, canonical.ID} {
+		done := true
+		if _, err := s.editTodo(ctx, id, db.TodoEdit{Done: &done}); err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, task := range s.snapshotTasksIncludingRecent(ctx, "", false) {
+			switch task.ID {
+			case dep.ID:
+				seen++
+				if task.After == nil || task.After.Ready != (i == 1) {
+					t.Fatalf("after %d completions: %+v", i+1, task.After)
+				}
+			case blank.ID:
+				seen++
+				if task.After != nil {
+					t.Fatalf("blank prerequisite produced %+v", task.After)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("snapshot contained %d of 2 dependents", seen)
+		}
+	}
+}

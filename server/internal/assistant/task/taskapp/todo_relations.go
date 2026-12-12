@@ -45,15 +45,20 @@ func AfterAttentionKey(outcomes []prompts.SupervisePrerequisite) string {
 
 // SnapshotChildren rolls up real part_of children, including closed rows outside the snapshot window.
 type SnapshotChildren struct {
-	done, total int
-	state       string
+	done, total, cancelled, startFailed int
+	state                               string
 }
 
 // Count adds a real child to the completion tally.
-func (c SnapshotChildren) Count(done bool) SnapshotChildren {
+func (c SnapshotChildren) Count(outcome string) SnapshotChildren {
 	c.total++
-	if done {
+	switch outcome {
+	case prompts.ParentCloseoutOutcomeDone:
 		c.done++
+	case prompts.ParentCloseoutOutcomeCancelled:
+		c.cancelled++
+	case prompts.ParentCloseoutOutcomeStartFailed:
+		c.startFailed++
 	}
 	return c
 }
@@ -80,6 +85,7 @@ func (c SnapshotChildren) ParentState(state string) string {
 // SetSnapshotProgress attaches a completion tally to the parent.
 func (c SnapshotChildren) SetSnapshotProgress(task *prompts.SnapshotTask) {
 	task.ChildrenDone, task.ChildrenTotal = c.done, c.total
+	task.ChildrenCancelled, task.ChildrenStartFailed = c.cancelled, c.startFailed
 }
 
 // SnapshotAfter summarizes prerequisites without treating failures as permission to dispatch.

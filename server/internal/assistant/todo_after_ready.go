@@ -276,8 +276,8 @@ func todoPrerequisiteAccepted(t Todo) bool {
 	return t.DoneAt != nil && t.DoneBy == db.DoneByReview && t.Supervision != nil && t.Supervision.state(t) == reviewAccepted
 }
 
-func (s *Service) todoAfterOutcomes(candidate Todo, satisfied []prompts.SupervisePrerequisite) []prompts.SupervisePrerequisite {
-	return taskapp.AfterOutcomes(cleanIDs(candidate.After), satisfied, func(id string) prompts.SupervisePrerequisite {
+func (s *Service) todoAfterOutcomes(result todoReadiness) []prompts.SupervisePrerequisite {
+	return taskapp.AfterOutcomes(result.prerequisiteIDs, result.prerequisites, func(id string) prompts.SupervisePrerequisite {
 		dep, _ := s.todoNow(id)
 		p := prompts.SupervisePrerequisite{ID: id, Title: dep.Title}
 		if dep.DoneAt != nil || dep.Cancelled() || dep.StartError != "" {
@@ -311,8 +311,9 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 		return nil, "", err
 	}
 	if !result.ready() || len(result.prerequisites) == 0 {
-		outcomes := s.todoAfterOutcomes(candidate, result.prerequisites)
+		outcomes := s.todoAfterOutcomes(result)
 		if suffix := taskapp.AfterAttentionKey(outcomes); suffix != "" {
+			candidate.After = result.prerequisiteIDs
 			return outcomes, s.todoReadyRound(candidate, "") + suffix, nil
 		}
 		return nil, "", nil
@@ -787,12 +788,12 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 		return
 	}
 	if s.todoBlockerDB() != nil {
-		if _, err := s.ReconcileTodoBlockers(ctx, prereqID); err != nil {
+		summary, err := s.ReconcileTodoBlockers(ctx, prereqID)
+		if err != nil {
 			s.logf("todo %s: observe upstream completion: %v", prereqID, err)
 		}
-		// The durable blocker path owns strict wakes. The delivered advisory (#29998) is a separate, non-persisted
-		// observation: a user_check transition never resolves a blocker row, so reconcile cannot reach these edges.
-		s.evaluateTodoDeliveredDependents(ctx, prereqID)
+		// Failed and delivered prerequisites leave their blockers active, with no resolution receipt.
+		s.evaluateTodoAdvisories(ctx, prereqID, summary.failedDependents)
 		return
 	}
 	s.todos.mu.RLock()
@@ -836,56 +837,44 @@ func (s *Service) sweepTodoAfterReady(ctx context.Context) {
 		return
 	}
 	s.pruneTodoReadyWakes(ctx)
-	if s.todoBlockerDB() != nil {
-		// Strict blocker wakes are reconciled separately; the delivered advisory (#29998) is not a blocker-row
-		// transition, so recover its lost wakes here too. Markers make this idempotent.
-		s.sweepTodoDelivered(ctx)
-		return
-	}
-	s.todos.mu.RLock()
-	var candidates []Todo
-	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && len(t.After) > 0 {
-			candidates = append(candidates, copyTodoLocked(t))
+	var failed map[string]bool
+	if st := s.todoBlockerDB(); st != nil {
+		rows, err := st.ListActiveTodoBlockers(ctx)
+		if err != nil {
+			s.logf("todo_ready: read active blockers: %v", err)
+			return
 		}
+		failed = s.failedTodoDependents(rows)
 	}
-	s.todos.mu.RUnlock()
-	if len(candidates) == 0 {
-		return
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
-	for _, c := range candidates {
-		s.maybeEmitTodoReady(ctx, c)
-	}
+	s.evaluateTodoAdvisories(ctx, "", failed)
 }
 
-// evaluateTodoDeliveredDependents wakes open dependents naming prereqID through the shared todo-ready path, whose
-// strict-then-delivered round never resolves blocker rows or feeds dispatch.
+// failedTodoDependents includes canonical edges that are absent from the in-memory After list.
+func (s *Service) failedTodoDependents(rows []db.TodoBlockerRow) map[string]bool {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	failed := make(map[string]bool)
+	for _, row := range rows {
+		if row.Kind == topology.TodoDone {
+			if dep := s.todos.todos[row.TargetRef]; dep != nil && (dep.Cancelled() || dep.StartError != "") {
+				failed[row.TodoID] = true
+			}
+		}
+	}
+	return failed
+}
+
 func (s *Service) evaluateTodoDeliveredDependents(ctx context.Context, prereqID string) {
-	s.todos.mu.RLock()
-	var candidates []Todo
-	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && slices.Contains(t.After, prereqID) {
-			candidates = append(candidates, copyTodoLocked(t))
-		}
-	}
-	s.todos.mu.RUnlock()
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
-	for _, c := range candidates {
-		s.maybeEmitTodoReady(ctx, c)
-	}
+	s.evaluateTodoAdvisories(ctx, prereqID, nil)
 }
 
-// sweepTodoDelivered recovers lost delivered advisories on sweeps that run the persistent blocker store (whose strict
-// sweep returns early). The shared marker keeps it idempotent.
-func (s *Service) sweepTodoDelivered(ctx context.Context) {
-	if s.ensureTodosLoaded(ctx) != nil {
-		return
-	}
+// evaluateTodoAdvisories checks each candidate once, including all legacy edges on a full sweep.
+func (s *Service) evaluateTodoAdvisories(ctx context.Context, prereqID string, failed map[string]bool) {
 	s.todos.mu.RLock()
 	var candidates []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && len(t.After) > 0 {
+		legacy := len(t.After) > 0 && (prereqID == "" || slices.Contains(t.After, prereqID))
+		if t.DoneAt == nil && (legacy || failed[t.ID]) {
 			candidates = append(candidates, copyTodoLocked(t))
 		}
 	}
