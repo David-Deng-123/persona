@@ -20,6 +20,7 @@ import { VERIFY_DRAWER_LABS_ID, verifyDrawerLabsSource } from "../../lib/labs-ve
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
 import { reviewReportLabsSource } from "../../lib/labs-review-report";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
+import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
 import { worktreeBuildCacheLabsSource } from "../../lib/labs-worktree-build-cache";
 import { useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
@@ -104,6 +105,9 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
           </div>
           <div key={`labs:assistant-worktree-build-cache:${manager}`} className="mb-6">
             <ConfigurationForm source={worktreeBuildCacheLabsSource(manager)} tocTitle={labTocTitle} />
+          </div>
+          <div key={`labs:assistant-main-context-menu:${manager}`} data-settings-group="main-context-menu-lab" className="mb-6">
+            <ConfigurationForm source={mainContextMenuLabsSource(manager)} tocTitle={labTocTitle} />
           </div>
         </>
       ) : <Loading />}
