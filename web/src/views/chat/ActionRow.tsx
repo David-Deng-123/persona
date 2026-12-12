@@ -559,7 +559,7 @@ function ActionRowView({
           </span>
         )}
         {duration && (
-          <span data-tool-duration className={cx("max-lg:hidden shrink-0 font-mono text-label tabular-nums", readable ? "text-ink-2" : "text-tool-ink")}>
+          <span data-tool-duration className={cx("max-lg:hidden shrink-0 font-mono text-label", readable ? "text-ink-2" : "text-tool-ink", "tabular-nums")}>
             {duration}
           </span>
         )}
