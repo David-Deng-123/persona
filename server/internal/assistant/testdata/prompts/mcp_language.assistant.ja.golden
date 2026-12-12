@@ -3437,7 +3437,7 @@
               },
               "cwd": {
                 "type": "string",
-                "description": "abs or ~/ dir"
+                "description": "絶対パスか ~/（Space は省略可）"
               },
               "workspace": {
                 "type": [
@@ -3590,8 +3590,7 @@
                 "description": "legacy alias"
               },
               "host": {
-                "type": "string",
-                "description": "agy or engine"
+                "type": "string"
               },
               "model": {
                 "type": "string",
