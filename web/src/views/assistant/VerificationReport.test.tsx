@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Todo } from "../../lib/todos";
 import { VerificationReport } from "./VerificationReport";
-vi.mock("../../features/todos/todo-actions", () => ({ useTodoCompletion: () => vi.fn() }));
+vi.mock("../../features/tasks/todo-actions", () => ({ useTodoCompletion: () => vi.fn() }));
 vi.mock("../TodoAsk", () => ({ TodoAskPanel: ({ todo }: { todo: Todo }) => todo.ask ? <button data-testid="accept-round">Accept round</button> : null }));
 vi.mock("./ReviewChecklist", () => ({ ReviewChecklist: () => <section data-testid="criteria">Report opens</section> }));
 const todo: Todo = { id: "review-example", title: "Report", created_at: "", updated_at: "" };
@@ -12,6 +12,9 @@ function render(value: Todo, allowDirectCompletion = false) {
   return host;
 }
 describe("verification report action placement", () => {
+  it("keeps the report criteria read-only", () => {
+    expect(render(todo).querySelector('[data-testid="criteria"]')).not.toBeNull();
+  });
   it("keeps exactly one acceptance panel after the read-only criteria", () => {
     const doc = render({ ...todo, ask: { verdict: "Verify", asked_at: "2026-12-02T00:00:00Z" } }, true);
     const action = doc.querySelector('[data-testid="accept-round"]')!;

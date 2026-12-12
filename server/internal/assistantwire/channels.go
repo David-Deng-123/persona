@@ -35,6 +35,8 @@ const (
 	// An assistant that does not know it answers "unknown method", so an older one never treats the payload
 	// as one of the owner's messages.
 	MethodFeishuHandoff = "feishu.handoff"
+	// MethodFeishuMenu: FeishuMenu → {}: the owner pressed an entry of the bot's menu (its event key).
+	MethodFeishuMenu = "feishu.menu"
 
 	// EventInteractionAnnounced: InteractionAnnounced, one way: a new card (not a quiet task's).
 	EventInteractionAnnounced = "interaction.announced"
@@ -384,6 +386,16 @@ type FeishuAction struct {
 	VerifiedOwnerButton bool `json:"verified_owner_button,omitempty"`
 }
 
+// FeishuEventID is a Lark open-platform event id (header.event_id), shared across redeliveries of the same event.
+type FeishuEventID string
+
+// FeishuMenu is MethodFeishuMenu's params: the event key of the menu entry the owner pressed, and the event's id (the
+// same for a press Feishu delivers again, so it is answered once).
+type FeishuMenu struct {
+	Key     string        `json:"key"`
+	EventID FeishuEventID `json:"event_id,omitempty"`
+}
+
 // ClarificationProof is the bound question returned when a one-time proof is
 // consumed at the hub's final transport boundary. The opaque token itself is
 // never a caller, submission, approval, or reusable owner capability.
@@ -468,6 +480,9 @@ type FeishuFeatures struct {
 	// the Feishu bot DM (coalesced into a digest card). Off by default: pushes still deliver notify_user, reminders,
 	// failed/blocked/needs-reply agent cards, and scheduled mirrors without flooding the chat with routine completions.
 	AgentDone bool `json:"agent_done"`
+	// Meetings: allow the Feishu bot to accept meeting invitations from the paired owner and hand them to the
+	// meeting service. Off by default, and for settings saved before it.
+	Meetings bool `json:"meetings"`
 }
 
 // FeishuStatus is feishu.status's answer.

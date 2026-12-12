@@ -29,6 +29,7 @@ import (
 //   - a session: its machine's manager (a manager's own conversations run on its own machines; moving a machine
 //     moves its sessions with it);
 //   - an interaction: the manager that reported it, taken only on a machine of its own (cardAllowed);
+//   - placements: the configured public owner (uiPlacementsOwner) or the explicitly addressed private owner;
 //   - what names no thing the hub can place (the assistant's pages, the inbox, the knowledge base, the model
 //     configuration, the todos, the extensions and sources…): the manager the request names (ManagerHeader, or the
 //     query parameter ManagerQuery), else the default manager. An item of such a list (an inbox item, an extension)
@@ -118,22 +119,18 @@ func (h *Hub) byAdminExtension(r *http.Request) (string, error) {
 // knownManager: id is a manager of the roster (connected or not). Without a database, the ones connected and the
 // assistant the hub starts.
 func (h *Hub) knownManager(ctx context.Context, id string) bool {
-	if id == assistantwire.AssistantID || h.busConnOf(id) != nil {
-		return true
-	}
-	s := h.managerStore()
-	if s == nil {
-		return false
-	}
-	b, err := s.BusIdentityByID(ctx, id)
-	return err == nil && b != nil && b.Role == bus.RoleManager
+	has, _ := h.rosterHas(ctx, id)
+	return has
 }
 
 // rosterHas: id is a manager of the roster (has), and whether the roster could tell (sure: a failed lookup is not
 // "no").
 func (h *Hub) rosterHas(ctx context.Context, id string) (has, sure bool) {
-	if id == assistantwire.AssistantID || h.busConnOf(id) != nil {
+	if id == assistantwire.AssistantID {
 		return true, true
+	}
+	if c := h.busConnOf(id); c != nil {
+		return c.ident.Role != bus.RoleComponent, true
 	}
 	s := h.managerStore()
 	if s == nil {
@@ -267,7 +264,7 @@ func (h *Hub) entryOwner(mid string) string {
 		if owner := d.transportOwners[mid]; owner != "" {
 			return owner
 		}
-		return devicesOwner
+		return h.devicesOwner()
 	}
 	required := false
 	for _, mc := range entries {
@@ -285,7 +282,7 @@ func (h *Hub) entryOwner(mid string) string {
 	if required {
 		return unknownMachineOwner
 	}
-	return devicesOwner
+	return h.devicesOwner()
 }
 
 // sessionOwner is the manager session sid on machine mid belongs to: its machine's (a manager's own conversation runs
@@ -306,6 +303,56 @@ func (h *Hub) interactionOwner(id string) string {
 		return ix.Manager
 	}
 	return ""
+}
+
+// reviewOwnedBy checks whether manager `from` may access a review snapshot tied to `sourceMachine`.
+// Unattached snapshots (empty sourceMachine) belong only to the default manager.
+func (h *Hub) reviewOwnedBy(ctx context.Context, from, sourceMachine string) bool {
+	if from == "" {
+		return true
+	}
+	if sourceMachine == "" {
+		return from == h.defaultOwner(ctx)
+	}
+	return h.machineOwner(sourceMachine) == from
+}
+
+// reviewMachineScope returns the pre-LIMIT SQL machine filter for manager `from`:
+//   - when `restrictToAllowed` is true (non-default manager), only `allowed` known machines match;
+//   - otherwise (default manager), `excluded` known machines belonging to other managers are omitted.
+func (h *Hub) reviewMachineScope(ctx context.Context, from string) (allowed, excluded []string, restrictToAllowed bool) {
+	if from == "" {
+		return nil, nil, false
+	}
+	isDefault := from == h.defaultOwner(ctx)
+	seen := make(map[string]struct{})
+	d := &h.devices
+	d.mu.Lock()
+	entries := d.entries
+	if !d.started && h.cfg != nil {
+		entries = h.cfg.Machines
+	}
+	for _, mc := range entries {
+		seen[mc.ID] = struct{}{}
+	}
+	for mid := range d.assign {
+		seen[mid] = struct{}{}
+	}
+	for mid := range d.kept {
+		seen[mid] = struct{}{}
+	}
+	for mid := range d.transportOwners {
+		seen[mid] = struct{}{}
+	}
+	d.mu.Unlock()
+	for mid := range seen {
+		if h.machineOwner(mid) == from {
+			allowed = append(allowed, mid)
+		} else {
+			excluded = append(excluded, mid)
+		}
+	}
+	return allowed, excluded, !isDefault
 }
 
 // ---- forwarding by owner ----

@@ -8,10 +8,14 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,14 +89,7 @@ func (b *BusHub) notifyHub(event string, params any) error {
 // Answer is what the extensions ask the assistant in this process: the hub's calls they used to make over the bus
 // (channels.receive, feishu.message, inbox.collected, kb.*…), answered as the bus would.
 func (b *BusHub) Answer(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-	out, err := b.answer(ctx, method, params)
-	if err != nil {
-		return nil, err
-	}
-	if raw, ok := out.(json.RawMessage); ok {
-		return raw, nil
-	}
-	return json.Marshal(out)
+	return extmgr.AnswerLocalAssistant(ctx, b.answer, method, params)
 }
 
 // TellLocal is an event the extensions tell the assistant in this process (feishu.owner, kb.kick…).
@@ -158,7 +155,7 @@ func (s *Service) SetExtensions(e ExtensionTools) {
 	}
 	s.transcriptionReadinessReset()
 	s.setMemorySources(e) // the memory extensions' entries (memory_extension_source.go)
-	s.setExtensionPreparedExecutor(e)
+	s.approvalDurable().SetExtensions(e)
 }
 
 // AskCard is askHub for the extensions in this process: a card of theirs (a mail send, Cua's apps, persona_settings),
@@ -171,12 +168,17 @@ func (s *Service) AskCard(ctx context.Context, ix proto.Interaction) (proto.Reso
 // callers that supply an executable owner operation get CanClarify.
 func (s *Service) AskPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, error) {
 	ix.SenderOptions, ix.DefaultSender = nil, ""
+	outboundvoice.ScrubIngress(&ix)
 	return s.waitPreparedCard(ctx, ix, op)
 }
 
 func (b *BusHub) applyPreparedHub(ctx context.Context, interactionID string, r proto.Resolution) (string, error) {
 	out, err := buswire.Call(ctx, b.client, assistantwire.FleetApprovalApplyMethod,
-		assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID(interactionID), Resolution: r})
+		assistantwire.FleetApprovalApply{
+			InteractionID: wireids.InteractionID(interactionID),
+			Resolution:    r,
+			Autonomous:    r.AnsweredBy == proto.AnsweredByAssistant && r.Reason == autonomy.AutonomousReason,
+		})
 	if err != nil {
 		return "", busError(err)
 	}
@@ -200,13 +202,14 @@ func (b *BusHub) discardPreparedHub(ctx context.Context, interactionID, status s
 // and replacement scope are public; the apply closure remains in the hub.
 func (b *BusHub) askPreparedHub(ctx context.Context, ix proto.Interaction, replacement string) (approvalops.Outcome, error) {
 	ix.SenderOptions, ix.DefaultSender = nil, ""
+	outboundvoice.ScrubIngress(&ix)
 	deniedText := "The user declined the change: nothing changed."
 	unansweredText := prompts.RenderSettingUnanswered()
 	op := approvalops.Operation{
 		Replacement: replacement,
 		Denied:      deniedText,
 		Unanswered:  unansweredText,
-		Durable:     buildHubSettingDurable(ix, replacement, deniedText, unansweredText),
+		Durable:     approvaldurable.BuildHubSetting(ix, replacement, deniedText, unansweredText),
 		Apply: func(ctx context.Context, r proto.Resolution) (string, error) {
 			return b.applyPreparedHub(ctx, ix.ID, r)
 		},

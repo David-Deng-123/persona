@@ -104,6 +104,9 @@ type principal struct {
 
 	// A persisted device credential supplied this identity. Pairing codes and extensions have IDs too.
 	registeredDevice bool
+	// pairRedeemed: a pairing code already traded for a device token, still in its grace (pairExpires). Read from the
+	// store on every request (pairing codes are never cached), so trading it again fails without a transaction.
+	pairRedeemed bool
 }
 
 type principalKey struct{}
@@ -131,6 +134,12 @@ type devTokens struct {
 	// extFailures are extensions' tokens' failures from the internet, apart: they gate only extensions' tokens
 	// (http.go auth).
 	extFailures authLimiter
+	// Proxy totals are separate too: unverified extensions must not consume devices' budget.
+	proxyFailures, proxyExtFailures authLimiter
+	// A member's ingress (peer_http.go refuseBlockedSource): the credentials its center accepted lately, and the few
+	// others a blocked source may still have the center check.
+	vouched       vouchedTokens
+	blockedChecks authLimiter
 }
 
 type cachedToken struct {
@@ -214,7 +223,7 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		if pt.MachineID != "" {
 			role = roleLinkPair
 		}
-		return principal{ID: "pair_" + hash, Role: role, PairHash: hash, PairExpires: until, Machine: pt.MachineID}, true, nil
+		return principal{ID: "pair_" + hash, Role: role, PairHash: hash, PairExpires: until, Machine: pt.MachineID, pairRedeemed: pt.UsedAt != nil}, true, nil
 	}
 	t := &h.devtok
 	t.mu.Lock()
@@ -400,6 +409,7 @@ func (h *Hub) picksFreeText(id string, r proto.Resolution) bool {
 }
 
 func (h *Hub) tokenRoutes(api *http.ServeMux) {
+	api.HandleFunc("POST /api/v1/auth/url-sign", h.handleURLSign)
 	// Trade the caller's credential for a device token. kind "watch" gets an answer-only one; kind "link" a
 	// persona-link credential for the link machine named in "machine" (link.go). A browser signing in again names its
 	// earlier credential in "replaces", and that one is revoked once the new one is made, when it is a web one: a
@@ -485,13 +495,17 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		dt := db.DeviceToken{ID: "dev_" + randomHex(6), Name: name, Kind: kind, Role: role, MachineID: machine, Scopes: scopes}
 		var err error
 		if p.PairHash != "" {
-			var ok bool
-			ok, err = h.store.RedeemPairToken(r.Context(), p.PairHash, dt, hashToken(tok))
+			ok := !p.pairRedeemed // a code traded already fails as the transaction would, without running it
+			if ok {
+				ok, err = h.store.RedeemPairToken(r.Context(), p.PairHash, dt, hashToken(tok))
+			}
 			if err == nil && !ok {
-				failures := 0
-				// A member that forwarded the request already counts the 401 against the source (peer_http.go memberForward).
-				if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourcePublic {
-					failures = h.devtok.failures.fail(authSourceKey(r), time.Now(), h.cfg.Security)
+				// A failed trade is a failed credential, refused and counted as the auth middleware does (http.go
+				// authFailure): a blocked source gets 429. A member that forwarded the request already counts the 401
+				// against the source (peer_http.go memberForward).
+				failures, refused := h.authFailure(w, r, false, true)
+				if refused {
+					return
 				}
 				h.securityError(w, r, http.StatusUnauthorized, "", failures)
 				return
@@ -707,6 +721,7 @@ func (h *Hub) revoked(id string) {
 	}
 	// Registration holds h.mu while checking t.mu; release t.mu before taking h.mu.
 	t.mu.Unlock()
+	h.invalidateSignedDevice(id)
 	h.forgetPeerAuthDevice(id)
 	h.previewDeviceRevoked(id)
 	go func() {
@@ -731,6 +746,7 @@ func (h *Hub) revoked(id string) {
 	h.mu.Unlock()
 	h.wakePhoneWrites() // writes queued for a primary device that was this one may go to another now (phone_primary.go)
 	for _, c := range gone {
+		h.stopClientTerminalOutputs(c)
 		c.conn.CloseNow()
 	}
 	links := h.closeLinks(id) + h.closePeerLinksOf(id)

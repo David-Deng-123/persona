@@ -1,6 +1,6 @@
 {
   "name": "persona_settings",
-  "description": "`list` shows keys; `get` reads values. The phone handles approval and secrets for `set`/`add`/`remove`. Batch managed edits (including `tasks.trust`) with `changes`; omit single-item fields. Change only what was asked.\n\n`model_config.{kb,inbox.triage,agent.delegate,translate}`: `get` shows binding, revision and `purpose.provider_ids`. `set`/`test` take a listed ID. Provider changes clear model, effort and permission mode; `test` saves nothing.\n\n`assistant.standing_authorizations`: main chat, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions`, `conditions`, exact user `quote`, `source`, `reversible`. Keep IDs; replace via remove+add without ID. Revoke in Settings. Never invent quotes, expand scope or auto-approve tool permissions. Auto-answers require verifiable conditions.\n\n共享实验用 list 和 `category: \"labs\"`。授权后可直接更改可撤销项，历史保留原值。二级实验和授权变更始终须确认。",
+  "description": "读取或更改 Persona 设置。`list` 按 `category`/`query` 查找，`get` 读取。只改用户要求的设置，变更须经所有者确认（`autonomous` 下免卡审计），密钥在手机填写。设备设置用 `list` 加 `scope: \"device\"` 查找，选定的 `target` 传给 `get`/`set`/`reset`。遇 `unconfirmed` 先读当前值再重试。批量修改、模型和长期授权参见 `persona-settings` 技能。",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -13,7 +13,8 @@
           "test",
           "add",
           "remove",
-          "batch"
+          "batch",
+          "reset"
         ],
         "description": "default list"
       },
@@ -21,12 +22,24 @@
         "type": "string",
         "description": "key from list"
       },
-      "category": {
+      "scope": {
         "type": "string",
         "enum": [
-          "labs"
+          "device"
         ],
-        "description": "用 list 查看跨设备同步的实验室设置。"
+        "description": "浏览器或桌面应用的本地设置。"
+      },
+      "target": {
+        "type": "string",
+        "description": "从设备设置列表中选定的目标 ID。"
+      },
+      "category": {
+        "type": "string",
+        "description": "仅用于 list：使用列表中显示的分类名。省略时搜索所有分类。"
+      },
+      "query": {
+        "type": "string",
+        "description": "仅用于 list：按设置的键、名称或说明搜索。结果过多时可增加关键词。"
       },
       "value": {
         "type": [

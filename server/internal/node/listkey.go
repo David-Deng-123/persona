@@ -49,6 +49,12 @@ func listKeySized(list []proto.Session, size int) string {
 		w.quote(s.Branch, '/')
 		w.quote(s.SpaceID, '/')
 		w.quote(s.SpaceKind, '\n')
+		if h := s.Hierarchy; h != nil && (h.CurrentCwd != "" || h.CurrentWorktree != "" || h.CurrentBranch != "") {
+			w.b.WriteString("current-place:")
+			w.quote(h.CurrentCwd, '/')
+			w.quote(h.CurrentWorktree, '/')
+			w.quote(h.CurrentBranch, '\n')
+		}
 		if h := s.Hierarchy; h != nil { // the node's of it: when it began, the parent a blocked runtime child asks for
 			w.b.WriteString("lineage:")
 			w.quote(h.AskingParentSessionID, '/')
@@ -81,6 +87,7 @@ func listKeySized(list []proto.Session, size int) string {
 		if s.Activity != "" { // a new step shows at once, not with the next 10 s of updated_at
 			w.b.WriteString("activity:")
 			w.str(s.Activity, '/')
+			w.str(s.ActivityOriginal(), '/') // words past the line's 40 characters (#24758)
 			w.int(unixOf(s.ActivityAt), '\n')
 		}
 		// Restored runtime metadata changes assistant classification without a new runtime event. An engine runtime's

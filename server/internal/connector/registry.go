@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var validID = lazyre.New(`^[a-z][a-z0-9]*$`)
@@ -42,9 +43,9 @@ type Registry struct {
 	off         map[string]bool // switched off by the user (SetEnabled)
 	// feedsOff are the feeds the user turned off, by connector (SetFeed).
 	feedsOff map[string]map[Feed]bool
-	// run is what Start was given, to start a connector switched on later; stop cancels a running one's Run / Watch.
-	run  *starter
-	stop map[string]context.CancelFunc
+	// run is what Start was given. Each registered ID tracks its workers through cancellation.
+	run     *starter
+	running map[string]*connectorRun
 	// lifecycle orders whole-registry starts and stops. workers includes a removed connector until it returns.
 	lifecycle sync.Mutex
 	workers   sync.WaitGroup
@@ -63,9 +64,14 @@ type starter struct {
 	backoff watchBackoff
 }
 
+type connectorRun struct {
+	cancel  context.CancelFunc // nil after cancellation has been requested under the registry lock
+	workers sync.WaitGroup     // includes workers still exiting from an earlier switch or replacement
+}
+
 // NewRegistry holds no connector yet; rules are the write gate's (hub.json connector_gate, ValidateRules).
 func NewRegistry(rules []Rule) *Registry {
-	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{}, stop: map[string]context.CancelFunc{}}
+	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{}, running: map[string]*connectorRun{}}
 }
 
 // SetUserRules sets the rules the user made from the ledger ("don't ask again in this chat", ChatRuleFor), replacing
@@ -184,8 +190,7 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 	} else {
 		r.off[id] = true
 		switchedOff.Store(c, true)
-		cancel = r.stop[id]
-		delete(r.stop, id)
+		cancel = r.takeCancelLocked(id)
 	}
 	r.mu.Unlock()
 	if cancel != nil {
@@ -209,8 +214,7 @@ func (r *Registry) StartOff(id string) {
 	if c := r.currentLocked(id); comparableConnector(c) {
 		switchedOff.Store(c, true)
 	}
-	cancel := r.stop[id]
-	delete(r.stop, id)
+	cancel := r.takeCancelLocked(id)
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -314,23 +318,37 @@ func (r *Registry) Add(c Connector) error {
 // Remove stops a connector and takes it out (a plugin switched off or removed). Its switches stay, for when it
 // comes back.
 func (r *Registry) Remove(id string) {
+	r.remove(id)
+}
+
+// RemoveAndWait removes the connector and joins its workers, including any already stopping.
+// The caller must order this with registration of the same ID when the new workers must wait for the old ones.
+func (r *Registry) RemoveAndWait(id string) {
+	if running := r.remove(id); running != nil {
+		running.workers.Wait()
+	}
+}
+
+func (r *Registry) remove(id string) *connectorRun {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.list, func(o Connector) bool { return o.ID() == id })
 	if i < 0 {
 		r.mu.Unlock()
-		return
+		return nil
 	}
 	c := r.list[i]
 	r.list = slices.Delete(r.list, i, i+1)
 	if comparableConnector(c) {
 		switchedOff.Delete(c)
 	}
-	cancel := r.stop[id]
-	delete(r.stop, id)
+	running := r.running[id]
+	cancel := r.takeCancelLocked(id)
+	delete(r.running, id)
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	return running
 }
 
 // Replace atomically swaps the connector holding c.ID() for c. The replacement is validated (the id pattern and
@@ -356,8 +374,7 @@ func (r *Registry) Replace(c Connector) (Connector, error) {
 		if comparableConnector(old) {
 			switchedOff.Delete(old)
 		}
-		oldCancel = r.stop[id]
-		delete(r.stop, id)
+		oldCancel = r.takeCancelLocked(id)
 	}
 	r.list = append(r.list, c)
 	if r.off[id] && comparableConnector(c) {
@@ -513,11 +530,12 @@ type PreparedAction struct {
 	connectorID string
 	action      string
 	summary     string
+	format      string
 	input       json.RawMessage
 
 	r       *Registry
 	through LetThrough
-	batch   *batchKey
+	batch   *batchOwner
 	batchMu sync.Mutex
 	settled bool
 	applied atomic.Bool
@@ -531,6 +549,9 @@ func (p *PreparedAction) Action() string { return p.action }
 
 // Summary returns the card summary prepared by the connector and gate.
 func (p *PreparedAction) Summary() string { return p.summary }
+
+// Format returns how the card draws Summary: connectorwire.FormatMarkdown, or "" for literal text.
+func (p *PreparedAction) Format() string { return p.format }
 
 // Input returns the exact JSON arguments approved by the card.
 func (p *PreparedAction) Input() json.RawMessage { return p.input }
@@ -549,7 +570,7 @@ func (p *PreparedAction) Detach() {
 	if p.settled {
 		return
 	}
-	p.r.batches.detach(*p.batch)
+	p.r.batches.detach(p.batch.key, p.batch.grant)
 }
 
 // Discard closes any open batch without granting it when the card ends without approval.
@@ -563,7 +584,7 @@ func (p *PreparedAction) Discard() {
 		return
 	}
 	p.settled = true
-	p.r.batches.settle(*p.batch, false, "", batchNow())
+	p.r.batches.settle(p.batch.key, p.batch.grant, false, "", batchNow())
 }
 
 // Apply re-verifies connector availability and gate policy, settles any batch, executes the action
@@ -614,7 +635,7 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 		p.batchMu.Lock()
 		if !p.settled {
 			p.settled = true
-			p.r.batches.settle(*p.batch, true, cardID, batchNow())
+			p.r.batches.settle(p.batch.key, p.batch.grant, true, cardID, batchNow())
 		}
 		p.batchMu.Unlock()
 	}
@@ -725,6 +746,7 @@ func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMe
 			connectorID: c.ID(),
 			action:      name,
 			summary:     plan.summary,
+			format:      plan.format,
 			input:       args,
 			r:           r,
 			through:     plan.through,
@@ -887,6 +909,9 @@ type Info struct {
 	// AuthMode reports whether this connector uses account sign-in ("account") or runs accountless ("none"). Omitted by older hubs.
 	AuthMode   string                     `json:"auth_mode,omitempty"`
 	SyncHealth []connectorwire.SyncHealth `json:"sync_health,omitempty"`
+	// ExtensionID is the installed extension that hosts this connector, so a client lists it under that extension
+	// instead of as a second row of its own. Omitted for built-in connectors and by older hubs.
+	ExtensionID wireids.ExtensionID `json:"extension_id,omitempty"`
 }
 
 // MachineOnline tells every connector that depends on a computer that machine id just connected.

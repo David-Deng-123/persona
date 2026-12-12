@@ -15,7 +15,6 @@ var uiLabFields = []struct {
 	{"review_report", func(v *assistantwire.UILabs) **bool { return &v.ReviewReport }},
 	{"sidebar_keep_place", func(v *assistantwire.UILabs) **bool { return &v.SidebarKeepPlace }},
 	{"code_projects", func(v *assistantwire.UILabs) **bool { return &v.CodeProjects }},
-	{"sidebar_main_tasks", func(v *assistantwire.UILabs) **bool { return &v.SidebarMainTasks }},
 }
 
 // PatchUILabs applies explicit choices whose stored values still match the patch expectations.

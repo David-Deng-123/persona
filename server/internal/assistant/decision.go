@@ -167,7 +167,7 @@ type decisionSpec struct {
 // decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
 // first (priority) is the owner's call but no emergency: P1, in Needs you without ringing through low-distraction
 // mode. A step that cannot be undone, one others will see, a delivery to accept or what only the owner knows stays
-// P0 (decision rights: a2eb5451's "update the profile now?" rang as P0 on 2026-11-23).
+// P0 (decision rights).
 func decisionPushLevel(why string) string {
 	if why == whyPriority {
 		return assistantwire.LevelP1
@@ -193,32 +193,6 @@ const (
 	decisionCostFullMaxRunes      = 400
 	decisionSummaryMaxRunes       = 200
 )
-
-// cleanDecisionText normalizes line endings, trims each line, and collapses consecutive blank lines
-// to a single blank line so multi-paragraph decision text stays readable without flattening line breaks.
-func cleanDecisionText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	blank := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			if len(out) > 0 && !blank {
-				out = append(out, "")
-				blank = true
-			}
-			continue
-		}
-		out = append(out, trimmed)
-		blank = false
-	}
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	return strings.Join(out, "\n")
-}
 
 // readDecision checks a review's decision: every part there, the recommended option first among two to four. The
 // error names everything missing at once, and what to do when nothing needs the owner.
@@ -399,11 +373,21 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 		return reviewDecision{}, fmt.Errorf("needs_user is refused: it is not yet a decision the user can answer. Missing: %s. %s",
 			strings.Join(missing, "; "), decisionElse)
 	}
+	if slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.GrantsExecute }) {
+		labels := make(map[string]bool, len(d.Options))
+		for _, option := range d.Options {
+			if labels[option.Label] {
+				return reviewDecision{}, errors.New("options with grants_execute require distinct labels")
+			}
+			labels[option.Label] = true
+		}
+	}
 	return d, nil
 }
 
 // askFrom is where a decision's task came from, as the hub knows it: the conversation that opened it (Main: the main
-// conversation; Title its name, "" when it has none), when, and the owner's message that led to it (the one its brief
+// conversation; Title its name: a direction leader's direction name, else the conversation's own title, "" when it
+// has none), when, and the owner's message that led to it (the one its brief
 // froze, else the first one they typed to the task). ByAssistant: the
 // to-do records no message of the owner's, so it is told as started by the assistant, not guessed.
 type askFrom = assistantwire.TodoDecisionOrigin
@@ -413,8 +397,18 @@ type askFrom = assistantwire.TodoDecisionOrigin
 func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, string) {
 	from := &askFrom{Conversation: wireids.ConversationID(t.Origin), At: t.CreatedAt, ByAssistant: true}
 	here := s.settings(ctx)
+	leader := "" // a direction leader is known by its direction's name (the owner's, else its project's), not its chat's title
+	if d := s.directionOf(t.Origin); d != nil {
+		pn, ok := map[string]string(nil), false
+		if d.Name == "" && d.Project != "" {
+			pn, ok = s.projectNames(ctx, d.Project)
+		}
+		leader = strings.TrimSpace(nameOf(d, "", pn, ok))
+	}
 	if t.Origin != "" && t.Origin == here.Main {
 		from.Main = true
+	} else if leader != "" {
+		from.Title = clip(oneLine(leader), 60)
 	} else if t.Origin != "" {
 		if c, ok := s.session(ctx, s.directionMachine(ctx, here, t.Origin), t.Origin); ok {
 			if name := conversationName(c, ""); name != "" && strings.TrimSpace(c.Title) == name {
@@ -709,6 +703,22 @@ func (s *Service) chooseOption(ctx context.Context, id, asked, label string) (ac
 	return s.chooseOptionLocked(ctx, id, asked, label)
 }
 
+type ownerDecisionCardKey struct{}
+
+func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, option DecisionOption, row db.TodoDecisionRow) db.TodoDecisionRow {
+	if ctx.Value(ownerDecisionCardKey{}) != true || ask.ByDefault {
+		return row
+	}
+	agent := lastAgent(todo)
+	row.Source = db.DecisionCard
+	row.SourceMachine = agent.MachineID
+	row.SourceSession = agent.SessionID
+	row.SourceMessage = projection.DecisionAskID(ask.AskedAt)
+	row.GrantsExecute = option.GrantsExecute && decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
+		ask.MachineID == agent.MachineID && ask.SessionID == agent.SessionID
+	return row
+}
+
 // chooseOptionLocked is chooseOption for a caller that already holds the card's action lock (settleSupervisorChoice,
 // which must keep it from its look at the waiting choice until the choice is recorded).
 func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label string) (acceptResult, error) {
@@ -718,6 +728,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	}
 	label = strings.TrimSpace(label)
 	i := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == label })
+	asked = a.AskedAt.Format(timeKeyLayout)
 	if a.OutsideID != "" {
 		if i < 0 {
 			return acceptResult{}, errDecisionOption
@@ -747,6 +758,20 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	l := s.botLang(ctx)
 	s.deadlineAnswered(ctx, id, a.AskedAt) // their own answer: no default at its deadline, even if the send fails
 	msg := i18n.T(l, "assistant-reports.decision_chosen_to_agent", i18n.Args{"option": label, "leads_to": fullOptionLeadsTo(a, i)})
+	if a.Check == "" && !supervisorDecisionSettlement(ctx) {
+		at := decisionNow()
+		row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
+			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
+			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
+			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
+		result, decisionID, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, msg, label)
+		if err != nil {
+			return acceptResult{}, err
+		}
+		s.issueCompositeOneShot(ctx, t, a, i, decisionID)
+		completeDismissal()
+		return result, nil
+	}
 	var sendErr error
 	if a.Check == "" { // a recurring check's decision goes to the supervisor instead (checkDecided)
 		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
@@ -763,10 +788,11 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
 		at, dec := decisionNow(), "dec_"+randomHex(8)
-		if ok, err := s.insertDecision(ctx, st, db.TodoDecisionRow{ID: dec, TodoID: id,
+		row := db.TodoDecisionRow{ID: dec, TodoID: id,
 			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
 			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID,
-			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}); err != nil {
+			Reason: ownerChatDecisionProof(ctx).Reason, SourceMessage: ownerChatDecisionProof(ctx).SourceMessage, CreatedAt: at}
+		if ok, err := s.insertDecision(ctx, st, ownerDecisionProvenance(ctx, t, *a, a.Options[i], row)); err != nil {
 			s.logf("task %s: decision: %v", id, err)
 		} else if ok {
 			decisionID = dec
@@ -796,25 +822,44 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 
 // routeDecisionAnswer is an explicitly addressed chat answer, not an inference from arbitrary conversation text.
 // The original round fences stale tabs. A recurring check's answer is recorded for the supervisor and returns no routed item.
-func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, asked, text string) (FeedItem, error) {
+func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, asked, text string) (FeedItem, assistantwire.TodoAskAnswered, error) {
+	var out assistantwire.TodoAskAnswered // what came of the answer: delivered and its delivery_ref (#25289)
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
 	st := s.todoDB()
 	if st == nil {
-		return FeedItem{}, errAcceptStore
+		return FeedItem{}, out, errAcceptStore
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return FeedItem{}, err
+		return FeedItem{}, out, err
 	}
 	t, ok := s.todoNow(id)
 	if !ok || t.Origin != conversation {
-		return FeedItem{}, i18n.Err("assistant-tasks.route_no_task")
+		return FeedItem{}, out, i18n.Err("assistant-tasks.route_no_task")
 	}
-	item, result, err := s.answerDecisionTextLocked(ctx, st, t, asked, text, false)
-	if err == nil && !result.taken {
+	var item FeedItem
+	var result acceptResult
+	b, err := s.blockedDecisionAnswer(ctx, id, asked)
+	switch {
+	case err != nil:
+		return FeedItem{}, out, err
+	case b != nil: // a blocked round takes only its recorded answer, sent again (#25534)
+		result, _, err = s.replayDecisionAnswer(ctx, id, asked, decisionText(text))
+		if a, _ := s.storedDecisionAnswer(ctx, id, asked); err == nil && a != nil && a.Answer.FeedItemID != "" {
+			if it, _ := s.feedItem(ctx, a.Answer.FeedItemID); it != nil {
+				item = *it
+			}
+		}
+	default:
+		item, result, err = s.answerDecisionTextLocked(withOwnerDecisionAnswer(ctx), st, t, asked, text, false)
+	}
+	if err == nil {
+		err = result.answered(&out, ownAsk{todo: id, round: asked})
+	}
+	if errors.Is(err, errAskStale) {
 		err = i18n.Err("assistant-feishu_cards.already_handled")
 	}
-	return item, err
+	return item, out, err
 }
 
 // answerDecisionText is the owner's own words answering task id's decision (asked: its round) from the asks route
@@ -844,7 +889,7 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 	if !ok {
 		return acceptResult{}, nil
 	}
-	_, result, err := s.answerDecisionTextLocked(ctx, st, t, asked, text, true)
+	_, result, err := s.answerDecisionTextLocked(withOwnerDecisionAnswer(ctx), st, t, asked, text, true)
 	return result, err
 }
 
@@ -912,22 +957,22 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	s.deadlineAnswered(ctx, id, a.AskedAt)
 	var item FeedItem
 	var sendErr error
-	if a.Check == "" {
-		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
-		item, sendErr = s.routeToTaskChecked(sendCtx, t.Origin, id, text, func(cur Todo) bool {
-			return cur.DoneAt == nil && !acceptAskStale(a, cur)
-		})
-		if sendErr != nil {
-			if !undeliverable || !decisionWaitsForSupervisor(sendErr) {
-				return FeedItem{}, acceptResult{}, sendErr
-			}
-			s.logf("task %s: decision in words to agent: %v", id, sendErr)
-		}
-	}
 	at := decisionNow()
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
 		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")),
 		Choice:   decisionText(text), Source: db.DecisionManual, SourceMessage: item.ID, CreatedAt: at}
+	if a.Check == "" {
+		row.Reason = ownerChatDecisionProof(ctx).Reason
+		result, _, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, text, "")
+		if err != nil {
+			return FeedItem{}, acceptResult{}, err
+		}
+		completeDismissal()
+		if answered, _ := s.storedDecisionAnswer(ctx, id, a.AskedAt.Format(timeKeyLayout)); answered != nil && answered.Answer != nil {
+			item.ID = answered.Answer.FeedItemID
+		}
+		return item, result, nil
+	}
 	if _, err := s.insertDecision(ctx, st, row); err != nil {
 		if a.Check == "" && sendErr == nil { // The Agent already has the words.
 			err = wordsSent{err}
@@ -1026,6 +1071,12 @@ func (s *Service) ownerCannotAnswer(ctx context.Context, id, asked, response str
 			r := &v.Reviews[n-1]
 			r.OwnerResponse, r.OwnerResponseAt = response, now
 			r.RestateAt = now // told with this signal: not also as undecidable
+			if r.ParkDelay != nil && r.ParkDelay.ConsumedAt == nil && response != respondExplainFirst {
+				// explain_first keeps this round open for a later option; the other fixed answers end it.
+				r.ParkDelay.Choice = response
+				r.ParkDelay.ConsumedAt = &now
+				r.ParkDelay.DidPark = false // a fixed answer is not explicit consent to postpone
+			}
 		}
 		if !stays && v.State == reviewNeedsUser {
 			v.State = ""
@@ -1120,7 +1171,8 @@ func ownerDecisionReturned(v *Supervision) bool {
 // decisionRecheckDue says a complete decision is old enough that it must not be pushed again before its supervisor
 // confirms the facts. The sweep persists the hand-back; owner projections also honor an already-persisted marker.
 func decisionRecheckDue(a *acceptAsk, now time.Time) bool {
-	return a != nil && a.OutsideID == "" && decideAsk(a) && a.AgentReply == nil && a.Recommend != "" && now.Sub(a.AskedAt) >= decisionRecheckAfter
+	return a != nil && a.OutsideID == "" && decideAsk(a) && a.AgentReply == nil && a.Recommend != "" &&
+		a.Check != parkDelayCheck && now.Sub(a.AskedAt) >= decisionRecheckAfter
 }
 
 // ---- old and unanswerable decisions ----

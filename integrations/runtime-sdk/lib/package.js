@@ -1,3 +1,4 @@
+import { powerShell } from './powershell.js'
 // Runtime packages (docs/integrations/runtimes.md "Auto-update"): the code of a runtime's plugin as files with one hash, the same as
 // personad's (server/internal/runtimepkg). The loader (loader.js) hashes the copy it ships with, keeps the versions the
 // node sends in a store and checks every one before it runs it.
@@ -19,6 +20,7 @@ export const PACKAGES = addPackageAliases({
   'persona-pi-runtime': ['pi/package.json', 'pi/index.js', 'pi/companion.mjs', 'pi/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-antigravity-runtime': ['antigravity/package.json', 'antigravity/companion.mjs', 'antigravity/desktop.mjs', 'antigravity/mcp-proxy.mjs', 'antigravity/media-guard.mjs', 'antigravity/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-opencode-runtime': ['opencode/package.json', 'opencode/index.js', 'opencode/companion.mjs', 'opencode/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
+  'persona-kiro-runtime': ['kiro/package.json', 'kiro/companion.mjs', 'kiro/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-paseo-runtime': ['paseo/package.json', 'paseo/bridge.mjs', 'paseo/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
 })
 
@@ -195,7 +197,7 @@ function processStartIdentity(pid) {
     const args = process.platform === 'win32'
       ? ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString("o")`]
       : ['-o', 'lstart=', '-p', String(pid)]
-    const command = process.platform === 'win32' ? 'powershell.exe' : 'ps'
+    const command = process.platform === 'win32' ? powerShell() : 'ps'
     return execFileSync(command, args, { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).trim().replace(/\s+/g, ' ')
   } catch {
     return ''

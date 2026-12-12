@@ -265,14 +265,28 @@ class AssistantConfigTest {
             assertEquals("work", getReq.getHeader(ManagerHeader))
             assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
 
-            server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"model_led"}"""))
-            val saved = api.updateConfig(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.ModelLed))
+            // A hub that retired model_led answers guided with a one-time notice.
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","orchestration_policy":"guided","orchestration_policy_notice":"model_led_retired"}""",
+            ))
+            val saved = api.updateConfig(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided))
             val req = server.takeRequest()
             assertEquals("PUT", req.method)
             assertEquals("work", req.getHeader(ManagerHeader))
             assertEquals("work", req.requestUrl?.queryParameter(ManagerQuery))
-            assertEquals("""{"orchestration_policy":"model_led"}""", req.body.readUtf8())
-            assertEquals(OrchestrationPolicy.ModelLed, saved.effectiveOrchestrationPolicy)
+            assertEquals("""{"orchestration_policy":"guided"}""", req.body.readUtf8())
+            assertEquals(OrchestrationPolicy.Guided, saved.effectiveOrchestrationPolicy)
+            assertEquals("model_led_retired", saved.orchestrationPolicyNotice)
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"autonomous"}"""))
+            val autoSaved = api.updateConfig(
+                AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Autonomous, confirmAutonomous = true),
+            )
+            val autoReq = server.takeRequest()
+            assertEquals("PUT", autoReq.method)
+            assertEquals("work", autoReq.getHeader(ManagerHeader))
+            assertEquals("""{"orchestration_policy":"autonomous","confirm_autonomous":true}""", autoReq.body.readUtf8())
+            assertEquals(OrchestrationPolicy.Autonomous, autoSaved.effectiveOrchestrationPolicy)
 
             server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
             assertNull(api.config().effectiveOrchestrationPolicy)
@@ -281,36 +295,43 @@ class AssistantConfigTest {
         }
     }
 
-    @Test fun integrationsV2RoundTripsModernTrueFalseAndOlderHubAbsence(): Unit = runBlocking {
+    @Test fun promptSlimSwitchesRoundTripOneFieldAtATimeWithScopedManager(): Unit = runBlocking {
         MockWebServer().use { server ->
             val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","orchestration_policy":"guided","prompt_runtime_slim":false,"prompt_context_dedup":true,"prompt_worker_slim":false}""",
+            ))
+            val initial = api.config()
+            assertEquals(OrchestrationPolicy.Guided, initial.effectiveOrchestrationPolicy)
+            assertEquals(false, initial.promptRuntimeSlim)
+            assertEquals(true, initial.promptContextDedup)
+            assertEquals(false, initial.promptWorkerSlim)
+            server.takeRequest()
 
-            server.enqueue(MockResponse().setBody("""{"manager":"work","integrations_v2":true}"""))
-            val modernDefault = api.config()
-            assertEquals(true, modernDefault.integrationsV2)
-            assertTrue(modernDefault.unifiedIntegrationsEnabled)
-            val getReq = server.takeRequest()
-            assertEquals("work", getReq.getHeader(ManagerHeader))
-            assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
-
-            server.enqueue(MockResponse().setBody("""{"manager":"work","integrations_v2":false}"""))
-            val savedOff = api.updateConfig(AssistantConfigUpdate(integrationsV2 = false))
-            val putOff = server.takeRequest()
-            assertEquals("PUT", putOff.method)
-            assertEquals("""{"integrations_v2":false}""", putOff.body.readUtf8())
-            assertEquals(false, savedOff.integrationsV2)
-            assertFalse(savedOff.unifiedIntegrationsEnabled)
-
-            server.enqueue(MockResponse().setBody("""{"manager":"work","timezone":"UTC","integrations_v2":false}"""))
-            val sparse = api.updateConfig(AssistantConfigUpdate(timezone = "UTC"))
-            val putSparse = server.takeRequest()
-            assertEquals("""{"timezone":"UTC"}""", putSparse.body.readUtf8())
-            assertEquals(false, sparse.integrationsV2)
+            val cases = listOf(
+                AssistantConfigUpdate(promptRuntimeSlim = true) to """{"prompt_runtime_slim":true}""",
+                AssistantConfigUpdate(promptContextDedup = false) to """{"prompt_context_dedup":false}""",
+                AssistantConfigUpdate(promptWorkerSlim = true) to """{"prompt_worker_slim":true}""",
+            )
+            for ((update, body) in cases) {
+                server.enqueue(MockResponse().setBody(
+                    """{"manager":"work","orchestration_policy":"guided","prompt_runtime_slim":true,"prompt_context_dedup":false,"prompt_worker_slim":true}""",
+                ))
+                val saved = api.updateConfig(update)
+                val req = server.takeRequest()
+                assertEquals("PUT", req.method)
+                assertEquals("work", req.getHeader(ManagerHeader))
+                assertEquals(body, req.body.readUtf8())
+                assertEquals(true, saved.promptRuntimeSlim)
+                assertEquals(false, saved.promptContextDedup)
+                assertEquals(true, saved.promptWorkerSlim)
+            }
 
             server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
-            val olderHub = api.config()
-            assertNull(olderHub.integrationsV2)
-            assertFalse(olderHub.unifiedIntegrationsEnabled)
+            val older = api.config()
+            assertNull(older.promptRuntimeSlim)
+            assertNull(older.promptContextDedup)
+            assertNull(older.promptWorkerSlim)
             server.takeRequest()
             Unit
         }
@@ -324,7 +345,6 @@ class AssistantConfigTest {
                 """{"manager":"assistant","integrations_v2":true,"todos_v2":true,"timeline_highlights":false,"agents_highlights":false}""",
             ))
             val initial = api.config()
-            assertEquals(true, initial.integrationsV2)
             assertEquals(true, initial.todosV2)
             assertEquals(false, initial.timelineHighlights)
             assertEquals(false, initial.agentsHighlights)

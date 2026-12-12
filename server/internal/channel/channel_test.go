@@ -116,6 +116,7 @@ func TestThreadModeAndIdleHoursValidation(t *testing.T) {
 		{ThreadModeChannelDefault, true},
 		{ThreadModePerGroupAndTopic, true},
 		{ThreadModePerTopic, true},
+		{ThreadModePerChatAndTopic, true},
 		{"", false},
 		{"per_group", false},
 	} {
@@ -178,6 +179,44 @@ func TestPluginFeatures(t *testing.T) {
 }
 
 var t0 = time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+
+func TestWorking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session proto.Session
+		want    bool
+	}{
+		{name: "working", session: proto.Session{Status: proto.StatusWorking}, want: true},
+		{name: "starting", session: proto.Session{Starting: true}, want: true},
+		{name: "compaction running while done", session: proto.Session{Status: proto.StatusDone,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: true},
+		{name: "compaction running while idle", session: proto.Session{Status: proto.StatusIdle,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: true},
+		{name: "done", session: proto.Session{Status: proto.StatusDone}, want: false},
+		{name: "idle", session: proto.Session{Status: proto.StatusIdle}, want: false},
+		{name: "compaction done", session: proto.Session{Status: proto.StatusDone,
+			Compaction: &proto.Compaction{State: proto.CompactionDone}}, want: false},
+		{name: "compaction failed", session: proto.Session{Status: proto.StatusIdle,
+			Compaction: &proto.Compaction{State: proto.CompactionFailed}}, want: false},
+		{name: "offline compaction still finishes offline", session: proto.Session{Status: proto.StatusOffline,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Working(tc.session); got != tc.want {
+				t.Fatalf("Working(%+v) = %v, want %v", tc.session, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunCheckOfflineCompactionUsesOfflineGrace(t *testing.T) {
+	r := &Run{Started: t0, Seen: true}
+	sess := proto.Session{Status: proto.StatusOffline, Compaction: &proto.Compaction{State: proto.CompactionRunning}}
+	look := Look{Now: t0.Add(OfflineGrace + time.Second), Exists: true, Offline: true, Working: Working(sess)}
+	if step := r.Check(look); step.Do != Read {
+		t.Fatalf("offline compaction after grace = %+v, want Read", step)
+	}
+}
 
 // Check: a working conversation marks the run seen; a quiet one waits a little; a gone one is given up on.
 func TestRunCheck(t *testing.T) {
@@ -360,6 +399,7 @@ func TestPluginRunReplyDestinations(t *testing.T) {
 		{"different topics", false, Message{Chat: "Chat", Topic: "First"}, Message{Chat: "Chat", Topic: "Second"}, false},
 		{"same chat name", false, Message{Chat: "Chat", ChatID: "first"}, Message{Chat: "Chat", ChatID: "second"}, false},
 		{"top-level requests", true, Message{Chat: "Chat"}, Message{Chat: "Chat"}, false},
+		{"bare larkx direct messages", true, Message{}, Message{}, false},
 		{"shared thread", true, Message{Thread: "root"}, Message{Thread: "root"}, true},
 		{"different threads", true, Message{Thread: "first"}, Message{Thread: "second"}, false},
 		{"shared structured topic", true, Message{ChatID: "chat", TopicID: "topic"}, Message{ChatID: "chat", TopicID: "topic"}, true},
@@ -804,5 +844,46 @@ func TestRunUnfold(t *testing.T) {
 	}
 	if _, ok := (&Run{ReplyTo: "a", Folded: []Folded{{ReplyTo: "b"}}}).Unfold("z", "x-z"); ok {
 		t.Fatal("a message it does not answer")
+	}
+}
+
+// A reply is private only in a direct chat, or for a message that names no chat kind, chat, topic or thread (a personal
+// WeChat bot's); a group, a topic, a mention and an unclassified message from a named chat are not (#14462).
+func TestPrivateReply(t *testing.T) {
+	im, mention, threads := View{Kind: KindIM}, View{Kind: KindMention}, View{Kind: KindIM, Capabilities: Capabilities{Threads: true}}
+	for _, c := range []struct {
+		name string
+		v    View
+		m    Message
+		want bool
+	}{
+		{"wechat", im, Message{ID: "1", Text: "hi"}, true},
+		{"wechat with threads", threads, Message{ID: "1"}, true},
+		{"telegram direct", im, Message{ID: "1", ChatID: "42", ChatKind: ChatKindDirect}, true},
+		{"group", im, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindGroup}, false},
+		{"topic", threads, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindTopic, TopicID: "omt_1"}, false},
+		{"unclassified chat id", im, Message{ID: "1", ChatID: "oc_g"}, false},
+		{"unclassified named chat", im, Message{ID: "1", Chat: "Team"}, false},
+		{"unclassified thread", threads, Message{ID: "1", Thread: "t1"}, false},
+		{"mention", mention, Message{ID: "1", ChatKind: ChatKindDirect}, false},
+	} {
+		if got := PrivateReply(c.m.PluginRunExt(c.v)); got != c.want {
+			t.Errorf("%s: PrivateReply = %v", c.name, got)
+		}
+	}
+}
+
+// TrimAnswer trims as strings.TrimSpace does, except that indented code on the first line keeps its indent.
+func TestTrimAnswer(t *testing.T) {
+	for in, want := range map[string]string{
+		"  hello  \n":                      "hello",
+		"\n\n  ![a](/x.png)\n":             "![a](/x.png)",
+		"\n \n    ![a](/x.png)\n    b\n\n": "    ![a](/x.png)\n    b",
+		"\t![a](/x.png)":                   "\t![a](/x.png)",
+		" \n\t\n":                          "",
+	} {
+		if got := TrimAnswer(in); got != want {
+			t.Errorf("TrimAnswer(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

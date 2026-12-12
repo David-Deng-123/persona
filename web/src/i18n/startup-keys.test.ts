@@ -73,7 +73,7 @@ describe("startupMatcher", () => {
 
   it("ships all Tone labels with Appearance in every locale", () => {
     const configured = startupMatcher(startup);
-    for (const key of ["tone", "tone_hint", "tone_light", "tone_dark", "tone_light_label", "tone_dark_label", "tone_in_use", "tone_option", "tone_default", "tone_graphite", "tone_dimmed", "tone_warm", "tone_midnight", "nav_rail_side", "nav_rail_side_hint", "nav_rail_side_right", "nav_rail_side_left"] as const) {
+    for (const key of ["tone", "tone_hint", "tone_light", "tone_dark", "tone_light_label", "tone_dark_label", "tone_in_use", "tone_option", "tone_default", "tone_graphite", "tone_dimmed", "tone_warm", "tone_midnight", "tone_oled", "tone_forest", "tone_lavender", "tone_paper", "nav_rail_side", "nav_rail_side_hint", "nav_rail_side_right", "nav_rail_side_left"] as const) {
       expect(configured(`ui-look.${key}`), key).toBe(false);
       for (const messages of [toneLabelsEn, toneLabelsJa, toneLabelsZh]) {
         expect(messages[key], key).toMatch(/\S/);
@@ -109,12 +109,16 @@ describe("startupMatcher", () => {
       "linked_task", "suggested_task", "legacy_linked_task", "linked_personal_todo", "following_task",
       "confirm_task_link", "dismiss_task_link", "rebind_task_link", "unlink_task", "stop_following",
       "confirmed_task_toast", "confirm_task_failed", "dismiss_task_failed", "unlink_task_failed", "refresh_links_failed",
+      "leader_session", "open_leader_session", "open_leader_session_unnamed",
     ] as const) {
       expect(configured(`inbox-inboxdetail.${key}`), key).toBe(false);
       for (const catalog of [inboxDetailEn, inboxDetailJa, inboxDetailZh]) expect(catalog[key], key).toMatch(/\S/);
     }
     for (const key of [
       "waiting_task", "waiting_external", "waiting_fallback_check",
+      "thread_state_merged", "thread_state_closed",
+      "agent_mode_continue", "agent_mode_new", "agent_readonly",
+      "agent_tier", "agent_model", "agent_switch_new", "agent_readonly_toggle",
     ] as const) {
       expect(configured(`inbox-inboxevent.${key}`), key).toBe(false);
       for (const catalog of [inboxEventEn, inboxEventJa, inboxEventZh]) expect(catalog[key], key).toMatch(/\S/);
@@ -192,7 +196,7 @@ describe("startupMatcher", () => {
   it("defers assistant-view and body-only assistantcard strings while keeping shell and bubble keys eager", () => {
     const configured = startupMatcher(startup);
     for (const key of Object.keys(assistantViewMessages)) expect(configured(`lib-assistant-view.${key}`), key).toBe(false);
-    const eagerCardKeys = new Set(["cannot_open", "from_card", "reply_chosen", "reply_receipt", "reply_go_to_card"]);
+    const eagerCardKeys = new Set(["cannot_open", "from_card", "reply_chosen", "reply_receipt", "reply_go_to_card", "unavailable"]);
     for (const key of Object.keys(assistantCardMessages)) {
       expect(configured(`ui-assistantcard.${key}`), key).toBe(eagerCardKeys.has(key));
     }
@@ -206,7 +210,7 @@ describe("startupMatcher", () => {
       "chat-attachedphotos": attachedPhotoMessages,
       sidepanel: sidepanelMessages,
     };
-    // Prefix entries deliberately retain conversation_tasks_empty, agents_progress, agent_failed and background too.
+    // Prefix entries deliberately retain conversation_tasks_empty, agents_progress and agent_failed too.
     const eager: Record<string, Set<string>> = {
       "lib-engines": new Set(),
       "lib-workflows": new Set([
@@ -216,7 +220,8 @@ describe("startupMatcher", () => {
       // the photo blocks draw from a chunk of their own (views/chat/LazyPhotos.tsx), which waits for the rest of the
       // catalog like every lazy import, so their words load with it (#23435)
       "chat-attachedphotos": new Set(),
-      sidepanel: new Set(["back", "background", "close", "conversation_tasks", "conversation_tasks_empty"]),
+      // The panel's header and its Back, Close and expand controls load with the panel.
+      sidepanel: new Set(["conversation_tasks", "conversation_tasks_empty"]),
     };
     for (const [namespace, messages] of Object.entries(catalogs)) {
       for (const name of Object.keys(messages)) {
@@ -340,7 +345,7 @@ describe("startupMatcher", () => {
       expect(configured(`conversation-menu.${key}`), key).toBe(false);
     }
 
-    for (const key of ["today_failed_n", "start_cause_", "handoff_wake_"]) {
+    for (const key of ["start_cause_", "handoff_wake_"]) {
       expect(configured(`assistant-tasks.${key}`), key).toBe(true);
     }
     for (const key of ["plan_start", "plan_waiting", "today_title", "workspace", "perm_default", "dispatch_reason_first", "review_title"]) {

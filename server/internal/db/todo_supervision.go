@@ -62,6 +62,11 @@ type TodoSupervisionRow struct {
 	CardlessToldAt *time.Time           `json:"cardless_told_at,omitempty"`
 	UpdatedAt      time.Time            `json:"updated_at"`
 	StateGuard     TodoSupervisionGuard `json:"-"`
+	// DecisionAskKey/DecisionImages carry validated bytes only through this process's write
+	// boundary. They are never part of the ledger JSON; putTodoSupervision commits them in the
+	// same transaction, keyed by the review's exact ask time and screenshot position.
+	DecisionAskKey string               `json:"-"`
+	DecisionImages []DecisionImageInput `json:"-"`
 }
 
 // TodoCriterion is the latest report or check of one done_when entry. At and By
@@ -70,7 +75,6 @@ type TodoCriterion struct {
 	EvidenceAt    *time.Time                        `json:"evidence_at,omitempty"`
 	ReturnReason  string                            `json:"return_reason,omitempty"`
 	ReturnPending bool                              `json:"return_pending,omitempty"`
-	Review        *assistantwire.CriterionReview    `json:"review,omitempty"`
 	Artifacts     []assistantwire.CriterionArtifact `json:"artifacts,omitempty"`
 	Criterion     string                            `json:"criterion"`
 	State         string                            `json:"state"` // pending, met, not_met
@@ -97,7 +101,6 @@ func AlignTodoCriteria(doneWhen []string, criteria []TodoCriterion) []TodoCriter
 			at := *c.EvidenceAt
 			c.EvidenceAt = &at
 		}
-		c.Review = nil // a read-only action projection is never persisted as authority
 		c.Artifacts = slices.Clone(c.Artifacts)
 		if c.At != nil {
 			at := *c.At
@@ -142,6 +145,7 @@ func (d *DB) ListTodoSupervision(ctx context.Context) ([]TodoSupervisionRow, err
 
 // TodoSupervisionGuard binds an asynchronous update or answer to its observed execution.
 type TodoSupervisionGuard struct {
+	Delivery         *TodoReviewGuard
 	Run              *TodoRun
 	AnswerAskID      string
 	PriorAt          *time.Time
@@ -169,6 +173,14 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 		}
 		if err := edit.checkSupervision(r.StateGuard.PriorAt); err != nil {
 			return err
+		}
+		if delivery := r.StateGuard.Delivery; delivery != nil {
+			if delivery.RepoRevision != nil && edit.record.RepoRevision != *delivery.RepoRevision {
+				return ErrTodoRepositoryRevision
+			}
+			if err := delivery.checkDelivery(ctx, tx, r.TodoID); err != nil {
+				return err
+			}
 		}
 		var change TodoStateRecord
 		answer := r.StateGuard.AnswerAskID
@@ -270,6 +282,11 @@ func putTodoSupervision(ctx context.Context, q execer, r TodoSupervisionRow) err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrTodoNotFound
+	}
+	if len(r.DecisionImages) > 0 {
+		if err := putDecisionImagesTx(ctx, q, r.TodoID, r.DecisionAskKey, r.DecisionImages); err != nil {
+			return err
+		}
 	}
 	return nil
 }

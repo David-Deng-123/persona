@@ -2,6 +2,7 @@ package persona.core.data
 
 import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
+import persona.core.contracts.AssistantSettingsChangedEvent
 import persona.core.contracts.Direction
 import persona.core.contracts.DirectionAgent
 import persona.core.contracts.DirectionCounts
@@ -24,6 +25,7 @@ import persona.core.domain.models.keepingDetails
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -38,11 +40,12 @@ import java.util.logging.Logger
 class RealAssistantRepository(
     private val connection: InboxAssistantConnection,
     private val sessions: SessionsRepository,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val snapshots: ListSnapshotStore? = null,
     private val preferences: HubPreferences? = null,
     /** The hub's pushes: `{"type":"directions"}` (#4352) and a new hello read the direction tree again. */
     events: Flow<ServerEvent> = emptyFlow(),
+    private val conversationHomesEnabled: StateFlow<Boolean> = MutableStateFlow(false),
 ) : AssistantConversations {
     private var base = AssistantSnapshot()
     private val current = MutableStateFlow(AssistantSnapshot())
@@ -59,7 +62,31 @@ class RealAssistantRepository(
     private var restoredScope: String? = null
     private val cached = mutableMapOf<String, AssistantSnapshot>()
     private var refreshVersion = 0L
+    private var nextDirectionRead = 0L
+    private var appliedDirectionRead = 0L
+    private val mutationVersions = mutableMapOf<String, Long>()
+    private val appliedVersions = mutableMapOf<String, Long>()
+    private val labSettingsVersions = mutableMapOf<String, Long>()
+    private val activeRefreshes = mutableMapOf<Long, ActiveRefresh>()
+    private var archiveIntentVersion = 0L
+    private val pendingArchives = mutableMapOf<String, MutableMap<SessionKey, PendingArchive>>()
     private val detailRefreshes = Channel<Unit>(Channel.CONFLATED)
+
+    private data class ActiveRefresh(
+        val key: String,
+        val done: CompletableDeferred<Unit>,
+    )
+
+    private data class PendingArchive(
+        val archived: Boolean,
+        val token: Long,
+        var priorSession: Session? = null,
+        val hadPriorEntry: Boolean = false,
+        var committed: Boolean = false,
+        var assistantConverged: Boolean = false,
+        var sessionsConverged: Boolean = false,
+        var timeout: Job? = null,
+    )
 
     private data class Request(
         val transport: InboxAssistantTransport,
@@ -82,6 +109,7 @@ class RealAssistantRepository(
     private fun decode(data: JsonObject, request: Request): AssistantSnapshot {
         val main = data.string("main")
         val conversations = data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }
+            .filterNot { it.deleted }
         (conversations.map { it.sessionId } + main).filter { it.isNotEmpty() }
             .forEach { noteConversation(it, request) }
         return AssistantSnapshot(
@@ -97,12 +125,13 @@ class RealAssistantRepository(
             conversationTagFilters = data["conversation_tag_filters"]?.let {
                 JsonCodec.decodeFromJsonElement<ConversationTagFilters>(it)
             } ?: ConversationTagFilters.Unsupported,
-            integrationsV2 = data.strictBooleanOrNull("integrations_v2"),
             todosV2 = data.strictBooleanOrNull("todos_v2"),
+            tasksKernel = data.strictBooleanOrNull("tasks_kernel"),
             timelineHighlights = data.strictBooleanOrNull("timeline_highlights"),
             agentsHighlights = data.strictBooleanOrNull("agents_highlights"),
             visualAnswersDensity = (data["visual_answers_density"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
             intelligentUiV1 = data.strictBooleanOrNull("intelligent_ui_v1"),
+            collaborationRoles = data.strictBooleanOrNull("collaboration_roles"),
         )
     }
 
@@ -111,37 +140,45 @@ class RealAssistantRepository(
      * all draw this. The hub answers it for the default manager alone; null where it cannot be read (an older hub answers
      * 404), which changes nothing.
      */
-    private suspend fun directionTree(request: Request): DirectionTree? {
+    private suspend fun directionTree(request: Request): DirectionRead? {
         if (request.manager != null) return null
-        return try {
-            directionTreeOf(request.transport.directionsTreeOf(request.manager))
+        val (version, conversationHomes) = lock.withLock { ++nextDirectionRead to conversationHomesEnabled.value }
+        val tree = try {
+            directionTreeOf(request.transport.directionsTreeOf(request.manager, conversationHomes))
+                ?.copy(conversationHomes = conversationHomes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
         }
+        return DirectionRead(version, conversationHomes, tree)
     }
+
+    // A newer direction-only read can finish while a full assistant refresh is still in flight.
+    private fun DirectionRead.canApply() =
+        conversationHomes == conversationHomesEnabled.value && version >= appliedDirectionRead
 
     /**
      * What the drawer shows: the tree's ids in the hub's order, names and the tree itself where it answers. A hub without
      * the tree (an older one answers 404) keeps [held] and takes the leaders answer's names, which have no counts.
      */
     private suspend fun directionsOf(request: Request, held: LeaderInfo): LeaderInfo {
-        directionTree(request)?.let {
+        val read = directionTree(request)
+        read?.tree?.let {
             return LeaderInfo(it.ids, it.names, it, it.leaders.mapNotNull { d ->
                 d.external?.let { external -> d.id to external }
-            }.toMap())
+            }.toMap(), read)
         }
         val leaders = try {
             request.transport.assistantLeadersOf(request.owner)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return held
+            return held.copy(read = read)
         }
         val names = directionNamesOf(leaders)
         // Null ids select the fresh assistant answer's leader order in refresh; held ids are only for a failed read.
-        return LeaderInfo(null, names.ifEmpty { held.names }, held.tree, directionExternalOf(leaders))
+        return LeaderInfo(null, names.ifEmpty { held.names }, held.tree, directionExternalOf(leaders), read)
     }
 
     private fun noteConversation(id: String, request: Request) {
@@ -152,13 +189,14 @@ class RealAssistantRepository(
         if (!selected(request) || restoredScope == request.key) return
         // The selected page changes before disk or network work, so old conversations cannot stay actionable.
         restoredScope = request.key
-        publish(cached[request.key]?.copy(manager = request.manager) ?: AssistantSnapshot(manager = request.manager, managerId = request.owner))
+        publish(cached[request.key]?.copy(manager = request.manager, collaborationRoles = null)
+            ?: AssistantSnapshot(manager = request.manager, managerId = request.owner))
         currentPins.value = preferences?.preferences?.value?.pins?.sessions?.mapNotNull(::sessionPath)?.toSet().orEmpty()
         if (request.key !in cached) {
             try {
                 val data = snapshots.restore<JsonObject>(request.key)
                 if (data != null && selected(request)) {
-                    val snapshot = decode(data, request)
+                    val snapshot = applyPendingArchives(request.key, decode(data, request).copy(collaborationRoles = null))
                     cached[request.key] = snapshot
                     publish(snapshot)
                 }
@@ -204,18 +242,26 @@ class RealAssistantRepository(
             }
         }
         scope.launch {
+            events.filterIsInstance<AssistantSettingsChangedEvent>().mapNotNull { event ->
+                val transport = connection.current.value ?: return@mapNotNull null
+                val request = Request(transport, AssistantManagerChoice.current.value)
+                val owner = event.manager?.takeIf(String::isNotBlank)
+                request.takeIf { if (owner == null) it.manager == null else it.owner == owner }
+            }.collectLatest { request ->
+                try {
+                    refreshLabSettings(request)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.getLogger(RealAssistantRepository::class.java.name).log(Level.WARNING, "Assistant settings refresh failed", e)
+                }
+            }
+        }
+        scope.launch {
             events.collect { event ->
                 when (event) {
                     DirectionsEvent, is Hello -> {
-                        try {
-                            applyDirections()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Logger.getLogger(RealAssistantRepository::class.java.name).log(
-                                Level.WARNING, "Directions update failed", e,
-                            )
-                        }
+                        refreshDirections()
                         if (event is Hello) detailRefreshes.trySend(Unit)
                     }
                     is SessionRowEvent -> applyCompleteRow(event.session)
@@ -227,6 +273,14 @@ class RealAssistantRepository(
                     }
                     else -> Unit
                 }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Startup already reads the persisted mode. Later changes refresh only the tree.
+            var refreshJob: Job? = null
+            conversationHomesEnabled.drop(1).collect {
+                refreshJob?.cancel()
+                refreshJob = launch { refreshDirections() }
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -244,6 +298,7 @@ class RealAssistantRepository(
                 refreshJob?.cancel()
                 if (request == null) lock.withLock {
                     restoredScope = null
+                    clearAllPendingArchives()
                     publish(AssistantSnapshot())
                     currentPins.value = emptySet()
                 } else {
@@ -272,21 +327,44 @@ class RealAssistantRepository(
                     if (restoredScope != request.key || base.managerId != request.owner) return@withLock null
                     // A space's chat (health or a domain space, docs/assistant/health.md): never on the assistant's own list.
                     val owned = updates.filter { choice.owns(it.manager) && !it.isSpace }
-                    val byKey = owned.associateBy { it.key }
+                    val deletedKeys = owned.filter { it.deleted }.mapTo(HashSet()) { it.key }
+                    val activeOwned = owned.filterNot { it.deleted }
+                    val byKey = activeOwned.associateBy { it.key }
+                    val fences = pendingArchives[request.key]
+                    deletedKeys.forEach { fences?.remove(it) }
+                    updateSessionsArchiveConvergence(fences, byKey)
                     val before = base
                     val pendingOptimistic = sessions.optimisticUndelivered.value
                     // A summary row (paged lists) leaves the launcher, the permission mode, the compaction and the
                     // other chat details out: they stay as the conversation had them (#5055); its model_pick is its own.
                     var staleTransientDetail = false
-                    val next = before.copy(conversations = (before.conversations.map { prior ->
-                        val incoming = byKey[prior.key] ?: return@map prior
-                        val merged = incoming.keepingDetails(prior)
-                        val hadTransient = hasTransientDetail(prior) || hasQueuedDetail(prior) || !pendingOptimistic[prior.key].isNullOrEmpty()
-                        if (incoming.waiting != null && hadTransient && merged != prior) {
-                            staleTransientDetail = true
+                    val appended = activeOwned.mapNotNull { candidate ->
+                        if (candidate.assistant != true) return@mapNotNull null
+                        val fence = fences?.get(candidate.key)
+                        when {
+                            fence?.archived == true -> null
+                            fence?.archived == false && candidate.archived -> candidate.copy(archived = false)
+                            else -> candidate
+                        }
+                    }
+                    val next = before.copy(conversations = (before.conversations
+                        .filterNot { it.deleted || it.key in deletedKeys }
+                        .map { prior ->
+                        val incoming = byKey[prior.key]
+                        val rawMerged = incoming?.keepingDetails(prior) ?: prior
+                        val fence = fences?.get(prior.key)
+                        val merged = if (fence != null && rawMerged.archived != fence.archived) {
+                            rawMerged.copy(archived = fence.archived)
+                        } else rawMerged
+                        if (incoming != null) {
+                            val hadTransient = hasTransientDetail(prior) || hasQueuedDetail(prior) || !pendingOptimistic[prior.key].isNullOrEmpty()
+                            if (incoming.waiting != null && hadTransient && rawMerged != prior) {
+                                staleTransientDetail = true
+                            }
                         }
                         merged
-                    } + owned.filter { it.assistant == true }).distinctBy { it.key })
+                    } + appended).distinctBy { it.key })
+                    pruneConvergedArchives(request.key)
                     publish(next)
                     cached[request.key] = base
                     if (staleTransientDetail) detailRefreshes.trySend(Unit)
@@ -330,18 +408,48 @@ class RealAssistantRepository(
             val request = Request(transport, choice)
             if (restoredScope != request.key || base.managerId != request.owner) return
             if (!choice.owns(row.manager)) return
+            val fence = pendingArchives[request.key]?.get(row.key)
+            if (fence != null) {
+                fence.sessionsConverged = row.archived == fence.archived
+            }
             val before = base
             val index = before.conversations.indexOfFirst { it.key == row.key }
-            if (index < 0 && row.assistant != true) return
-            val updated = if (index >= 0) {
-                before.conversations.mapIndexed { i, existing -> if (i == index) row else existing }
-            } else {
-                (before.conversations + row).distinctBy { it.key }
+            if (row.deleted) {
+                pendingArchives[request.key]?.remove(row.key)
+                pruneConvergedArchives(request.key)
+                if (index < 0) return
+                val next = before.copy(conversations = before.conversations.filterNot { it.key == row.key })
+                cached[request.key] = next
+                publish(next)
+                return
             }
+            if (index < 0 && (row.assistant != true || fence?.archived == true)) {
+                pruneConvergedArchives(request.key)
+                return
+            }
+            val effectiveRow = if (fence != null && row.archived != fence.archived) {
+                row.copy(archived = fence.archived)
+            } else row
+            val updated = if (index >= 0) {
+                before.conversations.mapIndexed { i, existing -> if (i == index) effectiveRow else existing }
+            } else {
+                (before.conversations + effectiveRow).distinctBy { it.key }
+            }
+            pruneConvergedArchives(request.key)
             if (updated == before.conversations) return
             val next = before.copy(conversations = updated)
             cached[request.key] = next
             publish(next)
+        }
+    }
+
+    private suspend fun refreshDirections() {
+        try {
+            applyDirections()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.getLogger(RealAssistantRepository::class.java.name).log(Level.WARNING, "Directions update failed", e)
         }
     }
 
@@ -354,9 +462,11 @@ class RealAssistantRepository(
             if (restoredScope != request.key || current.value.managerId != request.owner) return
             request
         }
-        val tree = directionTree(request) ?: return
+        val read = directionTree(request) ?: return
+        val tree = read.tree ?: return
         val missing = lock.withLock {
-            if (!selected(request)) return
+            if (!selected(request) || !read.canApply()) return
+            appliedDirectionRead = read.version
             val snapshot = base
             val main = snapshot.mainSession?.sessionId
             val ids = tree.ids.filter { it.isNotEmpty() && it != main }
@@ -365,7 +475,8 @@ class RealAssistantRepository(
                 externalDirections = tree.leaders.mapNotNull { d -> d.external?.let { d.id to it } }.toMap())
             cached[request.key] = next
             publish(next)
-            ids.any { it !in known && tree.direction(it)?.external == null }
+            tree.leaders.any { it.id != main && it.id !in known && it.external == null } ||
+                tree.conversations.any { it.id !in known }
         }
         if (missing) refresh(request)
     }
@@ -382,7 +493,9 @@ class RealAssistantRepository(
             lock.withLock {
                 val selected = selected(request)
                 val snapshot = if (selected) base else cached[request.key] ?: return@withLock
-                if (selected) ++refreshVersion
+                val version = ++refreshVersion
+                mutationVersions[request.key] = version
+                appliedVersions[request.key] = version
                 val updated = snapshot.copy(recentTaskChats = value)
                 cached[request.key] = updated
                 if (selected) publish(updated)
@@ -400,7 +513,9 @@ class RealAssistantRepository(
             lock.withLock {
                 val selected = selected(request)
                 val snapshot = if (selected) base else cached[request.key] ?: return@withLock
-                if (selected) ++refreshVersion
+                val version = ++refreshVersion
+                mutationVersions[request.key] = version
+                appliedVersions[request.key] = version
                 val updated = snapshot.copy(conversationOrder = value)
                 cached[request.key] = updated
                 if (selected) publish(updated)
@@ -418,7 +533,9 @@ class RealAssistantRepository(
             lock.withLock {
                 val selected = selected(request)
                 val snapshot = if (selected) base else cached[request.key] ?: return@withLock
-                if (selected) ++refreshVersion
+                val version = ++refreshVersion
+                mutationVersions[request.key] = version
+                appliedVersions[request.key] = version
                 val updated = snapshot.copy(conversationTagFilters = value)
                 cached[request.key] = updated
                 if (selected) publish(updated)
@@ -436,56 +553,285 @@ class RealAssistantRepository(
             val isSelected = connection.current.value === transport && currentChoice.shown == targetOwner
             val snapshot = if (isSelected) base else cached[key] ?: return@withLock
             val updated = snapshot.copy(
-                integrationsV2 = config.integrationsV2,
                 todosV2 = config.todosV2,
+                tasksKernel = config.tasksKernel,
                 timelineHighlights = config.timelineHighlights,
                 agentsHighlights = config.agentsHighlights,
                 visualAnswersDensity = config.visualAnswersDensity ?: snapshot.visualAnswersDensity,
                 intelligentUiV1 = config.intelligentUiV1 ?: snapshot.intelligentUiV1,
+                collaborationRoles = config.collaborationRoles,
             )
             cached[key] = updated
+            val version = ++refreshVersion
+            mutationVersions[key] = version
+            appliedVersions[key] = version
             if (isSelected) {
-                ++refreshVersion
                 publish(updated)
             }
         }
     }
 
-    private suspend fun refresh(request: Request) {
+    private suspend fun refreshLabSettings(request: Request) {
         val version = lock.withLock {
-            if (!selected(request)) return
-            restore(request)
+            if (!selected(request) || restoredScope != request.key) return
             ++refreshVersion
         }
-        val optimisticBefore = sessions.optimisticUndeliveredVersion()
-        // Network calls never hold the page/cache mutex: a slow manager cannot block switching away.
         val data = request.transport.assistantOf(request.owner)
-        // The tree is read on every refresh and after a reconnect: a direction's open tasks change without the
-        // leaders changing, and the tree is also where the order and names come from (#4352).
-        val fresh = decode(data, request)
-        val held = current.value.takeIf { it.managerId == request.owner }
-        val info = directionsOf(request, held?.let {
-            LeaderInfo(it.leaders, it.directionNames, it.directionTree, it.externalDirections)
-        } ?: LeaderInfo.EMPTY)
-        val pins = if (preferences != null) preferences.preferences.value.pins.sessions.mapNotNull(::sessionPath).toSet()
-            else request.transport.pins().array("sessions").mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::sessionPath) }.toSet()
-        sessions.reconcileUndelivered(fresh.conversations, optimisticBefore)
         lock.withLock {
-            if (!selected(request) || version != refreshVersion) return
-            val snapshot = fresh.copy(leaders = info.ids ?: fresh.leaders, directionNames = info.names,
-                directionTree = info.tree, externalDirections = info.external)
-            cached[request.key] = snapshot
-            publish(snapshot)
-            currentPins.value = pins
-            snapshots.save(request.key, withDirectionCache(data, snapshot))
+            if (!selected(request) || restoredScope != request.key ||
+                version < maxOf(mutationVersions[request.key] ?: 0L, appliedVersions[request.key] ?: 0L)
+            ) return
+            val updated = base.copy(
+                collaborationRoles = data.strictBooleanOrNull("collaboration_roles"),
+                tasksKernel = data.strictBooleanOrNull("tasks_kernel"),
+            )
+            labSettingsVersions[request.key] = version
+            cached[request.key] = updated
+            publish(updated)
         }
     }
 
-    override suspend fun startConversation(): SessionKey = start(null)
+    override suspend fun beginConversationArchive(session: SessionKey, archived: Boolean): suspend (Boolean) -> Unit {
+        val transport = connection.current.value ?: return {}
+        val request = Request(transport, AssistantManagerChoice.current.value)
+        val token = lock.withLock {
+            val scopeMap = pendingArchives.getOrPut(request.key) { mutableMapOf() }
+            val previous = scopeMap.remove(session)
+            previous?.timeout?.cancel()
+            val currentSnap = if (selected(request)) base else cached[request.key]
+            val existing = currentSnap?.conversations?.firstOrNull { it.key == session }
+            val hadPrior = if (previous != null && !previous.committed) previous.hadPriorEntry else existing != null
+            val prior = if (previous != null && !previous.committed) previous.priorSession else existing
+            val nextToken = ++archiveIntentVersion
+            val entry = PendingArchive(
+                archived = archived,
+                token = nextToken,
+                priorSession = prior,
+                hadPriorEntry = hadPrior,
+            )
+            entry.timeout = launchArchiveTimeout(request.key, session, nextToken, UNCOMMITTED_ARCHIVE_TIMEOUT_MILLIS)
+            scopeMap[session] = entry
+            if (currentSnap != null) {
+                val fenced = applyPendingArchives(request.key, currentSnap)
+                if (fenced != currentSnap) {
+                    cached[request.key] = fenced
+                    if (selected(request)) publish(fenced)
+                }
+            }
+            nextToken
+        }
+        return { succeeded ->
+            lock.withLock {
+                val scopeMap = pendingArchives[request.key] ?: return@withLock
+                val entry = scopeMap[session] ?: return@withLock
+                if (entry.token != token) return@withLock
+                if (!succeeded) {
+                    entry.timeout?.cancel()
+                    scopeMap.remove(session)
+                    if (scopeMap.isEmpty()) pendingArchives.remove(request.key)
+                    val currentSnap = if (selected(request)) base else cached[request.key]
+                    if (currentSnap != null) {
+                        val restored = applyPendingArchives(request.key, rollbackArchiveEntry(currentSnap, session, entry))
+                        cached[request.key] = restored
+                        if (selected(request)) publish(restored)
+                    }
+                } else {
+                    entry.committed = true
+                    entry.timeout?.cancel()
+                    entry.timeout = launchArchiveTimeout(request.key, session, token, PENDING_ARCHIVE_TIMEOUT_MILLIS)
+                    pruneConvergedArchives(request.key)
+                }
+            }
+        }
+    }
 
-    override suspend fun startConversation(launcher: String): SessionKey = start(persona.core.contracts.ModelPick(launcher))
+    private fun launchArchiveTimeout(scopeKey: String, session: SessionKey, token: Long, timeoutMillis: Long): Job = scope.launch {
+        delay(timeoutMillis)
+        lock.withLock {
+            val scopeMap = pendingArchives[scopeKey] ?: return@withLock
+            if (scopeMap[session]?.token == token) {
+                scopeMap.remove(session)
+                if (scopeMap.isEmpty()) pendingArchives.remove(scopeKey)
+            }
+        }
+    }
 
-    override suspend fun startConversation(pick: persona.core.contracts.ModelPick): SessionKey = start(pick)
+    private fun clearAllPendingArchives() {
+        pendingArchives.values.forEach { scopeMap ->
+            scopeMap.values.forEach { it.timeout?.cancel() }
+        }
+        pendingArchives.clear()
+    }
+
+    private fun updateAssistantArchiveConvergence(scopeKey: String, rawConversations: List<Session>) {
+        val scopeMap = pendingArchives[scopeKey] ?: return
+        scopeMap.forEach { (key, entry) ->
+            if (!entry.archived && entry.priorSession == null) {
+                entry.priorSession = rawConversations.firstOrNull { it.key == key }
+            }
+            entry.assistantConverged = if (entry.archived) {
+                rawConversations.none { it.key == key && !it.archived }
+            } else {
+                rawConversations.any { it.key == key && !it.archived }
+            }
+        }
+    }
+
+    private fun updateSessionsArchiveConvergence(fences: Map<SessionKey, PendingArchive>?, byKey: Map<SessionKey, Session>) {
+        if (fences.isNullOrEmpty()) return
+        fences.forEach { (key, entry) ->
+            val incoming = byKey[key]
+            if (entry.archived) {
+                when {
+                    incoming != null && incoming.archived -> entry.sessionsConverged = true
+                    incoming == null && entry.committed -> entry.sessionsConverged = true
+                    incoming != null && !incoming.archived -> entry.sessionsConverged = false
+                }
+            } else {
+                when {
+                    incoming != null && !incoming.archived -> entry.sessionsConverged = true
+                    incoming != null && incoming.archived -> entry.sessionsConverged = false
+                }
+            }
+        }
+    }
+
+    private fun pruneConvergedArchives(scopeKey: String) {
+        val scopeMap = pendingArchives[scopeKey] ?: return
+        val iterator = scopeMap.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, entry) = iterator.next()
+            if (entry.committed && entry.assistantConverged && entry.sessionsConverged) {
+                entry.timeout?.cancel()
+                iterator.remove()
+            }
+        }
+        if (scopeMap.isEmpty()) pendingArchives.remove(scopeKey)
+    }
+
+    private fun applyPendingArchives(scopeKey: String, snapshot: AssistantSnapshot): AssistantSnapshot {
+        val scopeMap = pendingArchives[scopeKey]
+        if (scopeMap.isNullOrEmpty()) return snapshot
+        var updated = snapshot.conversations.map { session ->
+            val fence = scopeMap[session.key]
+            if (fence != null && session.archived != fence.archived) session.copy(archived = fence.archived) else session
+        }
+        val missingUnarchived = scopeMap.mapNotNull { (key, fence) ->
+            val prior = fence.priorSession
+            if (!fence.archived && updated.none { it.key == key } && prior != null) {
+                prior.copy(archived = false)
+            } else null
+        }
+        if (missingUnarchived.isNotEmpty()) {
+            updated = (missingUnarchived + updated).distinctBy { it.key }
+        }
+        return if (updated == snapshot.conversations) snapshot else snapshot.copy(conversations = updated)
+    }
+
+    private fun rollbackArchiveEntry(snapshot: AssistantSnapshot, session: SessionKey, entry: PendingArchive): AssistantSnapshot {
+        val prior = entry.priorSession
+        val updated = if (entry.hadPriorEntry && prior != null) {
+            val index = snapshot.conversations.indexOfFirst { it.key == session }
+            if (index >= 0) {
+                snapshot.conversations.mapIndexed { i, item ->
+                    if (i == index) item.copy(archived = prior.archived) else item
+                }
+            } else {
+                (listOf(prior) + snapshot.conversations).distinctBy { it.key }
+            }
+        } else {
+            snapshot.conversations.filterNot { it.key == session }
+        }
+        return if (updated == snapshot.conversations) snapshot else snapshot.copy(conversations = updated)
+    }
+
+    private suspend fun refresh(request: Request) {
+        val done = CompletableDeferred<Unit>()
+        val version = lock.withLock {
+            if (!selected(request)) return
+            restore(request)
+            val next = ++refreshVersion
+            activeRefreshes[next] = ActiveRefresh(request.key, done)
+            next
+        }
+        try {
+            val optimisticBefore = sessions.optimisticUndeliveredVersion()
+            // Network calls never hold the page/cache mutex: a slow manager cannot block switching away.
+            val data = request.transport.assistantOf(request.owner)
+            // The tree is read on every refresh and after a reconnect: a direction's open tasks change without the
+            // leaders changing, and the tree is also where the order and names come from (#4352).
+            val fresh = decode(data, request)
+            val held = current.value.takeIf { it.managerId == request.owner }
+            val info = directionsOf(request, held?.let {
+                LeaderInfo(it.leaders, it.directionNames, it.directionTree, it.externalDirections)
+            } ?: LeaderInfo.EMPTY)
+            val pins = if (preferences != null) preferences.preferences.value.pins.sessions.mapNotNull(::sessionPath).toSet()
+                else request.transport.pins().array("sessions").mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::sessionPath) }.toSet()
+            sessions.reconcileUndelivered(fresh.conversations, optimisticBefore)
+            while (true) {
+                val waitFor = lock.withLock {
+                    activeRefreshes.remove(version)?.done?.complete(Unit)
+                    val mutatedAt = mutationVersions[request.key] ?: 0L
+                    val appliedAt = appliedVersions[request.key] ?: 0L
+                    if (!selected(request)) return
+                    if (mutatedAt > version || appliedAt > version) {
+                        val floor = maxOf(version, mutatedAt, appliedAt)
+                        val newer = activeRefreshes.entries
+                            .filter { it.key > floor && it.value.key == request.key }
+                            .maxByOrNull { it.key }?.value?.done
+                        if (newer == null) return
+                        newer
+                    } else {
+                        val newer = activeRefreshes.entries
+                            .filter { it.key > version && it.value.key == request.key }
+                            .maxByOrNull { it.key }?.value?.done
+                        if (newer != null) {
+                            newer
+                        } else {
+                            updateAssistantArchiveConvergence(request.key, fresh.conversations)
+                            val newerLabSettings = (labSettingsVersions[request.key] ?: 0L) > version
+                            val directionInfo = if (info.read?.canApply() == false) {
+                                LeaderInfo(base.leaders, base.directionNames, base.directionTree, base.externalDirections)
+                            } else {
+                                info.read?.takeIf { it.tree != null }?.let { appliedDirectionRead = it.version }
+                                info
+                            }
+                            val rawSnapshot = fresh.copy(
+                                leaders = directionInfo.ids ?: fresh.leaders,
+                                directionNames = directionInfo.names,
+                                directionTree = directionInfo.tree,
+                                externalDirections = directionInfo.external,
+                                collaborationRoles = if (newerLabSettings) base.collaborationRoles else fresh.collaborationRoles,
+                                tasksKernel = if (newerLabSettings) base.tasksKernel else fresh.tasksKernel,
+                            )
+                            val snapshot = applyPendingArchives(request.key, rawSnapshot)
+                            pruneConvergedArchives(request.key)
+                            appliedVersions[request.key] = maxOf(appliedAt, version)
+                            cached[request.key] = snapshot
+                            publish(snapshot)
+                            currentPins.value = pins
+                            snapshots.save(request.key, withDirectionCache(data, snapshot, snapshot.conversations != fresh.conversations))
+                            return
+                        }
+                    }
+                }
+                waitFor.await()
+            }
+        } finally {
+            lock.withLock {
+                activeRefreshes.remove(version)?.done?.complete(Unit)
+            }
+        }
+    }
+
+    override suspend fun startConversation(): SessionKey = start(null, null)
+
+    override suspend fun startConversation(launcher: String): SessionKey = start(persona.core.contracts.ModelPick(launcher), null)
+
+    override suspend fun startConversation(pick: persona.core.contracts.ModelPick): SessionKey = start(pick, null)
+
+    override suspend fun startConversation(pick: persona.core.contracts.ModelPick, serviceTier: String?): SessionKey =
+        start(pick, serviceTier?.takeIf(String::isNotBlank))
 
     override suspend fun mainConversationOrNull(manager: String): SessionKey? {
         val held = current.value
@@ -530,32 +876,44 @@ class RealAssistantRepository(
         return session.key
     }
 
-    private suspend fun start(pick: persona.core.contracts.ModelPick?): SessionKey {
+    private suspend fun start(pick: persona.core.contracts.ModelPick?, serviceTier: String? = null): SessionKey {
         // Capture identity before waiting behind another creation.
         val request = request()
         return creationLock.withLock {
             val config = request.transport.assistantOf(request.owner)
             check(connection.current.value === request.transport) { CoreText.of(Key.ConnectionSwitched).shown }
-            create(request, config.string("main").isEmpty(), pick, config)
+            create(request, config.string("main").isEmpty(), pick, config, serviceTier)
         }
     }
 
-    private suspend fun create(request: Request, isMain: Boolean, pick: persona.core.contracts.ModelPick?, config: JsonObject): SessionKey {
-        // A model or an effort goes with the launcher only (the new-chat page's panel); a launcher alone as before.
-        val result = if (pick != null && (pick.model != null || pick.effort != null)) request.transport.createConversationOf(request.owner, isMain, pick)
-            else request.transport.createConversationOf(request.owner, isMain, pick?.launcher)
+    private suspend fun create(
+        request: Request,
+        isMain: Boolean,
+        pick: persona.core.contracts.ModelPick?,
+        config: JsonObject,
+        serviceTier: String? = null,
+    ): SessionKey {
+        // A model, effort, or start service_tier goes with the launcher pick; a launcher alone as before.
+        val cleanTier = serviceTier?.takeIf(String::isNotBlank)
+        val result = if (pick != null && (pick.model != null || pick.effort != null || cleanTier != null)) {
+            request.transport.createConversationOf(request.owner, isMain, pick, cleanTier)
+        } else {
+            request.transport.createConversationOf(request.owner, isMain, pick?.launcher)
+        }
         val session = JsonCodec.decodeFromJsonElement<Session>(result.getValue("session"))
         check(connection.current.value === request.transport) { CoreText.of(Key.ConnectionSwitched).shown }
         noteConversation(session.sessionId, request)
         lock.withLock {
             val previous = cached[request.key]?.copy(manager = request.manager) ?: decode(config, request)
-            val snapshot = previous.copy(
+            val snapshot = applyPendingArchives(request.key, previous.copy(
                 mainSession = if (isMain) session.key else previous.mainSession,
                 conversations = (listOf(session) + previous.conversations).distinctBy { it.key },
-            )
+            ))
             cached[request.key] = snapshot
+            val version = ++refreshVersion
+            mutationVersions[request.key] = version
+            appliedVersions[request.key] = version
             if (selected(request)) {
-                ++refreshVersion
                 publish(snapshot)
             }
             snapshots.save(request.key, withDirectionCache(buildJsonObject {
@@ -563,8 +921,8 @@ class RealAssistantRepository(
                 put("main", snapshot.mainSession?.sessionId.orEmpty())
                 put("conversations", JsonArray(snapshot.conversations.map { JsonCodec.encodeToJsonElement(it) }))
                 snapshot.backgroundSupervisor?.let { put("background_supervisor", it) }
-                snapshot.integrationsV2?.let { put("integrations_v2", it) }
                 snapshot.todosV2?.let { put("todos_v2", it) }
+                snapshot.tasksKernel?.let { put("tasks_kernel", it) }
                 snapshot.timelineHighlights?.let { put("timeline_highlights", it) }
                 snapshot.agentsHighlights?.let { put("agents_highlights", it) }
             }, snapshot))
@@ -574,6 +932,8 @@ class RealAssistantRepository(
 
     companion object {
         private const val DETAIL_REFRESH_DEBOUNCE_MILLIS = 250L
+        internal const val PENDING_ARCHIVE_TIMEOUT_MILLIS = 15_000L
+        private const val UNCOMMITTED_ARCHIVE_TIMEOUT_MILLIS = 60_000L
     }
 }
 
@@ -614,7 +974,9 @@ internal fun mainSessionOf(data: JsonObject): SessionKey? {
  */
 internal fun spaceConversationsOf(data: JsonObject, space: String): List<Session> {
     val machine = data.string("machine_id")
-    return data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }.map {
+    return data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }
+        .filterNot { it.deleted }
+        .map {
         it.copy(space = it.space ?: space, machineId = it.machineId.ifEmpty { machine })
     }
 }
@@ -651,8 +1013,17 @@ internal fun mayBeNewBackgroundSupervisor(before: AssistantSnapshot, updates: Li
 private const val DIRECTION_CACHE = "_persona_direction_cache"
 
 /** The drawer's direction metadata inside the existing assistant snapshot; absent from older cache files and wire answers. */
-private fun withDirectionCache(data: JsonObject, snapshot: AssistantSnapshot): JsonObject = buildJsonObject {
-    data.forEach { (key, value) -> put(key, value) }
+private fun withDirectionCache(
+    data: JsonObject,
+    snapshot: AssistantSnapshot,
+    rewriteConversations: Boolean = false,
+): JsonObject = buildJsonObject {
+    data.forEach { (key, value) ->
+        if (!rewriteConversations || key != "conversations") put(key, value)
+    }
+    if (rewriteConversations) {
+        put("conversations", JsonArray(snapshot.conversations.map { JsonCodec.encodeToJsonElement(it) }))
+    }
     put(DIRECTION_CACHE, buildJsonObject {
         put("order", JsonArray(snapshot.leaders.map(::JsonPrimitive)))
         put("names", buildJsonObject { snapshot.directionNames.forEach { (id, name) -> put(id, name) } })
@@ -703,8 +1074,13 @@ internal fun directionExternalOf(data: JsonObject): Map<String, ExternalDirectio
  * conversation's, which is empty on a hub that has none yet, and it must still carry its tasks.
  */
 internal fun directionTreeOf(data: JsonObject): DirectionTree? {
-    val directions = data["directions"] as? JsonArray ?: return null
-    return DirectionTree(directions.mapNotNull { (it as? JsonObject)?.let(::directionOf) })
+    val rawDirections = data["directions"] as? JsonArray ?: return null
+    val directions = rawDirections.mapNotNull { (it as? JsonObject)?.let(::directionOf) }
+    val reserved = directions.mapTo(HashSet()) { it.id }
+    val conversations = data.array("conversations")
+        .mapNotNull { (it as? JsonObject)?.let(::directionOf) }
+        .filter { !it.secretary && it.external == null && it.id !in reserved }
+    return DirectionTree(directions, conversations)
 }
 
 private fun directionOf(data: JsonObject): Direction? {
@@ -714,7 +1090,8 @@ private fun directionOf(data: JsonObject): Direction? {
     val counts = data.obj("counts")
     fun count(key: String) = counts?.number(key)?.toInt()?.coerceAtLeast(0) ?: 0
     return Direction(id, data.string("name").trim(), secretary,
-        DirectionCounts(count("working"), count("needs_you"), count("stuck"), count("review"), count("planned")),
+        DirectionCounts(count("working"), count("needs_you"), count("stuck"), count("review"), count("planned"),
+            userCheck = count("user_check")),
         data.array("tasks").mapNotNull { task ->
             (task as? JsonObject)?.let { t ->
                 t.string("id").takeIf { it.isNotEmpty() }?.let { taskId ->
@@ -726,7 +1103,8 @@ private fun directionOf(data: JsonObject): Direction? {
         // #6626: the hub's; a hub without it (it always sends it, false too) spins on a working task, as before
         running = (data["running"] as? JsonPrimitive)?.booleanOrNull ?: (count("working") > 0),
         external = if (!secretary && data.flag("external"))
-            ExternalDirection(data.string("machine_id"), data.string("session_id")) else null)
+            ExternalDirection(data.string("machine_id"), data.string("session_id")) else null,
+        sessions = data.array("sessions").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) })
 }
 
 private fun directionAgentOf(data: JsonObject): DirectionAgent? {
@@ -734,8 +1112,11 @@ private fun directionAgentOf(data: JsonObject): DirectionAgent? {
     val session = data.string("session_id")
     if (machine.isEmpty() || session.isEmpty()) return null
     return DirectionAgent(machine, session, data.string("title"), data.string("agent"), data.string("state"),
-        data.array("children").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) })
+        data.array("children").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) },
+        assistant = data.flag("assistant"))
 }
+
+private data class DirectionRead(val version: Long, val conversationHomes: Boolean, val tree: DirectionTree?)
 
 /**
  * The directions to show: their ids in the hub's order (null: not read, keep the ones we have), their names and the tree
@@ -744,6 +1125,7 @@ private fun directionAgentOf(data: JsonObject): DirectionAgent? {
 private data class LeaderInfo(
     val ids: List<String>? = null, val names: Map<String, String> = emptyMap(),
     val tree: DirectionTree? = null, val external: Map<String, ExternalDirection> = emptyMap(),
+    val read: DirectionRead? = null,
 ) {
     companion object { val EMPTY = LeaderInfo() }
 }

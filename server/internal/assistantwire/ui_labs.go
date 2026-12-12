@@ -7,5 +7,4 @@ type UILabs struct {
 	ReviewReport     *bool `json:"review_report"`
 	SidebarKeepPlace *bool `json:"sidebar_keep_place"`
 	CodeProjects     *bool `json:"code_projects"`
-	SidebarMainTasks *bool `json:"sidebar_main_tasks"`
 }

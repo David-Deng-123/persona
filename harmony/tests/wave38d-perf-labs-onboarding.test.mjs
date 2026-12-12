@@ -20,7 +20,7 @@ const stubs = new Map([
     };
   `],
   ['w38d-stub:ability', 'export const bundleManager = { getBundleInfoForSelfSync: () => ({ versionName: "1.0.0", versionCode: 1 }), BundleFlag: { GET_BUNDLE_INFO_WITH_APPLICATION: 0 } };'],
-  ['w38d-stub:basic', 'export const deviceInfo = { marketName: "HarmonyPhone", osFullName: "HarmonyOS", sdkApiVersion: 17 };'],
+  ['w38d-stub:basic', 'export const deviceInfo = { marketName: "HarmonyPhone", osFullName: "HarmonyOS", sdkApiVersion: 17 }; export const systemDateTime = { TimeType: { STARTUP: 0 }, getUptime: () => Date.now() };'],
   ['w38d-stub:i18n', 'export const i18n = { getSystemLanguage: () => "en-US", System: { getSystemLanguage: () => "en-US" } };'],
   ['w38d-stub:hilog', 'export const hilog = { info: () => {}, warn: () => {}, error: () => {} };'],
   ['w38d-stub:crypto', 'export const cryptoFramework = {};'],
@@ -706,21 +706,21 @@ test('LabsSettings & SettingsCopy cover all 5 missing Labs controls, copy payloa
     expected_visual_answers_density: 'auto'
   });
 
-  // settings_v2, owner_words_triage_enabled, verify_drawer
-  assert.equal(labsSettings.isSettingsV2Supported({ settings_v2: false }), true);
-  assert.equal(labsSettings.isSettingsV2Supported({}), false);
-  assert.deepEqual(labsSettings.buildSettingsV2TogglePayload(true), { settings_v2: true });
+  // owner_words_triage_enabled, verify_drawer, and preserved manager helpers
+  assert.equal('isSettingsV2Supported' in labsSettings, false);
+  assert.equal('buildSettingsV2TogglePayload' in labsSettings, false);
   assert.equal(labsSettings.isOwnerWordsTriageSupported({ owner_words_triage_enabled: false }), true);
   assert.equal(labsSettings.isOwnerWordsTriageSupported({}), false);
   assert.deepEqual(labsSettings.buildOwnerWordsTriageTogglePayload(true), { owner_words_triage_enabled: true });
   assert.equal(labsSettings.parseVerifyDrawerEnabled(labsSettings.serializeVerifyDrawerEnabled(true)), true);
   assert.equal(labsSettings.parseVerifyDrawerEnabled(labsSettings.serializeVerifyDrawerEnabled(false)), false);
   assert.equal(labsSettings.assistantProfilePathForManager('m work'), '/api/v1/assistant?manager=m%20work');
+  assert.deepEqual(labsSettings.managerHeader('m work'), { 'X-Persona-Manager': 'm work' });
 
-  // SettingsCopy key portability & 16-target truncation
-  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(2, true), true);
-  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(1, true), false);
-  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(2, false), false);
+  // SettingsCopy entry gating (no settings_v2 flag), key portability & 16-target truncation
+  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(2), true);
+  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(1), false);
+  assert.equal(settingsCopy.shouldShowSettingsCopyEntry(0), false);
 
   const manyManagers = Array.from({ length: 19 }, (_, idx) => ({
     id: idx === 0 ? 'm-src' : `m-${idx}`,
@@ -770,6 +770,7 @@ test('LabsSettings & SettingsCopy cover all 5 missing Labs controls, copy payloa
     targets: [{ manager: 'm-1', revision: 'rev-t1' }]
   });
   assert.equal(settingsCopy.settingsCopyErrorKey(409, 'configuration_conflict'), 'settings_copy_source_conflict');
+  assert.equal(settingsCopy.settingsCopyErrorKey(404, ''), 'settings_copy_unavailable');
   assert.equal(settingsCopy.settingsCopyErrorKey(403, 'settings_v2_disabled'), 'settings_copy_unavailable');
 
   // Verify 4-locale JSON key parity & zero duplicate names in base/element/*.json
@@ -854,24 +855,25 @@ test('VerifyDrawer formatting, live subscription, offline Lab toggle error safet
   labsSettings.notifyVerifyDrawerChange(false);
   assert.deepEqual(received, [true]);
 
-  // Structural guardrails: offline repo() calls remain inside try/catch, cold GET is coalesced, and a11y tags exist.
+  // Structural guardrails: offline repo() calls remain inside try/catch, cold GET is coalesced, settings_v2 switch & duplicate copy removed, and a11y tags exist.
   const labsSource = readFileSync(new URL('../entry/src/main/ets/components/LabsSettingsPage.ets', testDir), 'utf8');
-  assert.match(labsSource, /toggleSettingsV2[\s\S]*?try\s*\{\s*const repo = owner\.repo\(\)/);
+  assert.doesNotMatch(labsSource, /toggleSettingsV2/);
+  assert.doesNotMatch(labsSource, /SettingsCopySheet/);
   assert.match(labsSource, /toggleOwnerWordsTriage[\s\S]*?try\s*\{\s*const repo = owner\.repo\(\)/);
   assert.match(labsSource, /inFlightLoadPromise && this\.inFlightLoadKey === loadKey/);
   assert.equal(labsSource.includes('loadExtendedLabs('), false, 'LabsSettingsPage must not duplicate GET /api/v1/assistant');
   assert.match(labsSource, /accessibilityText\(tr\('labs_visual_answers_density_title'\)/);
-  assert.match(labsSource, /accessibilityText\(tr\('settings_copy_to_others'\)/);
 
   const copySheetSource = readFileSync(new URL('../entry/src/main/ets/components/SettingsCopySheet.ets', testDir), 'utf8');
   assert.match(copySheetSource, /accessibilityGroup\(true\)[\s\S]*?accessibilityText\(this\.keyRowAccessibilityText\(key\)\)/);
   assert.match(copySheetSource, /accessibilityGroup\(true\)[\s\S]*?accessibilityText\(this\.targetRowAccessibilityText\(target\)\)/);
+  assert.match(copySheetSource, /previewUnavailable[\s\S]*?settings_copy_unavailable/);
 
   const appearanceSource = readFileSync(new URL('../entry/src/main/ets/components/PhoneAppearanceSettings.ets', testDir), 'utf8');
   assert.match(appearanceSource, /accessibilityGroup\(true\)[\s\S]*?accessibilityText\(tr\('settings_copy_to_others'\)/);
 });
 
-test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersion, and width bounds for ?preview=N; ClientModel LAN alt handling', async () => {
+test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersion, and width bounds for ?preview=N', async () => {
   // Transcript item metadata helpers extract logical source_machine and image.version.
   assert.equal(
     galleryMod.transcriptItemSourceMachine({ id: 'img-1', source_machine: 'worker-mac-2' }),
@@ -959,16 +961,11 @@ test('Step 2: Conversation & MessagePictureBlock plumb sourceMachine, imageVersi
     '/api/v1/sessions/primary-mac/sess-1/items/img-0/image?preview=384&v=v-zero'
   );
 
-  // Verify Conversation.ets, MessagePictureBlock.ets, and ClientModel.ets wire Step 2 consistently.
+  // Verify Conversation.ets and MessagePictureBlock.ets wire Step 2 consistently.
   const convSource = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', testDir), 'utf8');
   assert.match(convSource, /workImages[\s\S]*?maximumThumbnailWidth:[\s\S]*?maximumThumbnailHeight:[\s\S]*?sourceMachine:\s*transcriptItemSourceMachine\(item\)[\s\S]*?imageVersion:\s*transcriptItemImageVersion\(item\)/);
   assert.match(convSource, /MessagePictureBlock\(\{[\s\S]*?messageAttachmentImages/);
 
   const blockSource = readFileSync(new URL('../entry/src/main/ets/components/MessagePictureBlock.ets', testDir), 'utf8');
   assert.match(blockSource, /TranscriptImage\(\{[\s\S]*?maximumThumbnailWidth:[\s\S]*?sourceMachine:\s*source\.sourceMachine \|\| ''[\s\S]*?imageVersion:\s*source\.imageVersion \|\| ''/);
-
-  const clientSource = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', testDir), 'utf8');
-  assert.match(clientSource, /activePin = candidateTlsPin\(profile\.pin, false, chosen\)/);
-  assert.match(clientSource, /isAllowedAltAddress\(value\)/);
-  assert.match(clientSource, /normalizeAltCandidateUrl\(raw\)/);
 });

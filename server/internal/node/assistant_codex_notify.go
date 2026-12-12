@@ -210,6 +210,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "item/completed":
 		c.mu.Lock()
 		delete(c.files, ev.Item.ID)
+		delete(c.boundaryApprovals, ev.Item.ID)
 		c.mu.Unlock()
 		if ev.Item.Type == "commandExecution" {
 			c.requestTaskSync()
@@ -289,6 +290,9 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		n.emitDelta(p.id, "")
 		if !recovering {
 			n.notifySessions()
+			if p.retiring.Load() {
+				n.settleSoon(p)
+			}
 		}
 		c.requestTaskSync()
 	case "error":

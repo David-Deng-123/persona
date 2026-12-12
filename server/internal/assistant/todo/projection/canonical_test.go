@@ -10,6 +10,124 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestCanonicalUserCheckUsesCalmFinishedPlacement(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reviewed := now.Add(-72 * time.Hour)
+	canonical := &assistantwire.TodoDisplayState{Section: "pending_review", Lifecycle: "open", ExecutionState: "needs_review"}
+	f := Facts{
+		ID: "todo_user_check", Title: "Finished research", CreatedAt: reviewed.Add(-time.Hour), UpdatedAt: reviewed,
+		Canonical: canonical,
+		Supervision: &Supervision{Supervisor: "conv_lead", State: reviewUserCheck, UpdatedAt: reviewed,
+			Reviews: []Review{{At: reviewed, Verdict: reviewAccepted}}},
+		Ask:      &Ask{Verdict: "Please verify", AskedAt: reviewed.Add(time.Minute)},
+		Agents:   []Agent{{MachineID: "computer", SessionID: "worker"}},
+		Sessions: []proto.Session{{MachineID: "computer", SessionID: "worker", Status: proto.StatusInterrupted, State: "unknown"}},
+	}
+	assertCalm := func(v assistantwire.TodoSummary) {
+		t.Helper()
+		if v.Phase != assistantwire.TodoPhaseReady || v.Section != assistantwire.TodoListSectionJustFinished ||
+			v.Reason != assistantwire.TodoReasonFinishedUnseen {
+			t.Fatalf("user_check view = %+v, want calm just-finished verification", v)
+		}
+		if counts := Counts([]Facts{f}, []assistantwire.TodoSummary{v}); counts.NeedsYou != 0 || counts.InProgress != 0 {
+			t.Fatalf("user_check counts = %+v, want no needs-you or in-progress work", counts)
+		}
+	}
+	assertCalm(View(f, now))
+
+	// The accepted review itself is sufficient when the older row has no separate verification ask, including
+	// the legacy non-canonical projection (a deliberate extension of the existing ask-based finished placement).
+	f.Ask = nil
+	assertCalm(View(f, now))
+	legacy := f
+	legacy.Canonical = nil
+	assertCalm(View(legacy, now))
+
+	// A recent sighting stays in Just finished with the same 24-hour transition deadline as every other
+	// finished-recent row; push and stale-list readers depend on NextChangeAt.
+	recentSeen := now.Add(-2 * time.Hour)
+	f.SeenAt = &recentSeen
+	if v := View(f, now); v.Reason != assistantwire.TodoReasonFinishedRecent ||
+		!v.NextChangeAt.Equal(recentSeen.Add(justFinishedFor)) {
+		t.Fatalf("recently seen user_check view = %+v, want finished_recent with 24h deadline", v)
+	}
+	if p := place(&f, now); p.boardSection != "pending_review" {
+		t.Fatalf("just-finished user_check board section = %q, want pending_review", p.boardSection)
+	}
+
+	// Once the finished work has been seen for more than a day, it becomes a calm item to tick, not running work.
+	seen := reviewed.Add(2 * time.Hour)
+	f.SeenAt = &seen
+	if v := View(f, now); v.Phase != assistantwire.TodoPhaseTodo || v.Section != assistantwire.TodoListSectionTodo ||
+		v.Reason != assistantwire.TodoReasonFinishedSeen {
+		t.Fatalf("seen user_check view = %+v, want finished-seen to-do", v)
+	}
+	if p := place(&f, now); p.boardSection != "todo" {
+		t.Fatalf("finished-seen user_check board section = %q, want todo", p.boardSection)
+	}
+
+	// Step totals survive the early placement return.
+	closedAt := reviewed.Add(time.Hour)
+	withSteps := f
+	withSteps.Steps = []Facts{{ID: "todo_child", CreatedAt: reviewed, DoneAt: &closedAt}}
+	if v := View(withSteps, now); v.Steps == nil || v.Steps.Total != 1 || v.Steps.Done != 1 {
+		t.Fatalf("user_check steps = %+v, want 1/1", v.Steps)
+	}
+
+	// Supervisor review is not personal verification and keeps the established pending-review projection.
+	pending := f
+	pending.Supervision = &Supervision{Supervisor: "conv_lead", State: reviewPending, UpdatedAt: reviewed}
+	if v := View(pending, now); v.Phase != assistantwire.TodoPhaseWorking || v.Section != assistantwire.TodoListSectionWorking ||
+		v.Reason != assistantwire.TodoReasonPersonaWorking {
+		t.Fatalf("supervisor pending_review view = %+v, want unchanged working projection", v)
+	}
+
+	// A genuinely active later run is not hidden by an older personal-verification review.
+	active := f
+	active.Sessions = []proto.Session{{MachineID: "computer", SessionID: "worker", Status: proto.StatusWorking, State: proto.StateWorking}}
+	if v := View(active, now); v.Section != assistantwire.TodoListSectionWorking || v.Reason != assistantwire.TodoReasonPersonaWorking ||
+		v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyPersonaWorking) {
+		t.Fatalf("active later work was hidden by user_check: %+v", v)
+	}
+
+	external := f
+	external.TodosV2 = true
+	external.ExternalRun = &assistantwire.TodoExternalRun{Status: assistantwire.TodoExternalRunStatusRunning}
+	if v := View(external, now); v.Section != assistantwire.TodoListSectionWorking {
+		t.Fatalf("active external run was hidden by user_check: %+v", v)
+	}
+}
+
+func TestCanonicalDecisionLaterPreservesIndependentAgentRequest(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	askedAt := now.Add(-time.Minute)
+	until := now.Add(2 * time.Hour)
+	canWait := false
+	var completion state.LegacyCompletion
+	var activity state.LegacyActivity
+	waiting, err := stateadapt.Restore(stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: DecisionAskID(askedAt), CanWait: &canWait},
+		completion, activity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := stateadapt.DisplayOf(waiting)
+	f := Facts{ID: "todo_decision", CreatedAt: askedAt, UpdatedAt: askedAt, Canonical: &canonical, TodosV2: true,
+		DecisionLaterUntil: until, Supervision: &Supervision{State: reviewNeedsUser},
+		Ask: &Ask{AskedAt: askedAt, Outcome: outcomeDecide, Verdict: "Pick a workshop date"},
+	}
+	if v := View(f, now); v.Section == assistantwire.TodoListSectionNeedsYou || len(v.Asks) != 0 || !v.NextChangeAt.Equal(until) {
+		t.Fatalf("deferred view = %+v", v)
+	}
+	if v := View(f, until); v.Section != assistantwire.TodoListSectionNeedsYou || len(v.Asks) != 1 || v.Asks[0].ID != DecisionAskID(askedAt) {
+		t.Fatalf("restored view = %+v", v)
+	}
+	f.Agents = []Agent{{MachineID: "computer", SessionID: "worker"}}
+	f.Sessions = []proto.Session{{MachineID: "computer", SessionID: "worker", State: proto.StateNeedsYou}}
+	if v := View(f, now); v.Reason != assistantwire.TodoReasonAgentAsks || len(v.Asks) != 1 || v.Asks[0].Home != assistantwire.OwnerAskHomeRun {
+		t.Fatalf("independent Agent request = %+v", v)
+	}
+}
+
 func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
 	var completion state.LegacyCompletion
 	var activity state.LegacyActivity
@@ -25,7 +143,7 @@ func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "running"}, "working", "working"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_agent_input", AskID: "card", WaitActor: "supervisor"}, "working", "working"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_agent_input", AskID: "card", WaitActor: "owner"}, "needs_you", "needs_you"},
-		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "round", CanWait: &canWait}, "can_wait", "needs_you"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "round", CanWait: &canWait}, "needs_you", "needs_you"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "round", CanWait: &cannotWait}, "needs_you", "needs_you"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_external", WaitSource: "pull_request", WaitReference: "https://github.com/example/repo/pull/123", Wake: "on_event"}, "waiting", "waiting"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "needs_review"}, "pending_review", "working"},
@@ -452,4 +570,35 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 			t.Fatalf("superseded someday start_failed (active cover) = %s/%+v (line %+v)", gotSection, gotView, gotView.Line)
 		}
 	})
+}
+
+// A decision whose recorded answer the Agent's computer refused (#25490) waits on the owner again, though answering it
+// moved the persisted state on to running: the row is in Needs you, counted, with the round's ask saying blocked and
+// the answer kept.
+func TestCanonicalBlockedAnswerWaitsOnTheOwner(t *testing.T) {
+	var noCompletion state.LegacyCompletion
+	var noActivity state.LegacyActivity
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	askedAt := now.Add(-time.Hour)
+	running, err := stateadapt.Restore(stateadapt.Record{Lifecycle: "open", ExecutionState: "running"}, noCompletion, noActivity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := stateadapt.DisplayOf(running)
+	facts := []Facts{{ID: "todo_blocked", CreatedAt: askedAt, UpdatedAt: askedAt, TodosV2: true, Canonical: &display,
+		Ask: &Ask{AskedAt: askedAt, Outcome: outcomeDecide, Question: "Which ryokan?", Verdict: "Pick a ryokan",
+			Recommend: "Ryokan Hanami", Delivery: deliveryBlocked, Chosen: "Ryokan Hanami"}}}
+	views := make([]assistantwire.TodoSummary, 1)
+	var section string
+	VisitRows(facts, now, func(_ int, v assistantwire.TodoSummary, _ *assistantwire.TodoWait, s string, _ assistantwire.TodoBlockerID) {
+		views[0], section = v, s
+	})
+	v := views[0]
+	if section != "needs_you" || v.Section != assistantwire.TodoListSectionNeedsYou || len(v.Asks) != 1 ||
+		v.Asks[0].ID != DecisionAskID(askedAt) || v.Asks[0].Delivery != deliveryBlocked || v.Asks[0].Chosen != "Ryokan Hanami" {
+		t.Fatalf("blocked answer = %s/%+v, want needs_you with the blocked ask", section, v)
+	}
+	if got := Counts(facts, views).NeedsYou; got != 1 {
+		t.Fatalf("needs_you count = %d, want 1", got)
+	}
 }

@@ -28,6 +28,7 @@ import { colorOf, hue, hueTint } from "../../lib/extension-ui-v6";
 import { Badge, Carousel, DateInput, glyphOf, Grid, ImageItem, MultiChoice, MultilineInput, SliderLine, Sparkline, TrailingControl, useImage, useRowMenu, type V6Handlers } from "./ViewBody6";
 import { PINNED_BREAK, pinnedBadgeInk, usePinnedCardLook } from "./pinned-look";
 import { ViewTable } from "./ViewTable";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 const ViewBody14Item = lazyPage<{
   item: UIItem;
@@ -325,7 +326,9 @@ function Run({ items, sourceIndexes, embedded, compact, unified, bare, onPicked,
     sourceIndexes && phase === "out" ? null : entry.draw(presenceStyle(phase)),
   );
   return (
-      <div className={cx("overflow-hidden", compact || bare ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card", !!cols && "@container")}>
+      // #25169: overflow-clip rather than hidden: this Run box still clips rounded corners, but it must not become
+      // the scroll container a standalone code view's sticky head sticks to (compact tool-view cards included).
+      <div className={cx("overflow-clip", compact || bare ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card", !!cols && "@container")}>
         {cols ? <div className={COLS[cols]}>{drawn}</div> : drawn}
         {more && <MoreLine more={more} busy={rest.busy} onMore={rest.onMore!} onObserveMore={rest.onObserveMore} preserveObserver={!!rest.nodeHandlers} divided={bs.length > 0} />}
       </div>
@@ -715,9 +718,10 @@ function StatGrid({ item, compact, unified, exportMode }: { item: UIItem; compac
 /** segmented: one of a few, acting as soon as it is chosen (the choice shows at once, the view follows). */
 function Segmented({ item, value, busy, pending, onChoose }: { item: UIItem; value: string; busy: boolean; pending: boolean; onChoose: (v: string) => void }) {
   const choices = item.choices ?? [];
+  const row = useSidewaysRow({ chosen: value });
   return (
     <div className="flex items-center gap-2 px-4 py-2.5">
-      <SegmentedTrack role="radiogroup" label={item.label || item.name || ""} className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5" thumbClassName="rounded-[6px]">
+      <SegmentedTrack ref={row} role="radiogroup" label={item.label || item.name || ""} className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5" thumbClassName="rounded-[6px]">
         {choices.map((c) => {
           const on = c.value === value;
           return (

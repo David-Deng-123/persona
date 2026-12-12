@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Plan work. Main/lead, readonly, user_requested, preapproved start now; others/owner_step wait for 开始. Queued≠started. Reuse live Agents via agent_send. Writable: done_when; readonly: goal. Edits: readonly=false + write mode. Honor org readonly; owner closes terminals. An explicit repository URL or path takes precedence. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Retry failed starts via task_retry. Rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. Observation records known input and session references; never answers questions, accepts tasks, resends, or cancels work; normal supervision and `task_review` still apply. Older nodes time out rather than return an unrelated reply. Only an immediately dispatchable single-task plan waits.",
+  "description": "Main/lead, readonly, user_requested or preapproved start now. Others and owner steps need 开始. Queued≠started. Edits need readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds (immediate one-task dispatches only) observes inline ≤50s after dispatch: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends or cancels. task_review supervision applies. Older nodes time out to avoid a wrong reply.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -43,17 +43,24 @@
               "type": "string",
               "description": "goal, bounds, facts"
             },
+            "agent_notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Rule slugs to include in full"
+            },
             "skip_project_memory": {
               "type": "boolean",
-              "description": "default false; true skips project/direction memory in prompt"
+              "description": "default false; true: no project/direction memory in prompt"
             },
             "pool": {
               "type": "string",
-              "description": "pool id/alias"
+              "description": "id/alias"
             },
             "machine": {
               "type": "string",
-              "description": "machine id"
+              "description": "id"
             },
             "machine_policy": {
               "type": "string",
@@ -84,8 +91,7 @@
                   }
                 },
                 "require_hub": {
-                  "type": "boolean",
-                  "description": "default false"
+                  "type": "boolean"
                 },
                 "workload": {
                   "type": "string",
@@ -113,7 +119,6 @@
                 "string",
                 "object"
               ],
-              "description": "new/none/scratch or object",
               "oneOf": [
                 {
                   "type": "string",
@@ -122,6 +127,32 @@
                     "none",
                     "scratch"
                   ]
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "none"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "none": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "scratch"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "scratch": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
                 },
                 {
                   "type": "object",
@@ -215,12 +246,10 @@
               ]
             },
             "runtime": {
-              "type": "string",
-              "description": "runtime"
+              "type": "string"
             },
             "channel": {
-              "type": "string",
-              "description": "channel"
+              "type": "string"
             },
             "capability": {
               "type": "string",
@@ -229,8 +258,7 @@
                 "plan",
                 "workspace",
                 "full"
-              ],
-              "description": "capability"
+              ]
             },
             "launcher": {
               "type": "string",
@@ -242,7 +270,7 @@
             },
             "model": {
               "type": "string",
-              "description": "model id/alias"
+              "description": "id/alias"
             },
             "model_aliases": {
               "type": "object",
@@ -259,8 +287,7 @@
                 "plan",
                 "auto",
                 "bypassPermissions"
-              ],
-              "description": "empty: default"
+              ]
             },
             "role": {
               "type": "string",
@@ -281,15 +308,14 @@
                 "goal",
                 "teamwork"
               ],
-              "description": "agy only; empty: none"
+              "description": "agy only"
             },
             "multi_issue_report": {
               "type": "boolean",
-              "description": "multi-issue; needs findings"
+              "description": "needs findings"
             },
             "readonly": {
-              "type": "boolean",
-              "description": "true: no edits/writes"
+              "type": "boolean"
             },
             "work_mode": {
               "type": "string",
@@ -313,7 +339,7 @@
             },
             "user_requested": {
               "type": "boolean",
-              "description": "only if the latest user message asked"
+              "description": "only if user's last message asked"
             },
             "owner_step": {
               "type": "string",
@@ -321,8 +347,7 @@
                 "money",
                 "outward",
                 "irreversible"
-              ],
-              "description": "needs owner Start"
+              ]
             },
             "why": {
               "type": "string",
@@ -334,7 +359,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Checkable results in Chinese; required for writable tasks."
+              "description": "Checkable results (Chinese). Guided writes require; model-led optional."
             },
             "goal": {
               "type": "string",
@@ -346,11 +371,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "Forbidden actions or areas, in Chinese."
+              "description": "Forbidden actions/areas (Chinese)."
             },
             "due": {
               "type": "string",
-              "description": "date, RFC3339 or 2h/3d"
+              "description": "RFC3339 or 2h/3d"
             },
             "continues": {
               "type": "string",
@@ -408,15 +433,14 @@
             },
             "audience": {
               "type": "string",
+              "description": "autonomous: caller; human: owner review",
               "enum": [
                 "human",
                 "autonomous"
-              ],
-              "description": "to-do audience"
+              ]
             },
             "direction_id": {
-              "type": "string",
-              "description": "direction id"
+              "type": "string"
             },
             "part_of": {
               "type": "string",
@@ -439,7 +463,7 @@
             },
             "tier": {
               "type": "string",
-              "description": "optional preset; explicit launcher/model/effort/speed override"
+              "description": "preset; launcher/model/effort/speed win"
             },
             "speed": {
               "type": "string",

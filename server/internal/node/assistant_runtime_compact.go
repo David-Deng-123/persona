@@ -8,12 +8,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -74,6 +74,7 @@ func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunni
 }
 
 func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeConn, id string, isAssistant, silent, onlyRunning bool) (*runtimeCompaction, error) {
+	n.forgetCacheWarm(id)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -92,6 +93,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		if err := n.validateGuestRuntimePolicy(isRoom, guestKind, guestTools, resolvedCwd); err != nil {
 			return nil, err
 		}
+		guestKind = guestRuntimeKind(guestKind)
 	}
 	var cwd string
 	if isGuest {
@@ -115,6 +117,11 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 			return nil, err
 		}
 	}
+	main := isAssistant && st.IsMain && !isGuest && !isInbox
+	writeProfile, err := n.runtimeWriteBoundary(ctx, host, cwd, main)
+	if err != nil {
+		return nil, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, runtimeSendCallTimeout(host))
 	defer cancel()
 	compaction, err := n.runtimes.beginCompaction(ctx, host, id, silent, onlyRunning)
@@ -127,7 +134,14 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		defer n.observeAgyCompactionsLocked(id, false)
 	}
 	n.publishSessionsSoon()
-	params := map[string]any{"session_id": id, "text": "/compact"}
+	compactText := "/compact"
+	if (isAssistant || isInbox) && !isGuest {
+		compactText = n.assistantCompactCommand(id)
+	}
+	params := map[string]any{"session_id": id, "text": compactText}
+	if main && host != nil && host.agent() == agyAgent {
+		writeProfile.apply(params, host)
+	}
 	if isGuest {
 		params["assistant"] = true
 		params["mode"] = proto.ModeDefault
@@ -370,23 +384,7 @@ func (n *Node) finishRuntimeCompaction(id string, compaction *runtimeCompaction,
 	n.publishSessionsSoon()
 }
 
-const handoffSummaryMaxBytes = 12000
-
-func clipHandoffUTF8Bytes(s string, maxBytes int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= maxBytes {
-		return s
-	}
-	const ellipsis = "…"
-	if maxBytes <= len(ellipsis) {
-		return ""
-	}
-	n := maxBytes - len(ellipsis)
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return strings.TrimSpace(s[:n]) + ellipsis
-}
+const handoffSummaryMaxBytes = textfmt.HandoffSummaryMaxBytes
 
 func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []proto.Item) (string, int) {
 	if !localAgyCompactionRuntime(host) {
@@ -414,7 +412,7 @@ func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []pr
 			}
 		}
 	}
-	return clipHandoffUTF8Bytes(h.checkpointSummary, handoffSummaryMaxBytes), after
+	return textfmt.ClipHandoffSummaryBytes(h.checkpointSummary, handoffSummaryMaxBytes), after
 }
 
 func (n *Node) assistantHandoffRuntime(ctx context.Context, id string, skipBackground bool) (Handoff, error) {

@@ -277,7 +277,7 @@ The places reminders by place go off at belong to the user, not to the assistant
 
 The circle on the map follows the reminder's radius. Delete from the list (swipe or context menu) asks first, like the editor's Delete, and a full swipe does nothing.
 
-- **Kept by the manager** in its settings (`assistant.places`, `server/internal/assistant/places.go`), per manager. `GET/POST /api/v1/assistant/places`, `PUT/DELETE /api/v1/assistant/places/{id}` (`docs/protocol/protocol.md`); names are unique (case aside), writes need full credentials.
+- **Kept by the manager** in its settings (`assistant.places`, `server/internal/assistant/savedplaces/places.go`), per manager. `GET/POST /api/v1/assistant/places`, `PUT/DELETE /api/v1/assistant/places/{id}` (`docs/protocol/protocol.md`); names are unique (case aside), writes need full credentials.
 - **The assistant** reads them with `list_places` before a reminder by place, and before a route or directions to or from a place the user names ("how long to get home", "directions to the office": the saved place's coordinates go to `phone_maps_route` or `phone_maps_navigate`, #6386) instead of searching Apple Maps for "home". When a place is missing, it finds it with the user (`phone_location_current` there, or `phone_location_search` and the user's pick) and keeps it with `save_place`, which adds the place or changes the one of the same name; so whatever it uses, the user sees and can correct.
 - Changing a saved place does not move the reminders already set: each reminder keeps the coordinates it was made with.
 
@@ -355,6 +355,15 @@ if Claude calls again, it asks again.
   while the call waits, so the hub's reply is the one the agent gets (#1498, `docs/protocol/protocol.md` "MCP tools").
 - **Android** (#1875, `docs/android/android.md`): the phone takes a confirmation back after 90 seconds and answers that nobody approved or declined it
   (nothing saved, not a refusal), or that it couldn't be shown (Persona in the background with notifications off). Only Deny returns the decline sentence.
+- **Full autonomy** (#26270): when the owner chose the `autonomous` orchestration policy, the hub adds `"autonomous": true` to the
+  `tool_call` of a write its `phoneToolAutonomousEligible` allows. Android (`PhoneToolCatalog.autonomousEligible`) and iOS
+  (#26391, `PhoneToolRegistry.autonomousEligible`, `ServerEvent.toolCall`'s `autonomous`) check the same rule again on the phone and only then
+  skip the card; the arguments are still checked, a before → after target is still prepared (Android), and the source switch,
+  permission, foreground and same-`call_id` checks still apply. On iOS the call queues no card in `phoneConfirmations`, so it never
+  waits behind another write's card, and iOS's own permission dialog still shows on a source's first use; iOS also asks for a home
+  control with no readable `control`. Health access requests, clipboard writes with a `file`,
+  and lock, door, garage door or security system controls always ask. Without the flag (or with any value but a JSON `true`) the card
+  is shown as before.
 - **A result while the socket is down** (#4456, `ToolResultOutbox`): Allow tapped just as the app comes back from the background can land before the socket
   has reconnected. The result is kept (only tool results, at most 16 per hub group) and sent once that group connects again; the hub matches it to the call
   by `call_id` whatever connection it comes on. One older than 30 minutes is dropped: the hub no longer waits for it.

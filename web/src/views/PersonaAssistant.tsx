@@ -14,20 +14,24 @@ import { codedFailure, helpTopic, passesBySelf, refreshReadiness, type CodedFail
 import { conversationPage, spacePage } from "../lib/conversation-page";
 import { healthModuleOff, healthReadOnly } from "../lib/health-archive";
 import { navigate } from "../lib/router";
+import { stripBase } from "../lib/base";
+import { sendLinkText } from "../lib/drafts";
+import { LINK_TEXT_MAX, LINK_TEXT_PAGE, linkTextParam, readLinkText, withoutLinkText } from "../lib/link-text";
 import { hubHas, refreshAssistant, useStore } from "../lib/store";
 import { effectiveLauncher, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, pickedStartMachine, pickEffort, pickLauncher, pickServiceTier, pickStartMachine, usePickedLauncher, usePickedStartMachine } from "../lib/assistant-chat";
-import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../lib/assistant-models";
+import { ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantLauncher } from "../lib/assistant-models";
+import { assistantLaunchers } from "../lib/session-models";
 import { adoptedConversation, noteSent, outboxMessage } from "../lib/outbox";
 import { CLEAR_MAIN_FEATURE, isClearCommand, mainCommands, useMainCleared } from "../lib/main-clear";
-import { cx, EASE, IconButton, Loading } from "../ui/atoms";
+import { cx, EASE, IconButton, Loading, toast } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { warmMarkdown } from "../ui/MarkdownOnDemand";
 import { whenIdle } from "../ui/stream/idle";
 import { ChatView, Header } from "./chat/ChatView";
-import { MainRotationNotice } from "./assistant/MainRotationNotice";
-import { MainRuntimeSlot } from "./assistant/MainRuntimeSlot";
+import { MainRotationSlot, MainRuntimeSlot } from "./assistant/MainRuntimeSlot";
 import { UserBubble } from "./chat/SegmentView";
 import { Composer, type Outgoing } from "./chat/Composer";
+import { collaborationRolesEnabled } from "./chat/chat-context";
 import { AssistantModelPill } from "./chat/ModelPill";
 import { PersonaAvatar, usePersona } from "./assistant/Persona";
 import { ChatOnlyNote, FailureCard, ReadinessCard, useReadinessGate } from "./assistant/Readiness";
@@ -56,6 +60,18 @@ export const SLOW_START_MS = 8000;
 const MOVE_MS = 220;
 const NO_SESSIONS: never[] = [];
 const noop = () => {};
+
+/** The /persona/new page starts a standalone one-off conversation, so the top-right line must not report the main
+ *  chat's runtime ("Main chat hasn't started yet", UX review G21): it names the fresh conversation instead. */
+function NewChatStatus() {
+  return (
+    <div className="flex shrink-0 justify-end px-3 pb-1 sm:px-4">
+      <span data-new-chat-status className="rounded-control px-2 py-1 text-xs text-ink-3">
+        {t("personaassistant.new_chat_status")}
+      </span>
+    </div>
+  );
+}
 
 // @ in a new conversation: other sessions as context; no chat yet, so no files it touched (typed / and ~ paths still browse)
 
@@ -120,6 +136,23 @@ function useAssistantMachine(manager: string | undefined): { machine: string; er
     return () => void (live = false);
   }, [manager]);
   return manager && state.manager === manager ? state : { machine: "", error: "" };
+}
+
+/** Applies the address's `text` (lib/link-text.ts) to the box with this draft key once, then takes it off the address
+ *  so a reload or Back does not fill the box again. It only fills the box: nothing is sent. */
+function useLinkText(key: string | null) {
+  const raw = typeof location !== "undefined" && LINK_TEXT_PAGE.test(stripBase(location.pathname)) ? linkTextParam(location.search) : null;
+  useEffect(() => {
+    if (raw === null || key === null) return;
+    navigate(withoutLinkText(stripBase(location.pathname), location.search), true);
+    const link = readLinkText(raw);
+    if (!link) return;
+    if ("tooLong" in link) {
+      toast(t("chat-composer.link_text_too_long", { max: LINK_TEXT_MAX }), "error");
+      return;
+    }
+    if (sendLinkText(key, link.text)) toast(t("chat-composer.link_text_added"), "ok");
+  }, [raw, key]);
 }
 
 export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { sid?: string; fresh?: boolean; routed?: RoutedConversation; at?: string; onToggleSidebar: () => void }) {
@@ -197,6 +230,14 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
   useEffect(() => {
     if (mainPage && !id && !waitingForAssistant) openFirstScreenGate();
   }, [mainPage, id, waitingForAssistant]);
+  // a link's prefilled text (?text=, lib/link-text.ts) goes to the box this page shows, once it is on screen: the
+  // conversation's, or the new-conversation box when there is none yet
+  const linkKey = healthArchive ? null
+    : fresh ? "persona-new"
+    : id ? (machine ? `${machine}/${id}` : null)
+    : waitingForAssistant || (!sid && assistantError && !assistant && !offline) ? null
+    : "persona-new";
+  useLinkText(linkKey);
   if (healthArchive) return <Centered><Loading /></Centered>;
   if (fresh) return <Starter onToggleSidebar={onToggleSidebar} />;
   if (id) {
@@ -254,9 +295,10 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   const assistant = useStore((s) => s.assistant);
   const manager = useShownManager();
   const selectedLauncher = usePickedLauncher(NEW_CONVERSATION);
-  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, repositories: manager,
+  const collaborationRoles = collaborationRolesEnabled(assistant, manager);
+  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, directions: manager || true, repositories: manager, roles: collaborationRoles ? manager || true : undefined,
     skills: { manager, launcher: selectedLauncher, environment: assistant?.launcher ?? "" },
-  }), [manager, selectedLauncher, assistant?.launcher]);
+  }), [manager, selectedLauncher, assistant?.launcher, collaborationRoles]);
   const persona = usePersona();
   const [seed, setSeed] = useState(0);
 
@@ -322,9 +364,16 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
 
   const startOnce = async (out: Outgoing): Promise<boolean> => {
     // what the model pill picked for this new chat (#5033): launcher, model, effort and native speed stay independent
-    const launcher = pickedLauncher(NEW_CONVERSATION);
+    const selected = pickedLauncher(NEW_CONVERSATION);
     const route = pickedExecutionRoute(NEW_CONVERSATION);
     const targetMachine = !main ? pickedStartMachine() : undefined;
+    const { info } = assistantLaunchers(targetMachine || assistant?.machine_id || "");
+    const offered = findAssistantLauncher(info, selected);
+    if (selected && info && !offered && canonicalLauncher(selected) !== "claude") {
+      setFailure({ code: "", error: t("chat-modelpill.draft_launcher_unavailable", { launcher: selected }) });
+      return false;
+    }
+    const launcher = offered?.name ?? (selected && canonicalLauncher(selected));
     const machine_id = targetMachine && targetMachine !== assistant?.machine_id ? targetMachine : undefined;
     // written for the manager shown now: its retries go there even if the switcher moves meanwhile
     const chosen = chosenManager() ?? undefined;
@@ -401,7 +450,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           actions={main ? <StartSessionButton compact /> : undefined}
         />
       ) : (
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4" data-chat-header>
         {/* a phone's assistant page: "Assistant | Agents" between the same side slots as ChatView's and the Agents page's */}
         {main ? (
           <ShellHeaderSlots page="assistant" onToggleSidebar={onToggleSidebar} end={<><StartSessionButton compact /><IconButton icon="info" label={t("personaassistant.profile")} onClick={() => navigate({ name: "profile" })} /></>} />
@@ -415,8 +464,8 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
         </button>
       </header>
       )}
-      <MainRuntimeSlot starting={Boolean(main && sending)} />
-      {main && <MainRotationNotice manager={manager} />}
+      {main ? <MainRuntimeSlot starting={Boolean(main && sending)} /> : <NewChatStatus />}
+      {main && <MainRotationSlot manager={manager} />}
       <div className={docked ? "flex min-h-0 flex-1 flex-col" : "flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 pb-[10vh]"}>
         <div className={docked ? "contents" : "w-full max-w-[640px]"} style={docked ? undefined : { animation: `fade-up 450ms ${EASE} backwards` }}>
           {sending ? (

@@ -5,6 +5,7 @@ import persona.core.contracts.decodeStandingAuthorizations
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.MemoryDreamStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -44,16 +45,17 @@ class HttpAssistantManagement private constructor(
     private suspend fun request(
         method: String, segments: List<String>, body: JsonElement? = null, client: OkHttpClient = http,
         query: Map<String, String> = emptyMap(),
+        manager: String? = pinnedManager,
     ): JsonObject {
         checkScope()
         val url = base.newBuilder().apply {
             segments.forEach(::addPathSegment)
             query.forEach { (name, value) -> addQueryParameter(name, value) }
-            pinnedManager?.let { setQueryParameter(ManagerQuery, it) }
+            manager?.let { setQueryParameter(ManagerQuery, it) }
         }.build().withRequestManager()
         val payload = body?.toString()?.toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
-            .apply { pinnedManager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
+            .apply { manager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
             .method(method, payload).build()
         return client.newCall(request).awaitResponse().use { response ->
             checkScope()
@@ -152,6 +154,52 @@ class HttpAssistantManagement private constructor(
     override suspend fun config(): AssistantConfig = JsonCodec.decodeFromJsonElement(assistant())
     override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig =
         JsonCodec.decodeFromJsonElement(assistant("PUT", body = JsonCodec.encodeToJsonElement(update)))
+
+    override suspend fun modelRoles(): ModelRolesView = roleRequest("GET")
+
+    override suspend fun saveModelRole(id: String, input: ModelRoleSaveInput): ModelRoleSave {
+        require(id.isNotBlank() && input.revision >= 0)
+        require(input.previousId != SUPERVISE_ROLE || id == SUPERVISE_ROLE)
+        require(id == SUPERVISE_ROLE || !input.inherit)
+        require(id != SUPERVISE_ROLE || input.default != true)
+        return writeModelRole { roleRequest("PUT", id, body = input.toJson()) }
+    }
+
+    override suspend fun deleteModelRole(id: String, revision: Long): ModelRoleSave {
+        require(id.isNotBlank() && id != SUPERVISE_ROLE && revision >= 0)
+        return writeModelRole { roleRequest("DELETE", id, query = mapOf("revision" to revision.toString())) }
+    }
+
+    private suspend fun roleRequest(
+        method: String,
+        id: String? = null,
+        body: JsonObject? = null,
+        query: Map<String, String> = emptyMap(),
+    ): ModelRolesView {
+        // Settings and chat hide the feature from their shared snapshot. Recheck the selected
+        // assistant before sending a request from a sheet or composer that may have been open.
+        val config = config()
+        val owner = config.manager?.takeIf(String::isNotBlank)
+        if (config.collaborationRoles != true ||
+            (pinnedManager?.isNotBlank() == true && owner != null && owner != pinnedManager)
+        ) throw ModelRolesUnavailable()
+        return JsonCodec.decodeFromJsonElement(
+            request(
+                method,
+                listOf("api", "v1", "model-roles") + listOfNotNull(id),
+                body,
+                query = query,
+                manager = owner ?: pinnedManager.orEmpty(),
+            ),
+        )
+    }
+
+    private suspend fun writeModelRole(write: suspend () -> ModelRolesView): ModelRoleSave = try {
+        ModelRoleSave.Saved(write())
+    } catch (failure: HubFailure) {
+        if (failure.status == 409) ModelRoleSave.Conflict else throw failure
+    }
+
     override suspend fun launchers(machineId: String): List<AgentLauncher> {
         require(machineId.isNotBlank())
         return request("GET", listOf("api", "v1", "machines", machineId, "launchers")).list("launchers")
@@ -290,6 +338,29 @@ class HttpAssistantManagement private constructor(
         require(session.sessionId.isNotBlank())
         assistant("POST", "conversations", session.sessionId, "unarchive", body = buildJsonObject { })
     }
+    override suspend fun deleteConversation(session: SessionKey) {
+        require(session.machineId.isNotBlank() && session.sessionId.isNotBlank())
+        val answer = try {
+            request(
+                "DELETE",
+                listOf("api", "v1", "assistant", "conversations", session.sessionId),
+                body = buildJsonObject { put("machine_id", session.machineId) },
+            )
+        } catch (failure: HubFailure) {
+            // Another device already deleted it: authoritative tombstone, never inferred from a generic 404.
+            if (failure.code == "conversation_deleted") return
+            val code = failure.code
+            if ((failure.status == 400 || failure.status == 409) && !code.isNullOrBlank()) {
+                throw AssistantRefused(code, failure.message)
+            }
+            throw failure
+        }
+        val ok = (answer["ok"] as? JsonPrimitive)?.booleanOrNull == true
+        val deleted = (answer["deleted"] as? JsonPrimitive)?.booleanOrNull == true
+        if (!ok || !deleted) {
+            throw HubFailure(HubError.Protocol, "hub did not confirm conversation deletion", retryable = false)
+        }
+    }
     override suspend fun setConversationTags(session: SessionKey, tags: List<String>) {
         require(session.sessionId.isNotBlank())
         assistant("PUT", "conversations", session.sessionId, "tags", body = buildJsonObject {
@@ -307,7 +378,7 @@ class HttpAssistantManagement private constructor(
     override suspend fun archivedConversations(): List<Session> {
         val out = request("GET", listOf("api", "v1", "assistant"), query = mapOf("archived" to "1"))
         val machine = (out["machine_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        return out.list<Session>("conversations").filter { it.archived && it.space.isNullOrBlank() }
+        return out.list<Session>("conversations").filter { it.archived && !it.deleted && it.space.isNullOrBlank() }
             .map { it.copy(machineId = it.machineId.ifEmpty { machine }) }
             .sortedByDescending { it.updated }
     }
@@ -364,12 +435,31 @@ class HttpAssistantManagement private constructor(
         request("POST", listOf("api", "v1", "assistant", "tasks", taskId(id), "run"), buildJsonObject { }, runHttp).session()
     override suspend fun freshTask(id: String): ScheduledTask =
         assistant("POST", "tasks", taskId(id), "fresh", body = buildJsonObject { }).task()
+    override suspend fun previewCron(expression: String): CronPreview =
+        JsonCodec.decodeFromJsonElement(
+            request("GET", listOf("api", "v1", "assistant", "tasks", "cron"), query = mapOf("cron" to expression)),
+        )
+    override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
+        val body = kind?.trim()?.takeIf(String::isNotEmpty)?.let { buildJsonObject { put("kind", it) } }
+        return assistant("DELETE", "tasks", taskId(id), "start-grant", body = body).task()
+    }
     override suspend fun runs(): List<Run> = assistant("GET", "runs").list("runs")
     override suspend fun notes(): AssistantNotes = JsonCodec.decodeFromJsonElement(assistant())
     override suspend fun setNotes(text: String) { assistant("PUT", body = buildJsonObject { put("notes", text) }) }
     override suspend fun memory(): List<MemoryFile> = assistant("GET", "memory").list("files")
     override suspend fun memoryCards(): List<MemoryFile> =
         request("GET", listOf("api", "v1", "assistant", "memory"), query = mapOf("view" to "cards")).list("files")
+    override suspend fun memoryDreams(): MemoryDreamStatus? = try {
+        JsonCodec.decodeFromJsonElement(assistant("GET", "memory", "dreams"))
+    } catch (failure: HubFailure) {
+        if (failure.status == 404 || failure.status == 403 || failure.status == 405) null else throw failure
+    }
+    override suspend fun undoMemoryDream(id: String): MemoryDreamStatus = try {
+        JsonCodec.decodeFromJsonElement(assistant("POST", "memory", "dreams", memoryName(id), "undo", body = buildJsonObject { }))
+    } catch (failure: HubFailure) {
+        // A refusal could carry more history than the bounded error body. Read the authoritative result.
+        if (failure.status == 409) memoryDreams() ?: throw failure else throw failure
+    }
     private fun memoryName(name: String): String {
         require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name)
         return name
@@ -512,6 +602,105 @@ class HttpAssistantManagement private constructor(
             if (!code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
             throw failure
         }
+    }
+
+    override suspend fun taskTrust(): List<TaskTrustKind> = try {
+        request("GET", listOf("api", "v1", "task-trust")).list("kinds")
+    } catch (failure: HubFailure) {
+        if (failure.status == 404 || failure.status == 405) throw GovernanceUnsupportedException("Task trust unavailable") else throw failure
+    }
+
+    override suspend fun revokeTaskTrust(key: String) {
+        require(key.isNotBlank())
+        request("DELETE", listOf("api", "v1", "task-trust"), query = mapOf("key" to key))
+    }
+
+    override suspend fun leaders(): List<DirectionLeader> = try {
+        assistant("GET", "leaders").list("leaders")
+    } catch (failure: HubFailure) {
+        if (failure.status == 404 || failure.status == 405) throw GovernanceUnsupportedException("Leaders unavailable") else throw failure
+    }
+
+    override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult {
+        require(id.isNotBlank() && '/' !in id && '\\' !in id)
+        checkScope()
+        val url = base.newBuilder().apply {
+            listOf("api", "v1", "assistant", "directions", id, "notes").forEach(::addPathSegment)
+            pinnedManager?.let { setQueryParameter(ManagerQuery, it) }
+        }.build().withRequestManager()
+        val payload = buildJsonObject {
+            put("notes", notes)
+            put("notes_at", notesAt?.let(::JsonPrimitive) ?: JsonNull)
+        }.toString().toRequestBody("application/json".toMediaType())
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .apply { pinnedManager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
+            .put(payload).build()
+        return http.newCall(req).awaitResponse().use { response ->
+            checkScope()
+            val text = response.body?.string().orEmpty()
+            if (response.code == 409) {
+                val obj = runCatching { JsonCodec.parseToJsonElement(text).jsonObject }.getOrNull()
+                if ((obj?.get("code") as? JsonPrimitive)?.contentOrNull == "notes_changed") {
+                    val msg = (obj["error"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                        ?: "Direction notes changed elsewhere"
+                    val curNotes = (obj["notes"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val curAt = (obj["notes_at"] as? JsonPrimitive)?.contentOrNull
+                    throw DirectionNotesConflictException(msg, curNotes, curAt)
+                }
+            }
+            if (!response.isSuccessful) {
+                val parsed = runCatching { JsonCodec.parseToJsonElement(text).jsonObject }.getOrNull()
+                val msg = (parsed?.get("error") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                    ?: "HTTP ${response.code}"
+                val code = (parsed?.get("code") as? JsonPrimitive)?.contentOrNull
+                throw HubFailure(HubError.Protocol, msg, status = response.code, code = code)
+            }
+            val obj = if (text.isBlank()) buildJsonObject { } else JsonCodec.parseToJsonElement(text).jsonObject
+            JsonCodec.decodeFromJsonElement(obj)
+        }
+    }
+
+    override suspend fun repositories(): RepositoryCatalog = try {
+        JsonCodec.decodeFromJsonElement(assistant("GET", "repositories"))
+    } catch (failure: HubFailure) {
+        if (failure.status == 404 || failure.status == 405) throw GovernanceUnsupportedException("Repositories unavailable") else throw failure
+    }
+
+    override suspend fun repositoryProviders(): List<RepositoryProvider> = try {
+        assistant("GET", "repositories", "providers").list<RepositoryProvider>("providers")
+            .ifEmpty { DefaultRepositoryProviders }
+    } catch (failure: HubFailure) {
+        if (failure.status == 404 || failure.status == 405) DefaultRepositoryProviders else throw failure
+    }
+
+    override suspend fun previewRepository(url: String, provider: String): RepositoryPreview {
+        val body = buildJsonObject {
+            put("url", url.trim())
+            put("provider", provider.trim())
+        }
+        return JsonCodec.decodeFromJsonElement(assistant("POST", "repositories", "preview", body = body))
+    }
+
+    private fun repoId(id: String): String {
+        require(id.isNotBlank() && id != "." && id != ".." && '/' !in id && '\\' !in id)
+        return id
+    }
+
+    override suspend fun createRepository(input: RepositoryInput): RepositoryBinding =
+        JsonCodec.decodeFromJsonElement(assistant("POST", "repositories", body = input.toJson()).getValue("repository"))
+
+    override suspend fun updateRepository(id: String, input: RepositoryInput): RepositoryBinding =
+        JsonCodec.decodeFromJsonElement(assistant("PUT", "repositories", repoId(id), body = input.toJson()).getValue("repository"))
+
+    override suspend fun deleteRepository(id: String): RepositoryRemoval =
+        JsonCodec.decodeFromJsonElement(assistant("DELETE", "repositories", repoId(id)))
+
+    override suspend fun restoreRepository(id: String, receipt: String): RepositoryBinding {
+        require(receipt.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            assistant("POST", "repositories", repoId(id), "restore", body = buildJsonObject { put("receipt", receipt) })
+                .getValue("repository"),
+        )
     }
 
     companion object {

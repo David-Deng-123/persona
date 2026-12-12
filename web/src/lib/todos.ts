@@ -4,7 +4,7 @@ import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choic
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
-import type { TodoSummary } from "./todo-view-wire";
+import type { TodoSummary, TodoStillRunning } from "./todo-view-wire";
 import type {
   RepoGate as TodoRepoGate,
   TodoActiveBlocker,
@@ -27,6 +27,9 @@ import type { Route } from "./router";
 import { byTime } from "./times";
 import { serverWaitReason, stateName, waitName } from "./state-labels";
 import { usageLimitAgent } from "./usage-limit";
+
+/** Number of closed rows per manager in the web's initial list projection. */
+export const TODO_LIST_CLOSED_LIMIT = "20";
 
 export type TodoAgentSource = "manual" | "space" | "spawned" | "chat";
 
@@ -127,6 +130,31 @@ export interface TaskResultReport {
   reason?: string;
 }
 
+/** One `after` prerequisite to-do resolved at read time by the hub with its current title and completion state. */
+export interface PlanTaskPrerequisite {
+  todo_id: string;
+  title?: string;
+  done: boolean;
+}
+
+export type TodoDecisionLaterReceipt = string & { readonly __brand: "TodoDecisionLaterReceipt" };
+
+export interface TodoDecisionLater {
+  round_at: string;
+  later_until: string;
+  receipt: TodoDecisionLaterReceipt;
+}
+
+type DecisionRound = Pick<Todo, "ask" | "decision_review">;
+
+export function laterRound(todo: DecisionRound): string | undefined {
+  if (!todo.decision_review?.dismissal_id) return todo.ask?.asked_at ?? todo.decision_review?.review_at;
+}
+
+export function activeDecisionLater(todo: DecisionRound & Pick<Todo, "decision_later">): TodoDecisionLater | undefined {
+  if (todo.decision_later?.round_at === laterRound(todo)) return todo.decision_later;
+}
+
 export interface Todo {
   start_waiting?: boolean;
   /** Server-classified goal review; null clears it after a formal scope change. Older hubs omit it. */
@@ -164,6 +192,8 @@ export interface Todo {
   parent_title?: string;
   /** The direction (leader conversation) this to-do is grouped under (#14704); unset for none. */
   direction_id?: string;
+  /** Optional originating conversation linked to this to-do (1:N, supporting cross-direction rooms). */
+  conversation_id?: string;
   /** Server-resolved effective direction ID under todos_v2 (#16939); unset when ungrouped or on older hubs. */
   effective_direction_id?: string;
   /** Server-resolved effective direction display name under todos_v2 (#16939); unset when ungrouped or on older hubs. */
@@ -171,6 +201,8 @@ export interface Todo {
   after?: string[];
   /** Unmet prerequisite to-do IDs for a strict piece; an empty list means none, omission keeps legacy behavior. */
   prerequisite_blockers?: string[];
+  /** Server-resolved `after` prerequisite to-dos with current titles and completion status; omitted when none. */
+  prerequisites?: PlanTaskPrerequisite[];
   done_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -234,6 +266,13 @@ export interface Todo {
   ask?: TodoAsk;
   /** Current task-review decision, including a receipt-scoped dismissal; absent on older hubs. */
   decision_review?: { review_at: string; dismissal_id?: string };
+  /** Observation-only lifecycle projection from the same LifecycleRows source as the Overview digest. Read
+   *  model only: these clocks/state never close a to-do; absent on older hubs or stores without the projection. */
+  lifecycle_state?: string;
+  review_at?: string | null;
+  expires_at?: string | null;
+  last_reviewed_at?: string | null;
+  decision_later?: TodoDecisionLater;
   /** Nobody is working on it (#3618, docs/assistant/todos.md "Nobody is working on this"): every agent of this open
    *  to-do is gone and nothing brings one back. `reason`: `error` (closed after a model error), `offline` (its computer
    *  is not connected) or `closed`; `since` is when the hub first saw it. Unset otherwise, and from hubs before it. */
@@ -247,7 +286,7 @@ export interface Todo {
   restored_at?: string | null;
   someday_until?: string | null;
   /** The hub's view of the row (#10226, docs/assistant/todo-status-sop.md "The hub's view"): read only behind
-   *  Developing Persona's switches for now (features/todos/model). Unset from managers without `todo_view`. */
+   *  Developing Persona's switches for now (features/tasks/todo-view-gates.ts). Unset from managers without `todo_view`. */
   view?: TodoSummary;
   /** Server-computed weakest-link Target Repo delivery gate summary, populated only when todos_v2 === true (#15699). */
   repo_gate?: TodoRepoGate;
@@ -311,6 +350,18 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
+  /** Sanitized visual evidence supplied with a needs_user decision. */
+  visual_evidence?: {
+    screenshots?: {
+      label?: string;
+      caption?: string;
+      img_key?: string;
+      preview_url?: string;
+      image_url?: string;
+      /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
+      unavailable?: boolean;
+    }[];
+  };
 }
 
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
@@ -343,7 +394,7 @@ export function personalVerificationAsk(todo: Todo): TodoAsk | undefined {
 /** The open decision a supervisor raised for the owner through task_review. */
 export function taskReviewDecisionAsk(todo: Todo): TodoAsk | undefined {
   const ask = openAsk(todo);
-  return !todo.done_at && reviewState(todo) === "needs_user" && !decisionDismissed(todo) &&
+  return !todo.done_at && !activeDecisionLater(todo) && reviewState(todo) === "needs_user" && !decisionDismissed(todo) &&
     ask?.outcome === "decide" && !ask.questions?.length ? ask : undefined;
 }
 
@@ -512,7 +563,7 @@ export function acceptedAtRest(todo: Todo, status: TodoStatus): boolean {
 /** An undismissed decision only the owner can move reads Waiting for you, consistently with triage and the snapshot (#5732). */
 export function waitsForOwner(todo: Todo): boolean {
   const outcome = openAsk(todo)?.outcome;
-  return !todo.done_at && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
+  return !todo.done_at && !activeDecisionLater(todo) && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
 }
 
 /** The status a row draws its tone and mark from: Done for an accepted task at rest, else its own. */
@@ -1243,13 +1294,18 @@ export function confirmedTodoWrite<T extends TodoWriteDelta & { todo?: Todo }>(r
 }
 
 export async function updateTodo(id: string, patch: TodoPatch, manager?: string): Promise<Todo> {
+  return (await updateTodoReply(id, patch, manager)).todo;
+}
+
+/** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
+export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
   const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
     method: "PATCH",
     ...(manager && { headers: stampedHeaders(manager) }),
     json: patch,
   });
-  return confirmedTodoWrite(r, owner, manager);
+  return { todo: confirmedTodoWrite(r, owner, manager), stillRunning: r?.still_running };
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */

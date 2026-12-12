@@ -5,6 +5,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initI18n, t } from "../../i18n";
+import { togglePinnedConversation, unpinAllConversations } from "../../lib/conversation-pins";
+import { getState } from "../../lib/store";
+import type { Session } from "../../lib/types";
 import { AllChatsPopover } from "./AllChatsPopover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,6 +17,7 @@ let host: HTMLDivElement;
 let root: Root;
 let side: HTMLDivElement;
 let row: HTMLButtonElement;
+const assistantBefore = getState().assistant;
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -28,17 +33,36 @@ beforeEach(() => {
   row.getBoundingClientRect = () => DOMRect.fromRect({ x: 8, y: 300, width: 244, height: 32 });
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  getState().assistant = assistantBefore;
+  unpinAllConversations();
   host.remove();
   side.remove();
+  await initI18n("zh-Hans");
 });
 
 const panel = () => document.querySelector<HTMLElement>("[data-all-chats]");
+const options = (within = panel()) => [...within!.querySelectorAll('[role="option"]')];
+const input = () => panel()!.querySelector("input")!;
 
-function draw(open: boolean, onClose = vi.fn()) {
-  act(() => root.render(<AllChatsPopover open={open} onClose={onClose} anchor={open ? row : null} chats={[]} activeKey="" routeOf={() => ({ name: "history" })} />));
+function search(value: string) {
+  const field = input();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function draw(open: boolean, onClose = vi.fn(), chats: Session[] = []) {
+  act(() => root.render(<AllChatsPopover open={open} onClose={onClose} anchor={open ? row : null} chats={chats} activeKey="" routeOf={() => ({ name: "history" })} />));
   return onClose;
+}
+
+/** A conversation as the hub lists it, with only what a row reads. The times are set apart on purpose: the panel lists
+ *  them newest first, and equal times would leave the rows in whatever order the clock happened to give them. */
+function chat(id: string, title: string, extra: Partial<Session> = {}): Session {
+  return { machine_id: "m1", session_id: id, title, assistant: true, updated_at: "2026-12-01T10:00:00Z", ...extra } as Session;
 }
 
 describe("All Persona chats beside the sidebar", () => {
@@ -62,6 +86,72 @@ describe("All Persona chats beside the sidebar", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(row);
+  });
+
+  it("carries each row's state and what opened it, as the sidebar row beside it does (#25035)", () => {
+    draw(true, vi.fn(), [
+      chat("a", "群里的需求", { origin: "lark_agent", updated_at: "2026-12-01T10:03:00Z" }),
+      chat("b", "晨间简报", { origin: "task", state: "unread", updated_at: "2026-12-01T10:02:00Z" }),
+      chat("c", "给物业的报修邮件", { origin: "user", updated_at: "2026-12-01T10:01:00Z" }),
+    ]);
+    const rows = panel()!.querySelectorAll<HTMLElement>('[role="option"]');
+    expect(rows).toHaveLength(3);
+    // a state mark on every row, the grey dot where nothing is happening
+    expect([...rows].map((r) => r.querySelector(".status-mark")?.getAttribute("data-state"))).toEqual(["idle", "unread", "idle"]);
+    // the origin mark on the ones Persona opened by itself, none on the user's own
+    expect([...rows].map((r) => r.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark"))).toEqual(["lark_agent", "task", undefined]);
+  });
+
+  it("uses sidebar pin order ahead of date groups without duplicating chats", () => {
+    getState().assistant = { leaders: ["a", "b"] } as NonNullable<ReturnType<typeof getState>["assistant"]>;
+    togglePinnedConversation("c");
+    togglePinnedConversation("a");
+    draw(true, vi.fn(), [
+      chat("new", "Release notes", { updated_at: "2026-12-08T10:00:00Z" }),
+      chat("b", "Build updates", { updated_at: "2026-12-07T10:00:00Z" }),
+      chat("a", "Release checklist"),
+      chat("c", "Reading list"),
+    ]);
+    const groups = panel()!.querySelectorAll<HTMLElement>('[role="group"]');
+    expect(groups[0].getAttribute("aria-label")).toBe(t("sidebar.pinned"));
+    expect(options(groups[0]).map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Release checklist"), expect.stringContaining("Build updates"), expect.stringContaining("Reading list"),
+    ]);
+    expect(options()).toHaveLength(4);
+    expect(options().at(-1)?.textContent).toContain("Release notes");
+
+    search("RELEASE");
+    expect(options()).toHaveLength(2);
+    expect(options()[0].textContent).toContain("Release checklist");
+    expect(options()[1].textContent).toContain("Release notes");
+    search("notes");
+    expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.pinned"));
+  });
+
+  it.each([
+    ["en", "Search titles or last messages", "Clear search", "Pinned"],
+    ["zh-Hans", "搜索标题或最新消息", "清除搜索", "已置顶"],
+    ["ja", "タイトルや最後のメッセージを検索", "検索をクリア", "ピン留め済み"],
+  ])("localizes the %s search and pinned group and keeps focus when clearing", async (lang, placeholder, clear, pinned) => {
+    await initI18n(lang);
+    togglePinnedConversation("a");
+    const onClose = draw(true, vi.fn(), [chat("a", "Planning", { last_text: "Draft schedule" }), chat("b", "Reviews")]);
+    expect(input().placeholder).toBe(placeholder);
+    const clearButton = () => panel()!.querySelector<HTMLButtonElement>(`button[aria-label="${clear}"]`);
+    expect(clearButton()).toBeNull();
+    search("DRAFT");
+    expect(options()).toHaveLength(1);
+    expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(pinned);
+    search("no match");
+    expect(panel()?.textContent).toContain(t("sidebar.no_match"));
+    expect(panel()!.querySelector('[role="group"]')).toBeNull();
+    clearButton()!.focus();
+    act(() => clearButton()!.click());
+    expect(input().value).toBe("");
+    expect(document.activeElement).toBe(input());
+    expect(clearButton()).toBeNull();
+    expect(options()).toHaveLength(2);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("goes at once where exits do not play", () => {

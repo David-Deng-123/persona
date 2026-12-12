@@ -113,22 +113,22 @@ extension MarkdownUI.Theme {
     /// The reply's paragraph (also `personaBilingual`'s, with a block's translation under it).
     @MainActor static func personaParagraph(_ config: BlockConfiguration) -> some View {
         // Words a reading surface makes tappable for lookup (#10977, `textLookupSurface`); as they were elsewhere.
-        config.label.lookUpWords(config.content).runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
             .markdownMargin(top: 0, bottom: ReplyMetrics.paragraphBottom)
     }
 
     @MainActor static func personaHeading1(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
             .markdownTextStyle { FontWeight(.bold); FontSize(.em(ReplyMetrics.heading1.size)) }
     }
 
     @MainActor static func personaHeading2(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
     @MainActor static func personaHeading3(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
@@ -136,7 +136,7 @@ extension MarkdownUI.Theme {
     /// below the third level (the secondary level's size), semibold in the quieter ink, more space above than below.
     /// Its label is built as heading1–3's are: a modifier theirs gains (the style's run fonts, say) belongs here too.
     @MainActor static func minorHeading(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
             .markdownTextStyle {
                 FontWeight(.semibold)
                 FontSize(.em(ReplyMetrics.heading4.size))
@@ -316,10 +316,13 @@ struct UserBubble: View, Equatable {
     var branchSwitcher: BranchSwitcherState? = nil
     var onBranchPrev: (() -> Void)? = nil
     var onBranchNext: (() -> Void)? = nil
+    /// Where a card reply sits against its card (`CardReplyPlacement`, #24998).
+    var cardReplyPlace: CardReplyPlace? = nil
     /// Only the message itself: the chat page re-evaluates its body on every hub push, and without this every row on
     /// screen (and in the lazy list's buffer) ran its body again too (about 45 a push on a long Persona conversation).
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.item == b.item && a.external == b.external && a.opener == b.opener && a.branchSwitcher == b.branchSwitcher
+        a.item == b.item && a.external == b.external && a.opener == b.opener
+            && a.branchSwitcher == b.branchSwitcher && a.cardReplyPlace == b.cardReplyPlace
     }
     @Environment(\.openFile) private var openFile
     @Environment(\.loadImage) private var loadImage
@@ -333,42 +336,74 @@ struct UserBubble: View, Equatable {
         let parsed = (refs: d.refs, rest: d.text)
         let shown = d.shown
         let images = d.images
-        // What the user picked to go with it opens the bubble as quotes; the hub's own context folds above it.
-        let quotes = ContextRef.quotes(parsed.refs) ?? []
-        VStack(alignment: .trailing, spacing: Theme.Space.sm) {
-            if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
-            if !images.isEmpty, let loadImage {
-                AttachedImages(paths: images, load: loadImage.load)
-            }
-            if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
-            if !shown.isEmpty || !quotes.isEmpty {
-                UserBubbleGutterLayout {
-                    let fold = BubbleFoldKey(id: item.id)
-                    UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead, fold: fold)
-                        .messageLongPress(id: item.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
-                            UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead)
-                        }
+        let hasExternalSource = ChannelSource.possible(item.clientMsgID) || external != nil
+        let presentation = CardReplyPlacement.presentation(row: d, place: cardReplyPlace, hasExternalSource: hasExternalSource)
+        Group {
+            switch presentation {
+            case .attached(let source):
+                VStack(alignment: .leading, spacing: Theme.Space.sm) {
+                    CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: true, cardLineID: nil)
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
                 }
-            }
-            if let openFile { FileChips(paths: d.chips, open: openFile.open) }
-            // Came in from a channel (WeChat, the Feishu bot…): 「来自 微信」 under it; an extension opened the conversation
-            // with it: 「来自 飞书 /agent」.
-            if ChannelSource.possible(item.clientMsgID) {
-                ChannelSourceLine(clientMsgID: item.clientMsgID)
-            } else if let external {
-                ExternalSourceLine(source: external, opener: opener)
-            }
-            if d.cardSource != nil {
-                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .accessibilityIdentifier("assistant-card-source")
-            }
-            if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
-            if let branchSwitcher, let onBranchPrev, let onBranchNext {
-                BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .receipt(let source, let cardLineID):
+                VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+                    if !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
+                    if !images.isEmpty, let loadImage {
+                        AttachedImages(paths: images, load: loadImage.load)
+                    }
+                    if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
+                    if let openFile, !d.chips.isEmpty { FileChips(paths: d.chips, open: openFile.open) }
+                    CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: false, cardLineID: cardLineID)
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            case .bubble:
+                // What the user picked to go with it opens the bubble as quotes; the hub's own context folds above it.
+                let quotes = ContextRef.quotes(parsed.refs) ?? []
+                VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+                    if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: item.id) }
+                    if !images.isEmpty, let loadImage {
+                        AttachedImages(paths: images, load: loadImage.load)
+                    }
+                    if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
+                    if !shown.isEmpty || !quotes.isEmpty {
+                        UserBubbleGutterLayout {
+                            let fold = BubbleFoldKey(id: item.id)
+                            UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead, fold: fold)
+                                .environment(\.pressesLinks, d.pressesLinks) // #26211
+                                .messageLongPress(id: item.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
+                                    UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead)
+                                }
+                        }
+                    }
+                    if let openFile { FileChips(paths: d.chips, open: openFile.open) }
+                    // Came in from a channel (WeChat, the Feishu bot…): 「来自 微信」 under it; an extension opened the conversation
+                    // with it: 「来自 飞书 /agent」.
+                    if ChannelSource.possible(item.clientMsgID) {
+                        ChannelSourceLine(clientMsgID: item.clientMsgID)
+                    } else if let external {
+                        ExternalSourceLine(source: external, opener: opener)
+                    }
+                    if d.cardSource != nil {
+                        Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .accessibilityIdentifier("assistant-card-source")
+                    }
+                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                        BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .lookUpFiles(d.asked)
-        .frame(maxWidth: .infinity, alignment: .trailing)
         .messageActionBar(id: item.id, text: shown, isUser: true, date: item.ts, starItem: item)
     }
 }
@@ -508,13 +543,14 @@ struct PendingBubble: View {
     @Environment(\.chatPin) private var pin
 
     var body: some View {
-        let parsed = ContextRef.parse(msg.text)
+        let cardSource = AssistantActionSource.parse(msg.text)
+        let parsed = ContextRef.parse(cardSource?.text ?? msg.text)
         let shown = AttachedFile.parse(parsed.rest).rest
         let quotes = ContextRef.quotes(parsed.refs) ?? []
         let shouldRevealClock = msg.state == .sending && sendPhase != .processing
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
             if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "pending-" + msg.id.uuidString) }
-            let files = AttachedFile.parse(msg.text).files
+            let files = AttachedFile.parse(cardSource?.text ?? msg.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
             if !msg.images.isEmpty {
                 // The same block and viewer as the pictures the transcript has (`SentPhotos`), while it is being sent.
@@ -601,6 +637,10 @@ struct PendingBubble: View {
                     .accessibilityIdentifier("chat.editRetrySend")
                 }
             }
+            if cardSource != nil {
+                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityIdentifier("assistant-card-source")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         // The bar's last item on one only on this phone (#4626): what its mark's menu says, doing the same.
@@ -621,16 +661,19 @@ struct PendingBubble: View {
 
 /// One of your messages the assistant keeps after it could not go in (`Session.undelivered`, #10194): your bubble as a
 /// failed one looks (`PendingBubble`), with a line under it. Waiting: why, and that it goes by itself; its mark's menu
-/// offers Delete. Given up: why, with Retry and Delete. Shown on every device, from the chat's row.
+/// offers Delete. When blocked only by running background tasks (#25101), it shows the running tasks and offers the
+/// explicit owner action to stop them and send. Given up: why, with Retry and Delete. Shown on every device, from the chat's row.
 struct UndeliveredBubble: View {
     var message: UndeliveredMessage
     var canManage: Bool
     var retryDisabled = false
+    var stoppingBackground = false
     /// Rows inside the flipped chat `LazyVStack` omit row-level transitions so SwiftUI does not destabilize adjacent
     /// lazy row layout during scrolling.
     var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
+    var stopBackgroundAndSend: (() -> Void)? = nil
     @State private var confirmingDelete = false
     @Environment(\.rowMemoScope) private var memoScope
     @Environment(\.chatPin) private var pin
@@ -640,14 +683,17 @@ struct UndeliveredBubble: View {
     }
 
     var body: some View {
-        let parsed = ContextRef.parse(message.text)
+        let cardSource = AssistantActionSource.parse(message.text)
+        let parsed = ContextRef.parse(cardSource?.text ?? message.text)
         let shown = AttachedFile.parse(parsed.rest).rest
         let quotes = ContextRef.quotes(parsed.refs) ?? []
         let heldStatus = message.heldStatus
         let reason = message.error ?? String(localized: "The assistant could not start")
+        let backgroundBlocked = message.isBackgroundBlocked
+        let canStopBackground = backgroundBlocked && canManage && stopBackgroundAndSend != nil
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
             if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "undelivered-" + message.id) }
-            let files = AttachedFile.parse(message.text).files
+            let files = AttachedFile.parse(cardSource?.text ?? message.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
             UserBubbleGutterLayout {
                 let split = MessageComments.inBubble(shown)
@@ -659,6 +705,12 @@ struct UndeliveredBubble: View {
                         UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
                     }
                 Menu {
+                    if canStopBackground {
+                        Button(action: { stopBackgroundAndSend?() }) {
+                            Label("Stop background tasks and send", systemImage: Theme.Icon.interrupt)
+                        }
+                        .disabled(stoppingBackground)
+                    }
                     if message.canRetry {
                         Button(action: retry) { Label("Retry", systemImage: Theme.Icon.retry) }
                             .disabled(retryDisabled)
@@ -668,6 +720,9 @@ struct UndeliveredBubble: View {
                     Group {
                         if message.gaveUp {
                             ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
+                        } else if backgroundBlocked {
+                            ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
+                                .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
                         } else if message.isQueued {
                             ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(.secondary)
                                 .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
@@ -682,11 +737,15 @@ struct UndeliveredBubble: View {
                 }
                 .disabled(!canManage)
                 .accessibilityLabel(heldStatus != nil || message.deleteOnly == true ? Text(verbatim: heldStatus ?? reason) :
+                    backgroundBlocked ? Text(verbatim: message.backgroundBlockerLine()) :
                     message.isQueued ? Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes")) :
                     message.gaveUp ? Text("Not delivered. Retry or delete.") : Text("Not delivered yet. It will be sent automatically."))
                 // The menu's items as actions too (VoiceOver's Actions rotor, the Runtime CLI), as on PendingBubble.
                 .accessibilityActions {
                     if canManage {
+                        if canStopBackground && !stoppingBackground {
+                            Button("Stop background tasks and send") { stopBackgroundAndSend?() }
+                        }
                         if message.canRetry && !retryDisabled { Button("Retry", action: retry) }
                         Button("Delete", action: requestDelete)
                     }
@@ -697,6 +756,8 @@ struct UndeliveredBubble: View {
                     Text(verbatim: heldStatus).foregroundStyle(message.gaveUp ? Theme.danger : Theme.cautionText)
                 } else if message.deleteOnly == true {
                     Text(verbatim: reason).foregroundStyle(Theme.danger)
+                } else if backgroundBlocked {
+                    UndeliveredBackgroundStatus(message: message)
                 } else if message.isQueued {
                     Text(verbatim: message.error?.isEmpty == false ? message.error! : String(localized: "Queued — will send when the current work finishes"))
                         .foregroundStyle(.secondary)
@@ -708,8 +769,35 @@ struct UndeliveredBubble: View {
             }
             .font(Theme.Font.label)
             .multilineTextAlignment(.trailing)
+            if canStopBackground {
+                Button {
+                    Haptics.tap()
+                    stopBackgroundAndSend?()
+                } label: {
+                    HStack(spacing: Theme.Space.xs) {
+                        if stoppingBackground {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            ThemedIcon(Theme.Icon.interrupt)
+                                .font(Theme.Font.captionStrong)
+                        }
+                        Text("Stop background tasks and send")
+                            .font(Theme.Font.captionStrong)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .tapTargetHeight()
+                }
+                .themedButton()
+                .disabled(stoppingBackground)
+                .accessibilityIdentifier("chat.undelivered.stop-background.\(message.id)")
+            }
             if let n = message.images, n > 0 {
                 Text("Pictures: \(n)").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if cardSource != nil {
+                Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityIdentifier("assistant-card-source")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -721,6 +809,156 @@ struct UndeliveredBubble: View {
             Button("Cancel", role: .cancel) {}
         }
         .transition(animatesTransition ? .opacity : .identity)
+    }
+}
+
+/// Live-updating caution status text under a queued bubble blocked by running background tasks (#25101).
+private struct UndeliveredBackgroundStatus: View {
+    var message: UndeliveredMessage
+
+    var body: some View {
+        if message.hasBlockingTaskStartTimes {
+            VisibleTimelineView(interval: 60) { now in
+                Text(verbatim: message.backgroundBlockerLine(now: now))
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(verbatim: message.backgroundBlockerLine())
+                .foregroundStyle(Theme.cautionText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Composer banner shown when a queued assistant message is waiting on running background tasks (#25101).
+/// Reads only `model.session(key)` unless a background-blocked kept message is present (P5).
+struct BackgroundTasksBlockerBanner: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+
+    private var blockedMessage: UndeliveredMessage? {
+        guard let list = model.session(key)?.undelivered, list.contains(where: \.isBackgroundBlocked) else { return nil }
+        let chat = model.existingChat(key)
+        let landed: [String] = chat?.items.compactMap(\.clientMsgID) ?? []
+        let pendingIDs: [String] = (chat?.pending ?? []).map(\.id.uuidString)
+        let arrivingIDs: [String] = (chat?.arriving ?? []).map(\.id.uuidString)
+        let shown = UndeliveredMessage.shown(list, landed: landed, drawn: pendingIDs + arrivingIDs)
+        return UndeliveredMessage.backgroundBlockedMessage(in: shown)
+    }
+
+    var body: some View {
+        if let blocked = blockedMessage {
+            BackgroundTasksBlockerCard(
+                message: blocked,
+                stopping: model.isStoppingBackgroundUndelivered(key),
+                refusal: model.stopBackgroundUndeliveredError(key)
+            ) {
+                Task { await model.stopBackgroundTasksAndSend(key, blocked.id) }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// Presentation card for a background-task-blocked queued message above the composer (#25101).
+struct BackgroundTasksBlockerCard: View {
+    var message: UndeliveredMessage
+    var stopping: Bool = false
+    var refusal: String? = nil
+    var onStopAndSend: () -> Void
+
+    var body: some View {
+        if message.hasBlockingTaskStartTimes {
+            VisibleTimelineView(interval: 60) { now in
+                card(now: now)
+            }
+        } else {
+            card(now: .now)
+        }
+    }
+
+    private func card(now: Date) -> some View {
+        let items = message.backgroundTaskDisplayItems(now: now)
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                ThemedIcon(Theme.Icon.backgroundTask)
+                    .font(Theme.Font.captionStrong)
+                    .foregroundStyle(Theme.cautionText)
+                    .accessibilityHidden(true)
+                Text(verbatim: message.backgroundBlockerHeadline())
+                    .font(Theme.Font.captionStrong)
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            if !items.rows.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    ForEach(Array(items.rows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                            Text(verbatim: row.title)
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Theme.Space.s)
+                            if let running = row.runningText {
+                                Text(verbatim: running)
+                                    .font(Theme.Font.label.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                    if items.overflowCount > 0 {
+                        Text(verbatim: UndeliveredMessage.backgroundTasksOverflowText(items.overflowCount))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let footer = message.backgroundBlockerFooter() {
+                Text(verbatim: footer)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let refusal, !refusal.isEmpty {
+                Text(verbatim: refusal)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.delivery.background-tasks.error")
+            }
+            Button {
+                Haptics.tap()
+                onStopAndSend()
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    if stopping {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        ThemedIcon(Theme.Icon.interrupt)
+                            .font(Theme.Font.captionStrong)
+                    }
+                    Text("Stop background tasks and send")
+                        .font(Theme.Font.captionStrong)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .tapTargetHeight()
+            }
+            .themedButton()
+            .disabled(stopping)
+            .accessibilityIdentifier("chat.delivery.stop-background.\(message.id)")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(tint: Theme.softTint(Theme.caution), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.delivery.background-tasks")
     }
 }
 
@@ -876,14 +1114,15 @@ struct AssistantText: View, Equatable {
         let d = RowMemo.assistant(RowMemo.key(memoScope, item.id)) { _ in AssistantRowText(item.text ?? "") } // once per message
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
             answer(d)
+                .environment(\.pressesLinks, d.pressesLinks) // a long press on a link shows its address (#26211)
                 .task(id: item.id) { await Self.preloadLinks(item) }
                 .contentShape(.rect)
                 // A boxed answer is lifted in its own box, a bare one on a card.
                 .messageLongPress(id: item.id, card: !boxed) { answer(d) }
             if let openFile {
-                // Documents as cards with their first page (#1543), the rest as chips.
-                FileChips(paths: d.chips, open: openFile.open)
-                DocumentCards(paths: d.files.filter(DocumentCards.isDocument), open: openFile.open)
+                // Pictures as thumbnails, documents as cards with their first page (#1543), the rest as chips; the files
+                // other than pictures folded past one (#25541).
+                ReplyFileRows(chips: d.chips, documents: d.files.filter(DocumentCards.isDocument), open: openFile.open)
             }
             PortChips(text: item.text ?? "")
         }
@@ -918,8 +1157,16 @@ private struct QuietMarkdown: ViewModifier {
 
 struct CopyButton: View {
     var text: String
+    var asMarkdown = false
     var body: some View {
-        Button { UIPasteboard.general.string = text; Haptics.success() } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
+        Button {
+            if asMarkdown {
+                RichClipboard.copyMarkdown(text)
+            } else {
+                UIPasteboard.general.string = text
+            }
+            Haptics.success()
+        } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
         ShareLink(item: text) { Label("Share", systemImage: Theme.Icon.share) }
     }
 }
@@ -954,7 +1201,7 @@ struct ThinkingRow: View {
                         .font(Theme.Font.label)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.label).rotationEffect(.degrees(open ? 90 : 0))
+                    DisclosureChevron(open: open).font(Theme.Font.label)
                 }
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, compact ? 10 : 0)
@@ -1031,9 +1278,17 @@ nonisolated enum ModeChangeWords {
     }
 
     static func who(_ c: APIClient.ModeChange) -> String {
-        if c.actorKind == "hub" { return String(localized: "The hub [mode change]") }
+        if c.actorKind == "hub" { return spacedBeforeChinese(String(localized: "The hub [mode change]")) }
         let name = c.deviceName?.trimmingCharacters(in: .whitespaces) ?? ""
-        return name.isEmpty ? String(localized: "A device [mode change]") : name
+        return spacedBeforeChinese(name.isEmpty ? String(localized: "A device [mode change]") : name)
+    }
+
+    /// Chinese puts no space after the name in these lines (「Persona 服务器把…」); a name that ends in a Latin letter or a
+    /// digit keeps one before the Chinese that follows (「MacBook 把…」). English and Japanese word their own spacing.
+    static func spacedBeforeChinese(_ name: String, language: String = LanguageStore.shared.launched) -> String {
+        guard language.hasPrefix("zh"), let last = name.unicodeScalars.last, last.isASCII,
+              CharacterSet.alphanumerics.contains(last) else { return name }
+        return name + " "
     }
 
     static func why(_ code: String?) -> String? {
@@ -1151,7 +1406,7 @@ struct CompactDivider: View {
                     rule
                     HStack(spacing: Theme.Space.xs) {
                         Text(title).lineLimit(1)
-                        ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand).font(Theme.Font.caption)
+                        DisclosureChevron(open: open).font(Theme.Font.caption)
                     }
                     .font(Theme.Font.label)
                     .foregroundStyle(.secondary)
@@ -1190,6 +1445,9 @@ struct NoticeRow: View {
     @Environment(\.openTools) private var openTools
     @State private var expandedHere = false
     private var expanded: Bool { openTools?.isOpen("notice-" + item.id) ?? expandedHere }
+    /// The long notice's height cut to four lines, and its whole height: the fold shows only when they differ.
+    @State private var cutHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
     @Environment(\.chatPin) private var pin
 
     var body: some View {
@@ -1202,27 +1460,38 @@ struct NoticeRow: View {
     /// gray text, screens tall (a local command's output): it is a left-aligned box of a few lines instead.
     static func isShort(_ s: String) -> Bool { !s.contains("\n") && s.count <= 60 }
 
+    /// A long notice cut to four lines, with the shared Full Text fold under it only when the words run past them
+    /// (3.10.1 `.full`, #23900): the box used to open on a tap with nothing saying it would.
     private var long: some View {
-        Button {
-            toggleInPlace(pin, "notice-" + item.id, animation: Theme.Motion.state, closing: expanded) {
-                if let openTools { openTools.set("notice-" + item.id, !expanded) } else { expandedHere.toggle() }
-            }
-        } label: {
-            HStack(alignment: .top, spacing: Theme.Space.s) {
-                ThemedIcon(Theme.Icon.info).font(Theme.Font.label).foregroundStyle(.tertiary)
+        HStack(alignment: .top, spacing: Theme.Space.s) {
+            ThemedIcon(Theme.Icon.info).font(Theme.Font.label).foregroundStyle(.tertiary)
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(item.text ?? "")
                     .font(Theme.Font.label)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .lineLimit(expanded ? nil : 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in if !expanded { cutHeight = h } }
+                    .background(alignment: .top) {
+                        Text(item.text ?? "")
+                            .font(Theme.Font.label)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                    }
+                if fullHeight > cutHeight + 1 || expanded {
+                    FoldToggle(open: expanded, prefix: "notice") {
+                        toggleInPlace(pin, "notice-" + item.id, animation: Theme.Motion.state, closing: expanded) {
+                            if let openTools { openTools.set("notice-" + item.id, !expanded) } else { expandedHere.toggle() }
+                        }
+                    }
+                }
             }
-            .padding(.horizontal, Theme.Space.m)
-            .padding(.vertical, Theme.Space.s)
-            .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .chatPinned("notice-" + item.id)
         .contextMenu { CopyButton(text: item.text ?? "") }
     }
@@ -1311,7 +1580,7 @@ struct RecapCard: View {
                 ThemedIcon("arrow.uturn.backward.circle.fill").foregroundStyle(Theme.accent)
                 Text("While You Were Away").lineLimit(1)
                 if items.count > 1 { Text("· \(items.count)×").lineLimit(1) }
-                if let ts = newest.ts, ts.isMeaningful { Text("· " + Fmt.relative(ts)).lineLimit(1) }
+                if let ts = newest.ts, ts.isMeaningful { Text("· " + WhenText.text(of: ts)).lineLimit(1) }
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong)
             }
             .font(Theme.Font.caption)
@@ -1323,7 +1592,7 @@ struct RecapCard: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu { CopyButton(text: newest.text ?? "") }
+        .contextMenu { CopyButton(text: newest.text ?? "", asMarkdown: true) }
         .accessibilityLabel(items.count > 1 ? String(localized: "\(items.count) recaps while you were away, tap to view") : String(localized: "Recap while you were away, tap to view"))
         .sheet(isPresented: $open) { RecapDrawer(items: items) }
         #if DEBUG
@@ -1351,7 +1620,7 @@ struct RecapStrip: View {
                         ThemedIcon("arrow.uturn.backward.circle.fill").foregroundStyle(Theme.accent)
                         Text("While You Were Away").font(Theme.Font.captionStrong).lineLimit(1)
                         if let ts = item.ts, ts.isMeaningful {
-                            Text("· " + Fmt.relative(ts)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("· " + WhenText.text(of: ts)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         ThemedIcon(Theme.Icon.close).font(Theme.Font.labelHeavy).foregroundStyle(.tertiary)
@@ -1371,7 +1640,7 @@ struct RecapStrip: View {
             .contentShape(.rect(cornerRadius: Theme.Radius.card))
         }
         .buttonStyle(.plain)
-        .contextMenu { CopyButton(text: item.text ?? "") }
+        .contextMenu { CopyButton(text: item.text ?? "", asMarkdown: true) }
         .accessibilityLabel(String(localized: "Recap while you were away: \(recap). Tap to close"))
         .accessibilityIdentifier("chat.recapStrip")
     }
@@ -1385,7 +1654,7 @@ struct RecapDrawer: View {
 
     /// When a recap was written; the newest of several says so.
     private static func written(_ ts: Date, latest: Bool) -> String {
-        let when = Fmt.relative(ts)
+        let when = WhenText.text(of: ts)
         return latest ? String(localized: "Latest · Written \(when)") : String(localized: "Written \(when)")
     }
 
@@ -1421,22 +1690,33 @@ struct RecapDrawer: View {
     }
 }
 
+/// Settings › Appearance › Reply Animation (#26224), on by default: the web's "Reply animation" (`web/src/ui/stream/motion.ts`).
+/// A streaming reply is revealed word by word while it is on and the system's Reduce Motion is off; otherwise it shows
+/// as it arrives (docs/lessons/ios.md: Reduce Motion means still, not slower).
+nonisolated enum ReplyMotion {
+    static let enabledKey = "ui.replyMotion"
+}
+
 /// The assistant's answer while it is still being generated, with a caret after its words (`StreamTail`).
 struct StreamingText: View {
     var text: String
     /// The stream is over (`ChatStore.liveDone`): the whole text at once.
     var done = false
-    /// What of `text` is shown, a few characters a frame (`StreamReveal`, #6651): read only by this view, so the frames
+    /// What of `text` is shown, a few words a frame (`StreamReveal`, #6651): read only by this view, so the frames
     /// redraw the reply and nothing around it.
     @State private var reveal = StreamRevealClock()
+    @StoredValue(ReplyMotion.enabledKey) private var replyMotion = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("StreamingText")
         #endif
-        StreamingMarkdown(text: done ? text : reveal.shown(of: text))
-            .onChange(of: text, initial: true) { _, new in reveal.receive(new) }
+        let reveals = replyMotion && !reduceMotion
+        StreamingMarkdown(text: done || !reveals ? text : reveal.shown(of: text))
+            .onChange(of: text, initial: true) { _, new in reveal.receive(new, revealing: reveals) }
             .onChange(of: done) { _, done in if done { reveal.finish() } }
+            .onChange(of: reveals) { _, on in if !on { reveal.finish() } }
             .onAppear { reveal.resume() }
             .onDisappear { reveal.stop() }
     }
@@ -1490,7 +1770,14 @@ final class StreamRevealClock {
         return text.hasPrefix(shown) ? String(shown) : text
     }
 
-    func receive(_ text: String) {
+    /// `revealing` false (Reply Animation off, Reduce Motion): the text shows as it arrives; the reveal is kept caught
+    /// up with it, so one turned on mid-reply goes on from there.
+    func receive(_ text: String, revealing: Bool = true) {
+        guard revealing else {
+            reveal = StreamReveal(text)
+            reveal?.finish()
+            return stop()
+        }
         let now = CACurrentMediaTime()
         if reveal == nil { reveal = StreamReveal(text) } else { reveal?.receive(text, at: now) }
         revision &+= 1
@@ -1583,6 +1870,15 @@ nonisolated enum WebLinks {
     /// The web links in a message, in order (memoized: rows ask on every appearance). Same rule as the links drawn
     /// in the message (`Links`).
     static func find(in text: String) -> [URL] { memo(text) { Links.find(in: $0) } }
+
+    /// Where they are, in UTF-16 offsets (`Links.scan`, memoized): your own bubble's links (#26211, `PathText`).
+    static func spans(in text: String) -> [Span] { spansMemo(text) { Links.scan($0).map { Span(range: $0.range, url: $0.url) } } }
+    private static let spansMemo = TextMemo<[Span]>()
+
+    struct Span: Equatable {
+        var range: NSRange
+        var url: URL
+    }
 }
 
 
@@ -1714,7 +2010,10 @@ nonisolated struct AssistantRowText {
     /// The chips under the answer: the files it names that are not linked in its words (in code blocks, past the
     /// limit) and its pictures, videos and sounds; documents aside (their cards).
     let chips: [String]
+    /// It has a web link: its blocks read where their links are, for a long press on one (#26211, `pressableLinks`).
+    let pressesLinks: Bool
     init(_ text: String) {
+        pressesLinks = !Links.scan(text).isEmpty
         // Steps that go on at "5." under a line of text are a list (`ReplyBreaks`, #2088); bold next to CJK punctuation
         // closes (`CJKEmphasis`, #3863); links end where `Links` says, not at the next space; formulas as pictures.
         let source = Links.markdown(MathMarkdown.rewrite(CJKEmphasis.apply(InlineCodeGap.apply(ReplyImages.apply(ReplyBreaks.apply(text))))))
@@ -1753,6 +2052,8 @@ nonisolated struct UserRowText {
     let asked: [String]
     /// A side conversation's note for the Agent ("" with only the marker), or nil: the line under the bubble (#24294).
     let side: String?
+    /// Its words have a web link: drawn as a link, and a long press on it shows its address (#26211).
+    let pressesLinks: Bool
     init(_ raw: String) {
         let source = AssistantActionSource.parse(raw)
         cardSource = source
@@ -1769,6 +2070,7 @@ nonisolated struct UserRowText {
         let split = MessageComments.inBubble(shown)
         let words = split?.rest ?? shown
         self.words = words
+        pressesLinks = !Links.scan(words).isEmpty
         comments = split?.comments ?? []
         lead = split?.quote
         let images = UserBubble.imagePaths(parsed.rest)

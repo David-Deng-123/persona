@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -79,6 +80,7 @@ func todoAskCases(t *testing.T) []todoAskCase {
 type askScene struct {
 	s      *Service
 	f      *fakeHub
+	db     *db.DB
 	row    string            // the to-do whose row the path names
 	values map[string]string // the fixture's made-up values → the hub's
 	own    string            // the id of the ask that waits, as the row lists it
@@ -92,15 +94,10 @@ func (sc askScene) put(text string) string {
 	return text
 }
 
-// ryokanDecision is a complete needs_user review, the fixtures' "Which ryokan?", which can be undone.
-func ryokanDecision() map[string]any {
-	return map[string]any{"verdict": "needs_user", "why_owner": "priority", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
-		"options": []map[string]string{
-			{"label": "Ryokan Hanami", "leads_to": "Four minutes from Gion, with a late check-in"},
-			{"label": "Kaede", "leads_to": "The cheapest, twenty minutes out"},
-			{"label": "Tsuki", "leads_to": "The quietest, at the top of the budget"},
-		},
-		"cost_of_waiting": "Rooms for that weekend sell out"}
+func storeCannotAskState(t *testing.T, database *db.DB, id string, at time.Time) {
+	storeTodoViewState(t, database, id, db.TodoStateRecord{
+		Lifecycle: "open", ExecutionState: "waiting_owner", AskID: projection.DecisionAskID(at), CanWait: new(false),
+	})
 }
 
 // todoAskScene sets up what state names (spec/fixtures/todo-asks/README.md "States").
@@ -114,8 +111,9 @@ func todoAskScene(t *testing.T, state string) askScene {
 		sc.own = askRetryPrefix + sc.values[fixtureRound]
 		return sc
 	}
-	s, f, todo := newDecisionAnswerServiceOn(t, todoTestDB(t))
-	sc := askScene{s: s, f: f, row: todo.ID, values: map[string]string{}}
+	database := todoTestDB(t)
+	s, f, todo := newDecisionAnswerServiceOn(t, database)
+	sc := askScene{s: s, f: f, db: database, row: todo.ID, values: map[string]string{}}
 	if state == "cannot" {
 		setTodosV2Enabled(t, s, false)
 		if _, err := s.acceptAskLocked(todo.ID); err != nil { // the book is read before it is written
@@ -127,6 +125,7 @@ func todoAskScene(t *testing.T, state string) askScene {
 			Reason: "The ryokan takes no bookings from abroad"}
 		s.saveAcceptLocked(ctx)
 		s.accept.mu.Unlock()
+		storeCannotAskState(t, database, todo.ID, asked)
 		sc.values[fixtureRound] = viewRound(t, s, todo.ID, askDecisionPrefix)
 		sc.own = askDecisionPrefix + sc.values[fixtureRound]
 		return sc
@@ -283,8 +282,8 @@ func TestTodoAskAnswersOnce(t *testing.T) {
 	}
 }
 
-// The conversation route keeps its guards: words for another conversation's task are 409 route_no_task, and words
-// no Agent can receive still take nothing there (the asks route records them), as before the asks route.
+// The conversation route keeps its conversation guard (409 route_no_task for another conversation), while a decision
+// answer with no live Agent is recorded before delivery and handed to the supervisor (#24952).
 func TestConversationRouteAnswerUnchanged(t *testing.T) {
 	sc := todoAskScene(t, "decision")
 	post := func(conversation string) *httptest.ResponseRecorder {
@@ -298,12 +297,20 @@ func TestConversationRouteAnswerUnchanged(t *testing.T) {
 		t.Fatalf("another conversation: %d %s", rec.Code, rec.Body)
 	}
 	sc.f.setSessions("box")
-	if rec := post("conv1"); rec.Code != http.StatusConflict {
+	sc.s.stopSuperviseTimers()
+	sent := len(sentToAgent(sc.f))
+	if rec := post("conv1"); rec.Code != http.StatusOK {
 		t.Fatalf("no Agent: %d %s", rec.Code, rec.Body)
 	}
 	rows, err := sc.s.todoDB().ListTodoDecisions(context.Background(), sc.row, true)
-	if err != nil || len(rows) != 0 || !slices.Contains(rowAsks(t, sc.s, sc.row), "todo:decision@"+sc.values[fixtureRound]) {
-		t.Fatalf("the conversation route took words no Agent received: %+v, %v", rows, err)
+	got := askOf(sc.s, sc.row)
+	if err != nil || len(rows) != 1 || rows[0].Choice != "Hanami" || len(sentToAgent(sc.f)) != sent ||
+		got == nil || got.Answer == nil || got.Answer.Delivery != decisionAnswerNone ||
+		slices.Contains(rowAsks(t, sc.s, sc.row), "todo:decision@"+sc.values[fixtureRound]) {
+		t.Fatalf("no-Agent conversation decision answer: rows=%+v err=%v ask=%+v", rows, err, got)
+	}
+	if !slices.ContainsFunc(pendingFor(sc.s, sc.row), func(g superviseSignal) bool { return g.Kind == sigIdle && strings.Contains(g.Detail, "Hanami") }) {
+		t.Fatalf("supervisor handoff missing: %+v", pendingFor(sc.s, sc.row))
 	}
 	drainAskScene(t, sc.s)
 }
@@ -434,10 +441,12 @@ func TestTodoAskDeclineCannotWithReview(t *testing.T) {
 	s := sc.s
 	setTodosV2Enabled(t, s, false)
 	s.accept.mu.Lock()
-	s.accept.asks[sc.row] = &acceptAsk{Conclusion: true, Outcome: outcomeCannot, NoCard: true, AskedAt: time.Now().UTC(),
+	asked := time.Now().UTC()
+	s.accept.asks[sc.row] = &acceptAsk{Conclusion: true, Outcome: outcomeCannot, NoCard: true, AskedAt: asked,
 		Reason: "The ryokan takes no bookings from abroad"}
 	s.saveAcceptLocked(context.Background())
 	s.accept.mu.Unlock()
+	storeCannotAskState(t, sc.db, sc.row, asked)
 	own := askDecisionPrefix + viewRound(t, s, sc.row, askDecisionPrefix)
 	if own == sc.own {
 		t.Fatalf("the row still lists the decision's ask %s", own)
@@ -609,6 +618,7 @@ func TestTodoAskAnswerErrorCodes(t *testing.T) {
 		{fmt.Errorf("%w: %w", errAcceptStore, context.DeadlineExceeded), http.StatusServiceUnavailable, "", "none"},
 		{errAskStale, http.StatusConflict, "ask_stale", "none"},
 		{errNotDeclinable, http.StatusConflict, "not_declinable", "none"},
+		{errAnswerRecorded(&acceptAsk{Answer: &decisionAnswerReceipt{Choice: "Kaede"}}), http.StatusConflict, "answer_recorded", "none"},
 		{errAnswerNeeded, http.StatusBadRequest, "", "none"},
 		{db.ErrTodoNotFound, http.StatusNotFound, "todo_not_found", "none"},
 		{errors.New("the link dropped"), http.StatusBadGateway, "accept_not_taken", "none"},

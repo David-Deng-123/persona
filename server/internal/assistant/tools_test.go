@@ -856,6 +856,7 @@ func TestAgentStartUnknownLinksDelayedCreationIDAfterTaskClosed(t *testing.T) {
 func TestAgentStartDelayedCreationKeepsOriginalRun(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		t.Run(fmt.Sprintf("retried=%t", retry), func(t *testing.T) {
+			agentStartTimeoutOf(t, agentStartTimeout) // the start's own wait; the pause before adopting's second list 5 ms
 			ctx := t.Context()
 			database := taskRecoveryDatabase(t)
 			s, f := newQuietServiceOn(t, database)
@@ -879,7 +880,7 @@ func TestAgentStartDelayedCreationKeepsOriginalRun(t *testing.T) {
 			}
 			store := &slowAutoLink{DB: database, started: make(chan struct{}, 1), release: make(chan struct{}), finished: make(chan bool, 1)}
 			close(store.release)
-			again, _ := restartedOn(t, store)
+			again, _ := restartedOn(t, overrideDB(store.DB, store))
 			if err := again.ensureTodosLoaded(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -1040,6 +1041,7 @@ func TestAgentStartConfirmationWithdrawsDrainingStartUnknown(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	presenceTimes(t, 0, 0)
 	ownerTurnTimes(t, 0, 0)
+	quiesceRelaysBeforeRestore(t, s)
 	todo, err := s.createTodo(context.Background(), "Confirm during a send", "", "conv1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1057,11 +1059,7 @@ func TestAgentStartConfirmationWithdrawsDrainingStartUnknown(t *testing.T) {
 	setHub(s, hub)
 	idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	s.drainRelays("server", []proto.Session{idle})
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("the queue head did not enter its first send")
-	}
+	recvWithin(t, started, time.Second, "the queue head did not enter its first send")
 	if text := <-hub.attempts; !strings.Contains(text, "stale unknown start") {
 		t.Fatalf("the first send fixture = %q", text)
 	}
@@ -1072,7 +1070,7 @@ func TestAgentStartConfirmationWithdrawsDrainingStartUnknown(t *testing.T) {
 	waitFor(t, "the failed first send to settle", func() bool { return !drainingNow(s, "conv1") })
 	simulateSupervisionRestart(t, s)
 	s.drainRelays("server", []proto.Session{idle})
-	waitFor(t, "the withdrawn head to leave the queue", func() bool { return s.queuedFor("conv1") == 0 })
+	waitFor(t, "the withdrawn head to leave the queue", func() bool { return s.queuedFor("conv1") == 0 && drainFinished(s, "conv1") })
 	s.superviseTimes = superviseTimings{gather: 1, every: 1, urgent: 1}
 	s.sendDigest(context.Background())
 	select {
@@ -1148,9 +1146,7 @@ func TestAgentStartConfirmationAcknowledgesOtherSignalsAfterSuccessfulHead(t *te
 					s.relays.doubted = nil // a real process restart loses the in-memory doubt book too
 					s.relays.mu.Unlock()
 				}
-				f.mu.Lock()
-				f.items = append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: sent, TS: time.Now()})
-				f.mu.Unlock()
+				f.setItems(append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: sent, TS: time.Now()})...)
 				s.drainRelays("server", []proto.Session{idle})
 				waitFor(t, "the landed withdrawn head to leave the queue", func() bool { return s.queuedFor("conv1") == 0 })
 			}
@@ -1194,12 +1190,12 @@ func TestAgentStartDefiniteFailuresStayErrors(t *testing.T) {
 // definite failure. This is the release-side control for the detached failure write above.
 func TestAgentStartCallerCancellationKeepsUnknownResultNeutral(t *testing.T) {
 	s, f := newQuietServiceOn(t, todoTestDB(t))
-	// The bound running out is what makes the start unknown here (the fake never answers, and the detached start
-	// outlives the caller's cancel). It also covers the reads before the node is asked, the model configuration from
-	// Postgres among them: one second was not always enough for those on a loaded machine (#14159).
+	// The bound covers the reads before the node is asked, the model configuration from Postgres among them (one second
+	// was not always enough on a loaded machine, #14159). Nothing waits it out: the node's answer, after the caller's
+	// cancel, is the bound running out (DeadlineExceeded), as for a detached start that outlived the cancel.
 	agentStartTimeoutOf(t, 3*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
-	f.slowStart = true
+	f.failStart = context.DeadlineExceeded
 	f.onStart = func(*fakeHub, map[string]any) { cancel() }
 	res, err := s.runTool(ctx, "server", "conv1", "agent_start",
 		json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"check CI"}`))
@@ -1340,6 +1336,7 @@ func TestSendDeadlineBeforeDispatch(t *testing.T) {
 
 // The adoption filter: new, hub-started, non-assistant, same launcher and directory, fresh sign of life.
 func TestAdoptStartedSessionFilters(t *testing.T) {
+	shortAgentStartTimeout(t) // each session it does not adopt waits out the pause before a second list
 	s, f := newTaskService(t)
 	now := time.Now().UTC()
 	mk := func(id string, fn func(*proto.Session)) proto.Session {
@@ -1383,6 +1380,54 @@ func TestAdoptStartedSessionFilters(t *testing.T) {
 	f.setSessions("box", mk("new", func(*proto.Session) {}))
 	if _, ok := s.adoptStartedSession(context.Background(), dev, "claude-code", "/code/app", "", nil); ok {
 		t.Fatal("adoption happened without a pre-start snapshot")
+	}
+}
+
+func TestParseAskUserQuestionBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, bodyJSON, format, wantBody, wantFormat, wantError string
+	}{
+		{name: "omitted"},
+		{name: "plain", bodyJSON: `"A draft\nSecond line."`, format: " plain ", wantBody: "A draft\nSecond line."},
+		{name: "markdown", bodyJSON: `"**A draft**"`, format: " markdown\t", wantBody: "**A draft**", wantFormat: "markdown"},
+		{name: "other format", bodyJSON: `"<b>A draft</b>"`, format: "html", wantBody: "<b>A draft</b>"},
+		{name: "literal escape", bodyJSON: `"Example: \\u0000"`, wantBody: `Example: \u0000`},
+		{name: "paired surrogate", bodyJSON: `"\ud83d\ude80"`, wantBody: "\U0001f680"},
+		{name: "replacement character", bodyJSON: `"\ufffd"`, wantBody: "\ufffd"},
+		{name: "invalid UTF-8", bodyJSON: "\"\xff\"", wantError: "UTF-8"},
+		{name: "NUL", bodyJSON: `"A\u0000draft"`, wantError: "NUL"},
+		{name: "unpaired high surrogate", bodyJSON: `"\ud83dA"`, wantError: "paired UTF-16"},
+		{name: "unpaired low surrogate", bodyJSON: `"\ude80"`, wantError: "paired UTF-16"},
+		{name: "wrong type", bodyJSON: `42`, wantError: "body"},
+		{name: "byte limit", bodyJSON: "\"" + strings.Repeat("\u00e9", 8192) + "\"", wantBody: strings.Repeat("\u00e9", 8192)},
+		{name: "above byte limit", bodyJSON: "\"" + strings.Repeat("\u00e9", 8192) + "x\"", wantError: "16384 UTF-8 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := ""
+			if tc.bodyJSON != "" {
+				body = `,"body":` + tc.bodyJSON
+			}
+			format, err := json.Marshal(tc.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := json.RawMessage(`{"why_owner":"priority","questions":[{"question":"Review the draft?"` + body +
+				`,"body_format":` + string(format) + `}]}`)
+			got, _, _, err := parseAskUserArgs(args, time.Now())
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("parse error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := got.Questions[0]
+			if q.Question != "Review the draft?" || q.Body != tc.wantBody || q.BodyFormat != tc.wantFormat {
+				t.Fatalf("question = %q, body length = %d, format = %q", q.Question, len(q.Body), q.BodyFormat)
+			}
+		})
 	}
 }
 

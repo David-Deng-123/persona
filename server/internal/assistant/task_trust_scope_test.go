@@ -165,8 +165,9 @@ func TestTaskTrustSettingsTool(t *testing.T) {
 			}
 		}()
 	}
-	if out, _ := tool(`{"action":"list"}`); !strings.Contains(out, "- tasks.trust (") {
-		t.Fatalf("list does not offer tasks.trust:\n%s", out)
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
+	if out, _ := tool(`{"action":"list","category":"tasks"}`); !strings.Contains(out, "- tasks.trust [tasks] (") {
+		t.Fatalf("the tasks category does not offer tasks.trust:\n%s", out)
 	}
 	if out, isErr := tool(`{"action":"get","key":"tasks.trust"}`); isErr || !strings.Contains(out, "No kind of task is remembered") {
 		t.Fatalf("get, empty: %s", out)

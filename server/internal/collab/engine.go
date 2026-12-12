@@ -150,6 +150,8 @@ type Engine struct {
 	pendingEvents    []collabwire.CollabEvent
 	pendingMessaging []wire.MessagingChanged
 	reviewRunner     ReviewRunner
+	budget           collabwire.GroupBudget
+	budgetUsage      map[collabwire.GroupID]collabwire.BudgetUsage // when the store keeps none (budget.go)
 }
 
 // NewEngine constructs an Engine backed by store, seeding its ID sequence from any persisted state in store.
@@ -161,6 +163,7 @@ func NewEngine(store Store, opts ...EngineOption) *Engine {
 		store:    store,
 		clock:    func() time.Time { return time.Now().UTC() },
 		policies: defaultPolicyRegistry(),
+		budget:   collabwire.NormalizedBudget(collabwire.GroupBudget{}),
 	}
 	if seed := seedStoreSeq(store); seed > 0 {
 		e.seq.Store(seed)
@@ -549,7 +552,10 @@ func (e *Engine) GetRun(ctx context.Context, runID collabwire.GroupRunID) (colla
 //     relay_draft entries.
 func (e *Engine) PostMessage(ctx context.Context, req collabwire.PostMessageRequest) (collabwire.PostMessageResult, error) {
 	defer e.lock()()
+	return e.postMessageLocked(ctx, req, true)
+}
 
+func (e *Engine) postMessageLocked(ctx context.Context, req collabwire.PostMessageRequest, parseTextMentions bool) (collabwire.PostMessageResult, error) {
 	g, ok, err := e.store.GetGroup(ctx, req.GroupID)
 	if err != nil {
 		return collabwire.PostMessageResult{}, err
@@ -569,7 +575,11 @@ func (e *Engine) PostMessage(ctx context.Context, req collabwire.PostMessageRequ
 	if err != nil {
 		return collabwire.PostMessageResult{}, err
 	}
-	mentions := resolveMentions(req.Text, req.Mentions, members)
+	mentionText := ""
+	if parseTextMentions {
+		mentionText = req.Text
+	}
+	mentions := resolveMentions(mentionText, req.Mentions, members)
 
 	now := e.now()
 	msg := collabwire.GroupMessage{
@@ -1002,6 +1012,24 @@ func (e *Engine) SubmitTurn(ctx context.Context, req collabwire.SubmitTurnReques
 		Epoch:     run.Epoch,
 		At:        now,
 	})
+
+	// The group budget (budget.go): the answer is kept, but a group or run over budget hands nothing on.
+	tokens := req.Tokens
+	if tokens <= 0 {
+		tokens = EstimateTokens(req.Text)
+	}
+	if over, err := e.chargeBudgetLocked(ctx, g.ID, run.ID, tokens, now); err != nil {
+		return collabwire.SubmitTurnResult{}, err
+	} else if over {
+		if err := e.stopRunWithReasonLocked(ctx, &g, &run, collabwire.RunStopReasonCausalBudgetExhausted, now); err != nil {
+			return collabwire.SubmitTurnResult{}, err
+		}
+		res := collabwire.SubmitTurnResult{Message: storedMsg, Run: run}
+		if err := e.store.RecordTurnOutcome(ctx, p, res); err != nil {
+			return collabwire.SubmitTurnResult{}, err
+		}
+		return res, nil
+	}
 
 	var relayDrafts []collabwire.GroupMessage
 	switch run.Policy.Mode {
@@ -1678,7 +1706,42 @@ func (e *Engine) ChairEvaluate(ctx context.Context, req collabwire.ChairDecision
 // active run (#18605 section 2.1). Subsequent late replies from the old epoch are quarantined without advancing state.
 func (e *Engine) Takeover(ctx context.Context, groupID collabwire.GroupID, actorID collabwire.ParticipantID, reason string) (collabwire.Group, *collabwire.GroupRun, error) {
 	defer e.lock()()
+	return e.takeoverLocked(ctx, groupID, "", actorID, "Owner took over the conversation", reason, collabwire.GroupRunStatusPaused)
+}
 
+// PauseRun pauses the group's active run runID as a takeover does: the epoch goes up, the active turn and the queue
+// are revoked, and a reply to the revoked turn lands in the collapsed "returned after takeover" area without waking
+// the next member. A new explicit @ starts a new run.
+func (e *Engine) PauseRun(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, reason string) (collabwire.Group, *collabwire.GroupRun, error) {
+	defer e.lock()()
+	return e.takeoverLocked(ctx, groupID, runID, actorID, "Owner paused the run", reason, collabwire.GroupRunStatusPaused)
+}
+
+// EndRun ends the group's active run runID for good, with the same epoch bump and late-reply quarantine as a pause.
+func (e *Engine) EndRun(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, reason string) (collabwire.Group, *collabwire.GroupRun, error) {
+	defer e.lock()()
+	return e.takeoverLocked(ctx, groupID, runID, actorID, "Owner ended the run", reason, collabwire.GroupRunStatusStopped)
+}
+
+// AbandonTurn stops the run whose active turn is permit, with reason, when its member could not answer (it failed,
+// or ran out of time or budget). A permit that is no longer the active one changes nothing.
+func (e *Engine) AbandonTurn(ctx context.Context, permit collabwire.TurnPermit, reason collabwire.RunStopReason) (bool, error) {
+	defer e.lock()()
+	g, ok, err := e.store.GetGroup(ctx, permit.GroupID)
+	if err != nil || !ok {
+		return false, err
+	}
+	run, ok, err := e.store.GetRun(ctx, permit.RunID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if run.GroupID != g.ID || run.Status != collabwire.GroupRunStatusRunning || run.ActiveTurn == nil || !collabwire.PermitMatches(*run.ActiveTurn, permit) {
+		return false, nil
+	}
+	return true, e.stopRunWithReasonLocked(ctx, &g, &run, reason, e.now())
+}
+
+func (e *Engine) takeoverLocked(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, what, reason string, status collabwire.GroupRunStatus) (collabwire.Group, *collabwire.GroupRun, error) {
 	g, ok, err := e.store.GetGroup(ctx, groupID)
 	if err != nil {
 		return collabwire.Group{}, nil, err
@@ -1692,6 +1755,9 @@ func (e *Engine) Takeover(ctx context.Context, groupID collabwire.GroupID, actor
 	}
 	if !isMember || actor.Role != collabwire.GroupMemberRoleOwner {
 		return collabwire.Group{}, nil, ErrUnauthorizedSpeaker
+	}
+	if runID != "" && g.ActiveRunID != runID {
+		return collabwire.Group{}, nil, fmt.Errorf("%w: run %s is not the group's active run", ErrInvalidTransition, runID)
 	}
 
 	now := e.now()
@@ -1717,7 +1783,7 @@ func (e *Engine) Takeover(ctx context.Context, groupID collabwire.GroupID, actor
 			r.Epoch = g.Epoch
 			r.ActiveTurn = nil
 			r.PendingQueue = nil
-			r.Status = collabwire.GroupRunStatusPaused
+			r.Status = status
 			r.StopReason = collabwire.RunStopReasonOwnerTakeover
 			r.UpdatedAt = now
 			if err := e.store.PutRun(ctx, r); err != nil {
@@ -1740,7 +1806,7 @@ func (e *Engine) Takeover(ctx context.Context, groupID collabwire.GroupID, actor
 		return collabwire.Group{}, nil, err
 	}
 
-	note := "Owner took over the conversation"
+	note := what
 	if strings.TrimSpace(reason) != "" {
 		note += ": " + strings.TrimSpace(reason)
 	}
@@ -1761,14 +1827,14 @@ func (e *Engine) Takeover(ctx context.Context, groupID collabwire.GroupID, actor
 	}
 	_, _, _ = e.store.AppendMessage(ctx, sysMsg)
 
-	var runID collabwire.GroupRunID
+	var takenRunID collabwire.GroupRunID
 	if pausedRun != nil {
-		runID = pausedRun.ID
+		takenRunID = pausedRun.ID
 	}
 	e.emit(collabwire.CollabEvent{
 		Kind:    collabwire.CollabEventKindOwnerTakeover,
 		GroupID: g.ID,
-		RunID:   runID,
+		RunID:   takenRunID,
 		Epoch:   g.Epoch,
 		Detail:  note,
 		At:      now,
@@ -1920,6 +1986,79 @@ func (e *Engine) AddAnnotation(ctx context.Context, req collabwire.AddAnnotation
 	return m, nil
 }
 
+// RequestAuthorRevision sends message req.MessageID back to the member who wrote it (#18605, "annotate and send
+// back"). Only the group's owner asks, only for a message an answering Agent wrote, and only when no run is in flight:
+// it is the owner's explicit @ of the author, posted as a reply to the message, so the author's turn gets the message
+// at its current revision and the annotations on that revision (older revisions' do not carry over) as its referenced
+// context. It wakes the author and nobody else.
+func (e *Engine) RequestAuthorRevision(ctx context.Context, req collabwire.AuthorRevisionRequest) (collabwire.PostMessageResult, error) {
+	defer e.lock()()
+	author, m, err := e.revisionAuthorLocked(ctx, req)
+	if err != nil {
+		return collabwire.PostMessageResult{}, err
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return collabwire.PostMessageResult{}, fmt.Errorf("%w: a revision request needs text", ErrInvalidInput)
+	}
+	return e.postMessageLocked(ctx, collabwire.PostMessageRequest{
+		GroupID:      req.GroupID,
+		SenderID:     req.ActorID,
+		Text:         req.Text,
+		Mentions:     []collabwire.ParticipantID{author.ParticipantID},
+		ReplyTo:      m.ID,
+		EvidenceRefs: []string{fmt.Sprintf("%s@%d", m.ID, max(1, m.Revision))},
+		ClientID:     req.ClientID,
+	}, false)
+}
+
+// RevisionAuthor is the member a revision request for req.MessageID would go to, with the checks RequestAuthorRevision
+// makes: the owner asks, an answering Agent wrote the message, and no run is in flight.
+func (e *Engine) RevisionAuthor(ctx context.Context, req collabwire.AuthorRevisionRequest) (collabwire.GroupMember, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	author, _, err := e.revisionAuthorLocked(ctx, req)
+	return author, err
+}
+
+func (e *Engine) revisionAuthorLocked(ctx context.Context, req collabwire.AuthorRevisionRequest) (collabwire.GroupMember, collabwire.GroupMessage, error) {
+	g, ok, err := e.store.GetGroup(ctx, req.GroupID)
+	if err != nil {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, err
+	}
+	if !ok {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, fmt.Errorf("%w: group %s", ErrNotFound, req.GroupID)
+	}
+	actor, isMember, err := e.store.GetMember(ctx, req.GroupID, req.ActorID)
+	if err != nil {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, err
+	}
+	if !isMember || actor.Role != collabwire.GroupMemberRoleOwner {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, ErrUnauthorizedSpeaker
+	}
+	m, ok, err := e.store.GetMessage(ctx, req.GroupID, req.MessageID)
+	if err != nil {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, err
+	}
+	if !ok || m.ReturnedAfterTakeover || m.Kind == collabwire.GroupMessageKindSystem || m.Kind == collabwire.GroupMessageKindRelayDraft {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, fmt.Errorf("%w: message %s", ErrNotFound, req.MessageID)
+	}
+	author, isMember, err := e.store.GetMember(ctx, req.GroupID, m.SenderID)
+	if err != nil {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, err
+	}
+	if !isMember || !isAutonomousAgent(author) {
+		return collabwire.GroupMember{}, collabwire.GroupMessage{}, fmt.Errorf("%w: %s does not answer in this group", ErrInvalidInput, m.SenderID)
+	}
+	if g.ActiveRunID != "" {
+		if r, found, err := e.store.GetRun(ctx, g.ActiveRunID); err != nil {
+			return collabwire.GroupMember{}, collabwire.GroupMessage{}, err
+		} else if found && (r.Status == collabwire.GroupRunStatusRunning || r.Status == collabwire.GroupRunStatusQueued) {
+			return collabwire.GroupMember{}, collabwire.GroupMessage{}, fmt.Errorf("%w: run %s is still in flight", ErrInvalidTransition, r.ID)
+		}
+	}
+	return author, m, nil
+}
+
 // MarkGroupRead records a participant's read position in a group without triggering any agent wakeups.
 func (e *Engine) MarkGroupRead(ctx context.Context, groupID collabwire.GroupID, participantID collabwire.ParticipantID, position int64) error {
 	if _, ok, err := e.store.GetGroup(ctx, groupID); err != nil {
@@ -1962,6 +2101,18 @@ func (e *Engine) BuildTurnContext(ctx context.Context, permit collabwire.TurnPer
 		return buildScopedTurnContext(g, run, permit, msgs), nil
 	}
 	return kernel.BuildContext(g, run, permit, msgs), nil
+}
+
+// Message is one message of a group.
+func (e *Engine) Message(ctx context.Context, groupID collabwire.GroupID, msgID collabwire.GroupMessageID) (collabwire.GroupMessage, error) {
+	m, ok, err := e.store.GetMessage(ctx, groupID, msgID)
+	if err != nil {
+		return collabwire.GroupMessage{}, err
+	}
+	if !ok {
+		return collabwire.GroupMessage{}, fmt.Errorf("%w: message %s", ErrNotFound, msgID)
+	}
+	return m, nil
 }
 
 // ListGroupMessages reads paginated messages from a group's independent log.

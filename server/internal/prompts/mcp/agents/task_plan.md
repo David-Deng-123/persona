@@ -1,6 +1,6 @@
-Plan work. Main/lead, readonly, user_requested, preapproved start now; others/owner_step wait for 开始. Queued≠started. Reuse live Agents via agent_send. Writable: done_when; readonly: goal. Edits: readonly=false + write mode. Honor org readonly; owner closes terminals. An explicit repository URL or path takes precedence. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Retry failed starts via task_retry. Rules: persona-work references/task-plan.md.
+Main/lead, readonly, user_requested or preapproved start now. Others and owner steps need 开始. Queued≠started. Edits need readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.
 
-`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. Observation records known input and session references; never answers questions, accepts tasks, resends, or cancels work; normal supervision and `task_review` still apply. Older nodes time out rather than return an unrelated reply. Only an immediately dispatchable single-task plan waits.{{template "shared/mcp_language" .}}
+wait_seconds (immediate one-task dispatches only) observes inline ≤50s after dispatch: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends or cancels. task_review supervision applies. Older nodes time out to avoid a wrong reply.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -42,17 +42,18 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
             "type": "string",
             "description": "goal, bounds, facts"
           },
+          "agent_notes": {{template "shared/agent_notes_schema" .}},
           "skip_project_memory": {
             "type": "boolean",
-            "description": "default false; true skips project/direction memory in prompt"
+            "description": "default false; true: no project/direction memory in prompt"
           },
           "pool": {
             "type": "string",
-            "description": "pool id/alias"
+            "description": "id/alias"
           },
           "machine": {
             "type": "string",
-            "description": "machine id"
+            "description": "id"
           },
           "machine_policy": {
             "type": "string",
@@ -66,7 +67,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
             "properties": {
               "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
               "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-              "require_hub": {"type": "boolean", "description": "default false"},
+              "require_hub": {"type": "boolean"},
               "workload": {"type": "string", "enum": ["light", "standard", "heavy"]},
               "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}}
             }
@@ -77,29 +78,30 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
           },
           "workspace": {
             "type": ["string", "object"],
-            "description": "new/none/scratch or object",
             "oneOf": [
               { "type": "string", "enum": ["new", "none", "scratch"] },
+              { "type": "object", "required": ["none"], "additionalProperties": false, "properties": { "none": { "type": "boolean", "const": true } } },
+              { "type": "object", "required": ["scratch"], "additionalProperties": false, "properties": { "scratch": { "type": "boolean", "const": true } } },
               { "type": "object", "required": ["backend"], "additionalProperties": false, "properties": { "backend": { "type": "object", "required": ["operation_id"], "additionalProperties": false, "properties": { "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["container"], "additionalProperties": false, "properties": { "container": { "type": "object", "additionalProperties": false, "properties": { "selected_repo_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["existing"], "additionalProperties": false, "properties": { "existing": { "type": "string", "minLength": 1 }, "queue": { "type": "boolean" } } },
               { "type": "object", "required": ["new"], "additionalProperties": false, "properties": { "new": { "type": "object", "additionalProperties": false, "properties": { "branch": { "type": "string" } } } } }
             ]
           },
-          "runtime": {"type": "string", "description": "runtime"},
-          "channel": {"type": "string", "description": "channel"},
-          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"], "description": "capability"},
-          "launcher": {
+{{if not .CollaborationRoles}}          "runtime": {"type": "string"},
+{{end}}{{if not .CollaborationRoles}}          "channel": {"type": "string"},
+{{end}}          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"]},
+{{if not .CollaborationRoles}}          "launcher": {
             "type": "string",
             "description": "legacy alias"
           },
-          "host": {
+{{end}}          "host": {
             "type": "string",
             "description": "agy or engine"
           },
           "model": {
             "type": "string",
-            "description": "model id/alias"
+            "description": "id/alias"
           },
           "model_aliases": {"type":"object","description":"Claude Code ids","additionalProperties":{"type":"string"}},
           "permission": {
@@ -110,8 +112,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
               "plan",
               "auto",
               "bypassPermissions"
-            ],
-            "description": "empty: default"
+            ]
           },
           "role": {
             "type": "string",
@@ -125,12 +126,11 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
           "agy_mode": {
             "type": "string",
             "enum": ["boost", "goal", "teamwork"],
-            "description": "agy only; empty: none"
+            "description": "agy only"
           },
-          "multi_issue_report": {"type":"boolean","description":"multi-issue; needs findings"},
+          "multi_issue_report": {"type":"boolean","description":"needs findings"},
           "readonly": {
-            "type": "boolean",
-            "description": "true: no edits/writes"
+            "type": "boolean"
           },
           "work_mode": {
             "type": "string",
@@ -144,9 +144,9 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
           },
           "user_requested": {
             "type": "boolean",
-            "description": "only if the latest user message asked"
+            "description": "only if user's last message asked"
           },
-          "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"], "description": "needs owner Start"},
+          "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
             "type": "string",
             "description": "{{if eq .Lang "en"}}English reason: machine, dir, model.{{else if eq .Lang "ja"}}コンピュータ・ディレクトリ・モデルの理由（日本語）。{{else}}Chinese reason: machine, dir, model.{{end}}"
@@ -157,7 +157,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Checkable results in English; required for writable tasks.{{else if eq .Lang "ja"}}確認可能な完了条件（日本語）。書き込みタスクは必須。{{else}}Checkable results in Chinese; required for writable tasks.{{end}}"
+            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable results ({{if eq .Lang "en"}}English{{else}}Chinese{{end}}).{{end}} Guided writes require; model-led optional."
           },
           "goal": {
             "type": "string",
@@ -169,9 +169,9 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Forbidden actions or areas, in English.{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden actions or areas, in Chinese.{{end}}"
+            "description": "{{if eq .Lang "en"}}Forbidden actions/areas (English).{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden actions/areas (Chinese).{{end}}"
           },
-          "due": {"type": "string", "description": "date, RFC3339 or 2h/3d"},
+          "due": {"type": "string", "description": "RFC3339 or 2h/3d"},
           "continues": {
             "type": "string",
             "description": "original todo id; needs continues_why"
@@ -228,15 +228,14 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
           },
           "audience": {
             "type": "string",
+            "description": "autonomous: caller; human: owner review",
             "enum": [
               "human",
               "autonomous"
-            ],
-            "description": "to-do audience"
+            ]
           },
           "direction_id": {
-            "type": "string",
-            "description": "direction id"
+            "type": "string"
           },
           "part_of": {
             "type": "string",
@@ -259,7 +258,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now; others/ow
           },
           "tier": {
             "type": "string",
-            "description": "optional preset; explicit launcher/model/effort/speed override"
+            "description": "{{if .CollaborationRoles}}{{if eq .Lang "ja"}}派遣する協力ロールのハンドル。省略すると既定のロールを使う。{{else if eq .Lang "en"}}Worker collaboration role handle. Omit to use the default role.{{else}}派发角色的句柄，省略时使用默认角色。{{end}}{{else}}preset; launcher/model/effort/speed win{{end}}"
           },
           "speed": {
             "type": "string",

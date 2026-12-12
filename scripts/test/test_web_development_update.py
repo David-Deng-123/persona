@@ -464,8 +464,10 @@ pathlib.Path({str(resumed)!r}).touch()
         runtime = Path(request["runtime"])
         excluded = (
             "task-workspaces/task/git/repo.git/objects/pack/tmp_pack_fixture", "repos/mirror/data",
+            "task-workspaces/stores/repo.git/objects/pack/pack-fixture.pack",
             "runtime-packages/bridge/assets", "cache/thumb", "logs/old", "run/pid", "hub.log.1",
-            "node-attach.sock", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
+            "finished-terminal-tails/example.txt",
+            "node-attach.sock", "runtime.pipe", "runtime.pipe.tmp-fixture", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
             "update/development/old", "future-feature/large-file", "unknown.json", "docker/unrelated/state",
             "controlled-upgrade/attempt.json", "managers/assistant/controlled-upgrade/attempt.json",
             "assistant-m-added-feature/unrelated", "tracks-m-abcdex/unrelated",
@@ -474,6 +476,7 @@ pathlib.Path({str(resumed)!r}).touch()
             "managers/assistant/.manager-update.lock", "data/.lock",
             "managers/assistant/update/development-manager/retry.json",
             "uploads/terminal/expired", "uploads/snapshots/earlier-backup", "net-expose.json",
+            "kiro-runtime/identities/native.json",
         )
         for name in excluded:
             path = runtime / name
@@ -500,6 +503,7 @@ pathlib.Path({str(resumed)!r}).touch()
         self.assertEqual(manifest["backup_policy_version"], webdev.BACKUP_POLICY_VERSION)
         self.assertIn("web/", manifest["backup_scope"]["runtime_paths"])
         self.assertIn("task-workspaces/", manifest["backup_scope"]["runtime_exclusions"])
+        self.assertIn("finished-terminal-tails/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn(".search/", manifest["backup_scope"]["knowledge_exclusions"])
         with tarfile.open(snapshot / "files.tar.gz") as archive:
             names = set(archive.getnames())

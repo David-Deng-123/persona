@@ -55,8 +55,8 @@ func (c *historyClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 // fakeHistory is a connector whose conversations have consecutive numeric positions (0 the oldest), answering
-// limit+5 messages paging back and limit/2+5 on each side around a position, like a real source measured
-// while designing the import.
+// limit+5 messages paging back and limit/2+5 on each side around a position, like a source that answers more than
+// was requested.
 type fakeHistory struct {
 	mu       sync.Mutex
 	clock    *historyClock
@@ -1088,6 +1088,7 @@ func TestHistoryBackups(t *testing.T) {
 		".lock":                                  "",
 		"history/run.lock":                       "{}",
 		"history/plan-x.json":                    "{}",
+		"history/media-staging/abc123":           `{"mime":"image/png","data":"cG5n"}`,
 		kb.SearchIndexDir + "/manifest.json":     "{}",
 		kb.SearchIndexDir + "/seg-1.idx":         "idx",
 	} {
@@ -1149,7 +1150,7 @@ func TestHistoryBackups(t *testing.T) {
 	}
 	for _, f := range files {
 		if strings.Contains(f, "attachments") || strings.Contains(f, ".pcm") || strings.HasSuffix(f, ".lock") ||
-			strings.Contains(f, "/"+kb.SearchIndexDir) {
+			strings.Contains(f, "/"+kb.SearchIndexDir) || strings.Contains(f, "media-staging") {
 			t.Fatalf("archived %s", f)
 		}
 	}

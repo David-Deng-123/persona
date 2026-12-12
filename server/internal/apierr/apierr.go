@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -219,6 +220,8 @@ func Body(status int, code string, err error) map[string]any {
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeClaudeNotLoggedIn: // the pre-start `claude auth status` gate refused before a tab or first message (#22966)
+		body["retryable"], body["delivered"] = false, "none"
+	case proto.CodeModelNotOffered: // refused before starting because the fixed channel does not offer the requested model
 		body["retryable"], body["delivered"] = false, "none"
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -428,6 +431,8 @@ func NodeSendError(w http.ResponseWriter, err error) (int, map[string]any) {
 			case "busy", "conversation_busy":
 				if reason, _ := body["reason"].(string); reason == "switching" {
 					setLocalized(body, "assistant-conversation_segments.switching")
+				} else if reason == "background_tasks" && strings.TrimSpace(re.Message) != "" {
+					body["error"] = re.Message
 				} else {
 					setLocalized(body, "assistant-conversation_segments.busy")
 				}
@@ -658,7 +663,7 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 				key = notDeliveredKeys[reason]
 			}
 		case "dialog_open":
-			key = "rpc-errors.dialog_open"
+			key, args = dialogOpenWords(m)
 		case "engine_missing":
 			key, args = engineMissingWords(m)
 		case proto.MachineUnhealthy:
@@ -731,6 +736,7 @@ var rpcFailureKeys = map[string]string{
 	"timeout":                      "rpc-errors.timeout",
 	"node_reconnecting":            "rpc-errors.reconnecting",
 	"node_unreachable":             "rpc-errors.unreachable",
+	"data_dir_too_long":            "rpc-errors.data_dir_too_long", // no directory holds the runner's socket names (node/assistant_runner.go)
 	"internal":                     "rpc-errors.failed",
 	"input_draft":                  "rpc-errors.input_draft",
 	proto.CodeTurnOverBackground:   "rpc-errors.turn_over_background", // a Stop that found the turn over (#10828)
@@ -1094,6 +1100,11 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 	}
 	key := rpcFailureKeys[code]
 	args := i18n.Args{"reason": original}
+	if code == proto.CodeNodeOutdated && body["reason"] == nodeproto.SessionClear {
+		if machine, _ := body["machine_name"].(string); machine != "" {
+			key, args["machine"] = "rpc-errors.session_clear_node_outdated", machine
+		}
+	}
 	for k, v := range reasonArgs(body) { // what a refusal's words name: the engine's words, the engine, a program (#17057)
 		args[k] = v
 	}
@@ -1184,6 +1195,8 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
+	} else if code == "dialog_open" {
+		key, args = dialogOpenWords(body)
 	} else if code == "not_delivered" && body["delivered"] != "unknown" {
 		reason, _ := body["reason"].(string)
 		key = notDeliveredKeys[reason]
@@ -1271,6 +1284,8 @@ var wordedWithoutAction = map[string]bool{
 	// Post-dispatch agy registration timeout (#24107): the hub words the accurate sentence (with last_error when the
 	// bridge has a reason); the recovery is the task's retry / launcher switch, not a structured HTTP action.
 	proto.CodeAgyStartTimeout: true,
+	// Fixed channel does not offer the explicitly requested model; available_models lists what it offers.
+	proto.CodeModelNotOffered: true,
 }
 
 // hubWords is whether the hub writes code's words itself (codeActions, wordedWithoutAction) instead of passing on
@@ -1380,6 +1395,29 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 			return i18n.T(l, key+"_reason", i18n.Args{"last_error": reason})
 		}
 		return i18n.T(l, key)
+	}
+	if code == proto.CodeModelNotOffered {
+		model, _ := data["model"].(string)
+		launcher, _ := data["launcher"].(string)
+		var available []string
+		switch raw := data["available_models"].(type) {
+		case []string:
+			available = raw
+		case []any:
+			for _, v := range raw {
+				if s, ok := v.(string); ok && s != "" {
+					available = append(available, s)
+				}
+			}
+		}
+		if len(available) > 0 {
+			return i18n.T(l, "apierr-apierr.model_not_offered_available", i18n.Args{
+				"launcher": launcher, "model": model, "models": strings.Join(available, ", "),
+			})
+		}
+		return i18n.T(l, "apierr-apierr.model_not_offered", i18n.Args{
+			"launcher": launcher, "model": model,
+		})
 	}
 	if code == proto.CodeCodexInvalidConfigModel {
 		model, _ := data["model"].(string)

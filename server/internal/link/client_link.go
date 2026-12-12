@@ -33,8 +33,12 @@ type link struct {
 	local   netip.Addr   // this side's address of the link's TCP connection
 	streams *http.Client // checked the same way (pin or system CAs); streams go where the link went
 	token   string
-	eps     atomic.Pointer[[]Endpoint] // immutable once published by the control reader
-	named   atomic.Bool                // the hub has advertised support for renames
+	// Initial dials learn only from authenticated upgrades on the same detected network.
+	directNetwork string
+	directSamples map[Endpoint]time.Duration
+	firstFrame    <-chan controlFrame        // readiness owns the first read until serve takes it
+	eps           atomic.Pointer[[]Endpoint] // immutable once published by the control reader
+	named         atomic.Bool                // the hub has advertised support for renames
 	// gen counts this run's links, this one included (Status.Conn): the app's confirmations say which link's they are.
 	gen uint64
 	// again: link.json turned out to hold another pairing while writing to it (errPairedAgain); serve ends the link.
@@ -45,6 +49,11 @@ type link struct {
 type directHandoff struct {
 	candidate *link
 	config    *Config
+}
+
+type controlFrame struct {
+	data []byte
+	err  error
 }
 
 func (l *link) closeNow() {
@@ -63,8 +72,27 @@ func (l *link) setEndpoints(eps []Endpoint) { l.eps.Store(new(slices.Clone(eps))
 
 // dialVia races the candidates and keeps streams on the winning route.
 func dialVia(ctx context.Context, c *Config, eps []Endpoint, p *url.URL) (*link, error) {
+	return dialViaNetwork(ctx, c, eps, p, nil)
+}
+
+func dialViaNetwork(ctx context.Context, c *Config, eps []Endpoint, p *url.URL, memory *routeMemory) (*link, error) {
 	candidates := Ranked(eps)
-	l, ep, err := raceRanked(ctx, candidates, true, func(ctx context.Context, ep Endpoint, ordinal int) (*link, error) {
+	var groups []int
+	var network string
+	var samples map[Endpoint]time.Duration
+	var observe func(Endpoint, time.Duration)
+	if p == nil {
+		groups = directGroups(candidates)
+		if groups != nil && memory != nil {
+			network = memory.directNetwork()
+		}
+		if network != "" {
+			memory.direct.networks[network].order(candidates, groups)
+			samples = make(map[Endpoint]time.Duration)
+			observe = func(ep Endpoint, rtt time.Duration) { samples[ep] = rtt }
+		}
+	}
+	l, ep, err := raceCandidates(ctx, candidates, true, groups, observe, func(ctx context.Context, ep Endpoint, ordinal int) (*link, error) {
 		var local netip.Addr
 		hc := hubClient(c, p, func(raw net.Conn) {
 			addr := raw.LocalAddr()
@@ -79,7 +107,13 @@ func dialVia(ctx context.Context, c *Config, eps []Endpoint, p *url.URL) (*link,
 		if err != nil {
 			return nil, err
 		}
-		return &link{conn: conn, local: local, token: c.Token}, nil
+		candidate := &link{conn: conn, local: local, token: c.Token}
+		if groups != nil && groups[ordinal-1] != 0 {
+			if err := candidate.verifyReady(ctx, dialTimeout); err != nil {
+				return nil, err
+			}
+		}
+		return candidate, nil
 	}, (*link).closeNow)
 	if err != nil {
 		return nil, err
@@ -87,6 +121,9 @@ func dialVia(ctx context.Context, c *Config, eps []Endpoint, p *url.URL) (*link,
 	l.streams = hubClient(c, p, nil)
 	l.ep = ep
 	l.baseURL = ep.URL
+	if len(samples) > 0 {
+		l.directNetwork, l.directSamples = network, samples
+	}
 	if p != nil {
 		l.proxy = RedactedProxy(p.String())
 	}
@@ -101,6 +138,48 @@ func controlSocket(ctx context.Context, client *http.Client, base, token, kind s
 	}
 	ws.SetReadLimit(1 << 20)
 	return ws, nil
+}
+
+// The hub can return HTTP 101 before the manager relay is ready. A pong proves the
+// relay can read our frames without sending a hello that would replace the active link.
+// This closes an unusable socket and preserves the peer's close reason for retry policy.
+func (l *link) verifyReady(ctx context.Context, timeout time.Duration) error {
+	first := make(chan controlFrame, 1)
+	l.firstFrame = first
+	pingCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		// The socket owns this read across dial context cancellation and handover.
+		_, data, err := l.conn.Read(context.Background())
+		first <- controlFrame{data, err}
+		if err != nil {
+			cancel()
+		}
+	}()
+	if err := l.ping(pingCtx, timeout); err != nil {
+		l.closeNow()
+		l.firstFrame = nil
+		if frame := <-first; websocket.CloseStatus(frame.err) != -1 ||
+			(frame.err != nil && ctx.Err() == nil && errors.Is(err, context.Canceled)) {
+			return frame.err
+		}
+		return err
+	}
+	return nil
+}
+
+func (l *link) readControl(ctx context.Context) ([]byte, error) {
+	if first := l.firstFrame; first != nil {
+		l.firstFrame = nil
+		select {
+		case frame := <-first:
+			return frame.data, frame.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	_, data, err := l.conn.Read(ctx)
+	return data, err
 }
 
 func validStreamID(s string) bool {
@@ -122,7 +201,7 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	l.setEndpoints(c.Endpoints)
 	ctx, cancel := context.WithCancelCause(ctx)
 	directReady := o.directReady
-	if directReady == nil {
+	if cap(directReady) < 1 {
 		directReady = make(chan *directHandoff, 1)
 	}
 	var monitor sync.WaitGroup
@@ -153,6 +232,13 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	rep.replace(status)
 	if memory != nil {
 		memory.connected(l.ep.Kind)
+		if l.directNetwork != "" && automaticDirect(l.ep) && memory.directNetwork() == l.directNetwork {
+			history := memory.direct.history(l.directNetwork)
+			for ep, elapsed := range l.directSamples {
+				history.observe(ep, elapsed, 0)
+			}
+			history.preferred = l.ep
+		}
 	}
 	go l.renames(ctx, o, rep)
 	go l.presence(ctx, o)
@@ -161,13 +247,16 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	beat := make(chan heartbeat, 1)
 	monitor.Go(func() { l.monitor(ctx, cancel, c, o, memory, directReady, beat) })
 	for {
-		_, data, err := l.conn.Read(ctx)
+		data, err := l.readControl(ctx)
 		if err != nil {
-			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-				if errors.Is(cause, errDirectReady) {
-					// The publisher sets this cause before sending the accepted candidate.
-					return <-directReady, cause
+			if ctx.Err() == nil {
+				select {
+				case handoff := <-directReady:
+					return handoff, errDirectReady
+				default:
 				}
+			}
+			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 				return nil, cause
 			}
 			return nil, err
@@ -229,8 +318,11 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	// Check at the first tick too, since a pairing may have changed during the dial.
 	pairT := time.NewTicker(cmp.Or(o.PairCheck, pairCheck))
 	defer pairT.Stop()
-	// Only fallback routes probe direct, while every proxy connection follows proxy edits.
+	// Fallback recovery is independent of the slower automatic direct measurements.
 	fallback := (l.ep.Kind == KindProxy && !c.ProxyAlways) || (l.ep.Kind == KindSSH && c.SSH != nil && !c.SSH.Always)
+	if c.ProxyFirst {
+		fallback = l.ep.Kind != KindProxy && !c.ProxyAlways && (c.SSH == nil || !c.SSH.Always)
+	}
 	followProxy := fallback || l.ep.Kind == KindProxy
 	var directC <-chan time.Time
 	if fallback {
@@ -247,8 +339,48 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	}
 	pongs := make(chan pong)
 	var directProbe <-chan *link // non-nil until its one dial result is claimed
+	var rttTicker *time.Ticker
+	var rttTick <-chan time.Time
+	var rttRound <-chan []time.Duration
+	var roundScope, dialScope, streakScope directCheckScope
+	var streak directRecheck
+	var unknown *directHistory
+	var network string
+	var generation uint64
+	interval := cmp.Or(o.directRecheckEvery, directRecheckEvery)
+	peers := func() []Endpoint {
+		if memory == nil || c.ProxyAlways || c.ProxyFirst || (c.SSH != nil && c.SSH.Always) {
+			return nil
+		}
+		return directPeers(*l.eps.Load(), l.ep)
+	}
+	refreshTicker := func() {
+		if len(peers()) > 1 {
+			if rttTicker == nil {
+				rttTicker = time.NewTicker(interval)
+				rttTick = rttTicker.C
+				network = memory.directNetwork()
+			}
+		} else if rttTicker != nil {
+			rttTicker.Stop()
+			rttTicker, rttTick = nil, nil
+			generation++
+			streak = directRecheck{}
+		}
+	}
+	refreshTicker()
+	currentScope := func() directCheckScope {
+		return directCheckScope{network: memory.directNetwork(), generation: generation, peers: peers()}
+	}
+	probeCfg := Config{Hub: c.Hub, FP: c.FP, Trust: c.Trust, Token: c.Token}
 	var beating, checking bool
 	defer func() {
+		if rttTicker != nil {
+			rttTicker.Stop()
+		}
+		if rttRound != nil {
+			<-rttRound
+		}
 		// Drain the outstanding dial before releasing this link's ownership.
 		if directProbe != nil {
 			if candidate := <-directProbe; candidate != nil {
@@ -265,7 +397,21 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			}
 		}()
 	}
-	tryDirect := func() {
+	startCandidate := func(eps []Endpoint, proxy *url.URL) {
+		result := make(chan *link, 1)
+		directProbe = result
+		timeout := hb.check()
+		go func() {
+			candidate, _ := dialViaNetwork(ctx, &probeCfg, eps, proxy, memory)
+			if !fallback && candidate != nil {
+				if err := candidate.verifyReady(ctx, timeout); err != nil {
+					candidate = nil
+				}
+			}
+			result <- candidate
+		}()
+	}
+	tryPrimary := func() {
 		if !fallback || directProbe != nil {
 			return
 		}
@@ -273,15 +419,40 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 		if len(eps) == 0 {
 			return
 		}
-		result := make(chan *link, 1)
-		directProbe = result
-		probeCfg := Config{FP: c.FP, Trust: c.Trust, Token: c.Token, Endpoints: eps}
-		go func() {
-			candidate, _ := dialVia(ctx, &probeCfg, eps, nil)
-			result <- candidate
-		}()
+		var proxy *url.URL
+		if c.ProxyFirst {
+			var err error
+			proxy, eps, err = proxyRoute(&Config{Endpoints: eps, Proxy: c.Proxy})
+			if proxy == nil || err != nil {
+				return
+			}
+		}
+		startCandidate(eps, proxy)
 	}
+	startRecheck := func() {
+		if rttRound != nil || directProbe != nil {
+			return
+		}
+		scope := currentScope()
+		if len(scope.peers) < 2 {
+			return
+		}
+		if next := directHandoffConfig(o.Path, c, l.ep); next == nil || !slices.Equal(scope.peers, directPeers(next.Endpoints, l.ep)) {
+			return
+		}
+		network, roundScope = scope.network, scope
+		result := make(chan []time.Duration, 1)
+		rttRound = result
+		go func() { result <- measureDirect(ctx, &probeCfg, scope.peers, l.ep) }()
+	}
+	var recheckPending bool
 	for {
+		if recheckPending && rttRound == nil && directProbe == nil {
+			recheckPending = false
+			if rttTicker != nil {
+				startRecheck()
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -300,15 +471,23 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				return
 			}
 			next := directHandoffConfig(o.Path, c, candidate.ep)
-			if next == nil {
+			if !fallback {
+				if next == nil || !dialScope.equal(currentScope()) || !slices.Equal(dialScope.peers, directPeers(next.Endpoints, l.ep)) {
+					candidate.closeNow()
+					continue
+				}
+				candidate.directNetwork = dialScope.network
+				o.Logf("link: switching to a verified direct hub route")
+			} else if next == nil {
 				candidate.closeNow()
 				reconnect(errRepaired)
 				return
+			} else if c.ProxyFirst {
+				o.Logf("link: proxy reachable again; switching back to proxy")
+			} else {
+				o.Logf("link: direct hub reachable again; switching off %s", l.ep.Kind)
 			}
-			o.Logf("link: direct hub reachable again; switching off %s", l.ep.Kind)
-			cancel(errDirectReady)
-			if !errors.Is(context.Cause(ctx), errDirectReady) {
-				// Cancellation preceded the transfer, so the probe still owns this candidate.
+			if ctx.Err() != nil {
 				candidate.closeNow()
 				return
 			}
@@ -316,7 +495,33 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			_ = l.conn.Close(websocket.StatusNormalClosure, "reconnect")
 			return
 		case <-directC:
-			tryDirect()
+			tryPrimary()
+		case <-rttTick:
+			startRecheck()
+		case samples := <-rttRound:
+			rttRound = nil
+			if ctx.Err() != nil || !roundScope.equal(currentScope()) {
+				streak = directRecheck{}
+				continue
+			}
+			if !roundScope.equal(streakScope) {
+				streak, streakScope = directRecheck{}, roundScope
+				unknown = nil
+			}
+			history := memory.direct.history(roundScope.network)
+			if history == nil {
+				if unknown == nil {
+					unknown = &directHistory{routes: make(map[Endpoint]directSample)}
+				}
+				history = unknown
+			}
+			if challenger := streak.confirm(history, l.ep, roundScope.peers, samples); challenger.URL != "" {
+				next := directHandoffConfig(o.Path, c, challenger)
+				if next != nil && slices.Equal(roundScope.peers, directPeers(next.Endpoints, l.ep)) {
+					dialScope = roundScope
+					startCandidate([]Endpoint{challenger}, nil)
+				}
+			}
 		case p := <-pongs:
 			why := "link-errors.heartbeat_timeout"
 			if p.check {
@@ -329,6 +534,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				return
 			}
 		case b := <-beat:
+			refreshTicker()
 			if b == hb {
 				continue
 			}
@@ -351,7 +557,16 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				checking = true
 				ping(true, hb.check())
 			}
-			tryDirect()
+			tryPrimary()
+			if rttTicker != nil {
+				if now := memory.directNetwork(); now == "" || now != network {
+					network = now
+					generation++
+					streak = directRecheck{}
+					rttTicker.Reset(interval)
+					recheckPending = true
+				}
+			}
 		case <-o.Redial:
 			reconnect(errRedial)
 			return
@@ -371,11 +586,22 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	}
 }
 
-// Check the accepted direct endpoint and its identity against disk before it can replace SSH.
+// Check the direct endpoint and its pairing and policy against disk before handover.
 func directHandoffConfig(path string, current *Config, ep Endpoint) *Config {
 	next, err := Load(path)
-	if err != nil || next.CurrentMode() != ModeActive || !next.sameActivePairing(current) || next.ProxyAlways ||
-		!slices.Contains(next.Endpoints, ep) {
+	if err != nil || next.CurrentMode() != ModeActive || !next.sameActivePairing(current) || next.ProxyAlways || current.ProxyAlways ||
+		next.ProxyFirst != current.ProxyFirst || next.Proxy != current.Proxy || (next.SSH != nil && next.SSH.Always) {
+		return nil
+	}
+	candidates := next.Endpoints
+	if next.ProxyFirst {
+		proxy, eps, err := proxyRoute(next)
+		if err != nil || proxy == nil {
+			return nil
+		}
+		candidates = eps
+	}
+	if !slices.Contains(candidates, ep) {
 		return nil
 	}
 	return next
@@ -456,7 +682,7 @@ func repaired(path string, c *Config, followProxy bool) bool {
 		return errors.Is(err, os.ErrNotExist)
 	}
 	return !f.sameActivePairing(c) ||
-		f.ProxyAlways != c.ProxyAlways || (followProxy && f.Proxy != c.Proxy)
+		f.ProxyFirst != c.ProxyFirst || f.ProxyAlways != c.ProxyAlways || (followProxy && f.Proxy != c.Proxy)
 }
 
 // heartbeat is how a link is pinged: every, and how long a pong may take; hub: the hub said so (endpoints).

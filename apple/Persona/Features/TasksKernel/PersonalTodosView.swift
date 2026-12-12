@@ -21,32 +21,58 @@ struct PersonalTodosView: View {
     let showCoreTask: (TaskAddress) -> Void
     @Binding var showCreate: Bool
 
-    @State private var viewMode: PersonalTodoViewMode = .list
-    @State private var filter: PersonalTodoFilter = .active
-    @State private var calendarAnchor: Date = Date()
-    @State private var calendarShowDone = false
+    /// List or Calendar, and the calendar's level: the To-dos page's own choices (#24892), so the calendar picked there
+    /// is the one here.
+    @StoredValue("todos.view") private var viewMode = TodosViewMode.list
+    @StoredValue("todos.calendar.mode") private var calendarMode = TodoCalendarMode.day
+    /// The filter and the calendar's day as this device last left them (#24893: the page reopens where it was).
+    @StoredValue("personalTodos.filter") private var filter = PersonalTodoFilter.active
+    @StoredValue("personalTodos.calendar.day") private var calendarDay = ""
+    /// When the page opened: the calendar's today, one value so the calendar sees it unchanged until moved.
+    @State private var openedAt = Date()
+    /// The list's search (#24893): kept on this page only, never saved, gone when the page goes.
+    @State private var query = ""
+    /// The page's "+" in the calendar: New To-Do due on the day shown (`TodoCalendarView.newToDo`).
+    @State private var calendarAdds = 0
     @State private var deletingItem: PersonalTodoItem? = nil
 
     var body: some View {
         VStack(spacing: Theme.Space.flush) {
-            modeHeader
-                .padding(.horizontal, Theme.Space.page)
-                .padding(.vertical, Theme.Space.s)
+            TodosModeBar(view: $viewMode, mode: $calendarMode)
 
             if viewMode == .calendar {
-                PersonalTodosCalendarSection(
+                PersonalTodosCalendar(
                     session: session,
-                    anchor: $calendarAnchor,
-                    showDone: $calendarShowDone,
-                    openDetail: openDetail
+                    store: store,
+                    mode: $calendarMode,
+                    anchor: calendarAnchor,
+                    newToDo: calendarAdds,
+                    openDetail: openDetail,
+                    showList: { viewMode = .list }
                 )
             } else {
+                PersonalTodosFilterStrip(store: store, filter: $filter)
+                    .padding(.horizontal, Theme.Space.page)
+                    .padding(.bottom, Theme.Space.s)
+                // The list's alone, as on the web: the calendar has no search, as To-dos' calendar has none.
                 listContent
+                    .pageSearchable(text: $query, placement: TodoListView.searchPlacement,
+                                    prompt: String(localized: "Search Personal To-dos [Tasks Kernel]"))
             }
         }
-        .sheet(isPresented: $showCreate) {
+        // the calendar's "+" makes one due on the day shown, over a day's card when one is up (the calendar's sheet)
+        .sheet(isPresented: Binding(get: { showCreate && viewMode == .list }, set: { showCreate = $0 })) {
             PersonalTodoEditorSheet(mode: .create, session: session)
         }
+        .onChange(of: showCreate) { _, asked in
+            guard asked, viewMode == .calendar else { return }
+            showCreate = false
+            calendarAdds += 1
+        }
+        #if DEBUG
+        // `-searchPersonalTodos <words>`: the list opens searched (screenshots).
+        .onAppear { if let words = UserDefaults.standard.string(forKey: "searchPersonalTodos") { query = words } }
+        #endif
         .accessibleConfirmationDialog(
             String(localized: "Delete Personal To-Do [Tasks Kernel]"),
             isPresented: Binding(
@@ -67,22 +93,17 @@ struct PersonalTodosView: View {
         }
     }
 
-    private var modeHeader: some View {
-        VStack(spacing: Theme.Space.s) {
-            SegmentedChoice(
-                String(localized: "View [Tasks Kernel]"),
-                [
-                    (value: PersonalTodoViewMode.list, label: String(localized: "List [Tasks Kernel]")),
-                    (value: PersonalTodoViewMode.calendar, label: String(localized: "Calendar [Tasks Kernel]")),
-                ],
-                selection: $viewMode
-            )
-            .accessibilityIdentifier("tasksKernel.personal.viewMode")
-
-            if viewMode == .list {
-                PersonalTodosFilterStrip(store: store, filter: $filter)
-            }
-        }
+    /// The calendar's day as `calendarDay` keeps it: today (`openedAt`) when none is kept or it is today, else that day.
+    private var calendarAnchor: Binding<Date> {
+        Binding(
+            get: {
+                guard let day = TasksKernelFormat.storedDay(calendarDay), !Calendar.current.isDate(day, inSameDayAs: openedAt) else {
+                    return openedAt
+                }
+                return day
+            },
+            set: { calendarDay = TasksKernelFormat.storedDay($0) }
+        )
     }
 
     @ViewBuilder
@@ -134,7 +155,15 @@ struct PersonalTodosView: View {
     }
 
     private func itemsList(_ allItems: [PersonalTodoItem], error: (any Error)?) -> some View {
+        // Searched within the filter shown; the filters' counts stay whole, as on the To-dos page.
+        let words = TodoSearch.words(query)
         let visible = TasksKernelFormat.filteredPersonalItems(allItems, filter: filter)
+            .filter { TasksKernelFormat.personalItem($0, matches: words) }
+        // Active in the module's due buckets when it sends them; a list they leave nothing of stays plain.
+        let sections = filter == .active ? store.due.flatMap {
+            let drawn = TasksKernelFormat.personalDueSections($0, shown: visible, narrowed: !words.isEmpty)
+            return drawn.isEmpty ? nil : drawn
+        } : nil
         return List {
             if let error {
                 Section {
@@ -148,7 +177,20 @@ struct PersonalTodosView: View {
                 }
             }
 
-            if visible.isEmpty {
+            if visible.isEmpty, !words.isEmpty {
+                Section {
+                    EmptyStateView(
+                        symbol: Theme.Icon.search,
+                        title: String(localized: "No Results for “\(words)”"),
+                        message: String(localized: "Searched titles, notes, sections and checklists in \(filter.title) only. [Tasks Kernel]"),
+                        action: (title: String(localized: "Clear Search"), run: { query = "" })
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Theme.Space.xl)
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("tasksKernel.personal.searchEmpty")
+                }
+            } else if visible.isEmpty {
                 Section {
                     EmptyStateView(
                         symbol: emptySymbol,
@@ -164,100 +206,22 @@ struct PersonalTodosView: View {
                     .accessibilityIdentifier("tasksKernel.personal.empty")
                 }
             } else {
-                Section {
-                    ForEach(visible, id: \.id) { item in
-                        PersonalTodoRow(
-                            item: item,
-                            onToggleDone: {
-                                Task { await toggleDone(item) }
-                            },
-                            onOpen: {
-                                Haptics.tap()
-                                openDetail(item.id)
+                if let sections {
+                    // Active by when it is due (#24893): the module's buckets, in its order, with no bucketing here.
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(section.items, id: \.id) { item in
+                                itemRow(item, overdue: section.key == .overdue)
                             }
-                        )
-                        .themedRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if item.scheduleOnly != true {
-                                Button(role: .destructive) {
-                                    deletingItem = item
-                                } label: {
-                                    Label(String(localized: "Delete [Tasks Kernel]"), systemImage: Theme.Icon.delete)
-                                }
-                            }
-                            if item.doneAt == nil {
-                                let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
-                                Button {
-                                    Task { await toggleSomeday(item, someday: !isSomeday) }
-                                } label: {
-                                    Label(
-                                        isSomeday
-                                            ? String(localized: "Move to Active [Tasks Kernel]")
-                                            : String(localized: "Someday [Tasks Kernel]"),
-                                        systemImage: isSomeday ? Theme.Icon.restoreShelved : Theme.Icon.someday
-                                    )
-                                }
-                                .tint(Theme.somedayTint)
-                            }
+                        } header: {
+                            TodoDueHeader(key: section.key, count: section.count)
                         }
-                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            if item.scheduleOnly != true {
-                                Button {
-                                    Task { await toggleDone(item) }
-                                } label: {
-                                    Label(
-                                        item.doneAt == nil
-                                            ? String(localized: "Done [Tasks Kernel]")
-                                            : String(localized: "Reopen [Tasks Kernel]"),
-                                        systemImage: Theme.Icon.done
-                                    )
-                                }
-                                .tint(Theme.positive)
-                            }
+                    }
+                } else {
+                    Section {
+                        ForEach(visible, id: \.id) { item in
+                            itemRow(item)
                         }
-                        .contextMenu {
-                            if item.scheduleOnly != true {
-                                Button {
-                                    Task { await toggleDone(item) }
-                                } label: {
-                                    Label(
-                                        item.doneAt == nil
-                                            ? String(localized: "Mark Done [Tasks Kernel]")
-                                            : String(localized: "Reopen [Tasks Kernel]"),
-                                        systemImage: Theme.Icon.done
-                                    )
-                                }
-                            }
-                            if session.coreAccess.canRead {
-                                Button {
-                                    Task { await delegateItem(item) }
-                                } label: {
-                                    Label(String(localized: "Delegate to Assistant [Tasks Kernel]"), systemImage: Theme.Icon.routeToTask)
-                                }
-                            }
-                            let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
-                            if item.doneAt == nil {
-                                Button {
-                                    Task { await toggleSomeday(item, someday: !isSomeday) }
-                                } label: {
-                                    Label(
-                                        isSomeday
-                                            ? String(localized: "Move to Active [Tasks Kernel]")
-                                            : String(localized: "Move to Someday [Tasks Kernel]"),
-                                        systemImage: isSomeday ? Theme.Icon.restoreShelved : Theme.Icon.someday
-                                    )
-                                }
-                            }
-                            if item.scheduleOnly != true {
-                                Divider()
-                                Button(role: .destructive) {
-                                    deletingItem = item
-                                } label: {
-                                    Label(String(localized: "Delete [Tasks Kernel]"), systemImage: Theme.Icon.delete)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("tasksKernel.personal.row.\(item.id.rawValue)")
                     }
                 }
             }
@@ -265,7 +229,108 @@ struct PersonalTodosView: View {
         .themedPage()
         .contentMargins(.top, Theme.Space.xs, for: .scrollContent)
         .refreshable { await store.send(.refresh) }
+        // The buckets move at the module's next boundary: read the list again then.
+        .todoDueBoundaryRead(sections == nil ? nil : store.due?.nextBoundary) { await store.send(.refresh) }
         .accessibilityIdentifier("tasksKernel.personal.list")
+    }
+
+    /// One row of the list with its swipes and menu; `overdue` draws its due date in the overdue red (#24893, the
+    /// module's overdue bucket, as the To-dos page draws an overdue to-do's date).
+    @ViewBuilder
+    private func itemRow(_ item: PersonalTodoItem, overdue: Bool = false) -> some View {
+        PersonalTodoRow(
+            item: item,
+            overdue: overdue,
+            onToggleDone: {
+                Task { await toggleDone(item) }
+            },
+            onOpen: {
+                Haptics.tap()
+                openDetail(item.id)
+            }
+        )
+        .themedRow()
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if item.scheduleOnly != true {
+                Button(role: .destructive) {
+                    deletingItem = item
+                } label: {
+                    Label(String(localized: "Delete [Tasks Kernel]"), systemImage: Theme.Icon.delete)
+                }
+            }
+            if item.doneAt == nil {
+                let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
+                Button {
+                    Task { await toggleSomeday(item, someday: !isSomeday) }
+                } label: {
+                    Label(
+                        isSomeday
+                            ? String(localized: "Move to Active [Tasks Kernel]")
+                            : String(localized: "Someday [Tasks Kernel]"),
+                        systemImage: isSomeday ? Theme.Icon.restoreShelved : Theme.Icon.someday
+                    )
+                }
+                .tint(Theme.somedayTint)
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if item.scheduleOnly != true {
+                Button {
+                    Task { await toggleDone(item) }
+                } label: {
+                    Label(
+                        item.doneAt == nil
+                            ? String(localized: "Done [Tasks Kernel]")
+                            : String(localized: "Reopen [Tasks Kernel]"),
+                        systemImage: Theme.Icon.done
+                    )
+                }
+                .tint(Theme.positive)
+            }
+        }
+        .contextMenu {
+            if item.scheduleOnly != true {
+                Button {
+                    Task { await toggleDone(item) }
+                } label: {
+                    Label(
+                        item.doneAt == nil
+                            ? String(localized: "Mark Done [Tasks Kernel]")
+                            : String(localized: "Reopen [Tasks Kernel]"),
+                        systemImage: Theme.Icon.done
+                    )
+                }
+            }
+            if session.coreAccess.canRead {
+                Button {
+                    Task { await delegateItem(item) }
+                } label: {
+                    Label(String(localized: "Delegate to Assistant [Tasks Kernel]"), systemImage: Theme.Icon.routeToTask)
+                }
+            }
+            let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
+            if item.doneAt == nil {
+                Button {
+                    Task { await toggleSomeday(item, someday: !isSomeday) }
+                } label: {
+                    Label(
+                        isSomeday
+                            ? String(localized: "Move to Active [Tasks Kernel]")
+                            : String(localized: "Move to Someday [Tasks Kernel]"),
+                        systemImage: isSomeday ? Theme.Icon.restoreShelved : Theme.Icon.someday
+                    )
+                }
+            }
+            if item.scheduleOnly != true {
+                Divider()
+                Button(role: .destructive) {
+                    deletingItem = item
+                } label: {
+                    Label(String(localized: "Delete [Tasks Kernel]"), systemImage: Theme.Icon.delete)
+                }
+            }
+        }
+        .accessibilityIdentifier("tasksKernel.personal.row.\(item.id.rawValue)")
     }
 
     private var emptySymbol: String {
@@ -387,11 +452,14 @@ private struct PersonalTodosFilterStrip: View {
 /// Cheap, `Equatable` row for Personal To-dos (P4, P6).
 private struct PersonalTodoRow: View, Equatable {
     let item: PersonalTodoItem
+    /// In the module's overdue bucket: the due date in the overdue red.
+    let overdue: Bool
     let onToggleDone: () -> Void
     let onOpen: () -> Void
 
     static func == (lhs: PersonalTodoRow, rhs: PersonalTodoRow) -> Bool {
         lhs.item.id == rhs.item.id
+            && lhs.overdue == rhs.overdue
             && lhs.item.title == rhs.item.title
             && lhs.item.updatedAt == rhs.item.updatedAt
             && lhs.item.doneAt == rhs.item.doneAt
@@ -448,7 +516,7 @@ private struct PersonalTodoRow: View, Equatable {
                         if dueText != nil || item.remindAt != nil || !(item.section ?? "").isEmpty || totalSteps > 0 || linkedCount > 0 {
                             HStack(spacing: Theme.Space.sm) {
                                 if let dueText {
-                                    Chip(text: dueText, symbol: Theme.Icon.dueDate, look: .neutral, compact: true)
+                                    Chip(text: dueText, symbol: Theme.Icon.dueDate, look: overdue ? .tint(Theme.danger) : .neutral, compact: true)
                                 }
                                 if item.remindAt != nil {
                                     ThemedIcon(Theme.Icon.reminder)
@@ -486,217 +554,6 @@ private struct PersonalTodoRow: View, Equatable {
             .buttonStyle(.plain)
         }
         .padding(.vertical, Theme.Space.xxs)
-    }
-}
-
-/// Server-projected 7-day Calendar view for Personal To-dos (uses server day assignments verbatim).
-private struct PersonalTodosCalendarSection: View {
-    let session: TasksKernelSession
-    @Binding var anchor: Date
-    @Binding var showDone: Bool
-    let openDetail: (PersonalTodoID) -> Void
-
-    private var range: (from: String, to: String) {
-        TasksKernelFormat.weekRange(startingAt: anchor)
-    }
-
-    private var reloadID: String {
-        "\(range.from)|\(range.to)|\(showDone)"
-    }
-
-    var body: some View {
-        VStack(spacing: Theme.Space.flush) {
-            calendarControls
-                .padding(.horizontal, Theme.Space.page)
-                .padding(.bottom, Theme.Space.s)
-
-            calendarContent
-        }
-        .task(id: reloadID) {
-            await session.loadPersonalCalendar(from: range.from, to: range.to, showDone: showDone)
-        }
-    }
-
-    private var calendarControls: some View {
-        HStack(spacing: Theme.Space.s) {
-            Button {
-                Haptics.tap()
-                anchor = Calendar.current.date(byAdding: .day, value: -7, to: anchor) ?? anchor
-            } label: {
-                ThemedIcon(Theme.Icon.back)
-                    .scaledFrame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget)
-            }
-            .accessibilityLabel(String(localized: "Previous Week [Tasks Kernel]"))
-            .accessibilityIdentifier("tasksKernel.personal.calendar.prev")
-
-            Button {
-                Haptics.tap()
-                anchor = Date()
-            } label: {
-                Text(String(localized: "Today [Tasks Kernel]"))
-                    .font(Theme.Font.secondaryStrong)
-                    .lineLimit(1)
-            }
-            .themedButton()
-            .accessibilityIdentifier("tasksKernel.personal.calendar.today")
-
-            Button {
-                Haptics.tap()
-                anchor = Calendar.current.date(byAdding: .day, value: 7, to: anchor) ?? anchor
-            } label: {
-                ThemedIcon(Theme.Icon.forward)
-                    .scaledFrame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget)
-            }
-            .accessibilityLabel(String(localized: "Next Week [Tasks Kernel]"))
-            .accessibilityIdentifier("tasksKernel.personal.calendar.next")
-
-            Spacer()
-
-            Toggle(String(localized: "Show Done [Tasks Kernel]"), isOn: $showDone)
-                .labelsHidden()
-                .accessibilityLabel(String(localized: "Show Done [Tasks Kernel]"))
-                .accessibilityIdentifier("tasksKernel.personal.calendar.showDone")
-            Text("Done [Tasks Kernel]")
-                .font(Theme.Font.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
-    @ViewBuilder
-    private var calendarContent: some View {
-        switch session.personalCalendar {
-        case .idle, .loading(nil):
-            VStack(spacing: Theme.Space.m) {
-                RowProgress()
-                Text("Loading schedule… [Tasks Kernel]")
-                    .font(Theme.Font.secondary)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .themedGroupedPage()
-        case .loading(let previous?):
-            calendarList(previous, error: nil)
-        case .loaded(let calendar):
-            calendarList(calendar, error: nil)
-        case .failed(let error, let previous):
-            if let previous {
-                calendarList(previous, error: error)
-            } else {
-                ScrollView {
-                    EmptyStateView(
-                        symbol: Theme.Icon.calendarView,
-                        title: String(localized: "Couldn't Load Schedule [Tasks Kernel]"),
-                        message: TasksKernelFormat.errorMessage(error),
-                        action: (title: String(localized: "Retry [Tasks Kernel]"), run: {
-                            Task { await session.loadPersonalCalendar(from: range.from, to: range.to, showDone: showDone) }
-                        }),
-                        tint: Theme.caution
-                    )
-                    .padding(Theme.Space.xl)
-                }
-                .themedGroupedPage()
-            }
-        }
-    }
-
-    private func calendarList(_ calendar: PersonalTodoCalendar, error: (any Error)?) -> some View {
-        let grouped = groupedDays(calendar.entries)
-        return List {
-            if let error {
-                Section {
-                    NoticeBanner(text: TasksKernelFormat.errorMessage(error), tone: .danger, symbol: Theme.Icon.error) {
-                        Button(String(localized: "Retry [Tasks Kernel]")) {
-                            Task { await session.loadPersonalCalendar(from: range.from, to: range.to, showDone: showDone) }
-                        }
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
-            }
-
-            if grouped.isEmpty {
-                Section {
-                    EmptyStateView(
-                        symbol: Theme.Icon.calendarView,
-                        title: String(localized: "Nothing Scheduled [Tasks Kernel]"),
-                        message: String(localized: "Personal to-dos with due dates in this week appear here. [Tasks Kernel]")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, Theme.Space.xl)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("tasksKernel.personal.calendar.empty")
-                }
-            } else {
-                ForEach(grouped, id: \.day) { group in
-                    Section(TasksKernelFormat.calendarDayHeading(group.day)) {
-                        ForEach(group.entries, id: \.id) { entry in
-                            Button {
-                                Haptics.tap()
-                                openDetail(entry.id)
-                            } label: {
-                                HStack(spacing: Theme.Space.m) {
-                                    ThemedIcon(entry.done ? Theme.Icon.successFilled : Theme.Icon.unchecked)
-                                        .font(Theme.Font.secondary)
-                                        .foregroundStyle(entry.done ? Theme.positive : .secondary)
-                                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                        Text(entry.title)
-                                            .font(Theme.Font.body)
-                                            .strikethrough(entry.done)
-                                            .foregroundStyle(entry.done ? .secondary : .primary)
-                                            .lineLimit(2)
-                                        HStack(spacing: Theme.Space.xs) {
-                                            if entry.allDay {
-                                                Text("All day [Tasks Kernel]")
-                                                    .font(Theme.Font.caption)
-                                                    .foregroundStyle(.secondary)
-                                            } else if let dueAt = entry.dueAt {
-                                                Text(TasksKernelFormat.shortTime(dueAt))
-                                                    .font(Theme.Font.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            if entry.reminding {
-                                                ThemedIcon(Theme.Icon.reminder)
-                                                    .font(Theme.Font.label)
-                                                    .foregroundStyle(Theme.caution)
-                                            }
-                                        }
-                                    }
-                                    Spacer()
-                                    ThemedIcon(Theme.Icon.disclosure)
-                                        .font(Theme.Font.label)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .themedRow()
-                        }
-                    }
-                }
-            }
-        }
-        .themedPage()
-        .refreshable {
-            await session.loadPersonalCalendar(from: range.from, to: range.to, showDone: showDone)
-        }
-        .accessibilityIdentifier("tasksKernel.personal.calendar.list")
-    }
-
-    private struct DayGroup {
-        let day: String
-        let entries: [PersonalTodoCalendar.Entry]
-    }
-
-    /// Preserves server day order and entry order within each day.
-    private func groupedDays(_ entries: [PersonalTodoCalendar.Entry]) -> [DayGroup] {
-        var order: [String] = []
-        var map: [String: [PersonalTodoCalendar.Entry]] = [:]
-        for entry in entries {
-            if map[entry.day] == nil { order.append(entry.day) }
-            map[entry.day, default: []].append(entry)
-        }
-        return order.map { DayGroup(day: $0, entries: map[$0] ?? []) }
     }
 }
 
@@ -1153,7 +1010,8 @@ struct PersonalTodoEditorSheet: View {
     private let hadInitialDueDate: Bool
     private let hadInitialReminder: Bool
 
-    init(mode: Mode, session: TasksKernelSession) {
+    /// `due`: a new one made on the calendar (#24892), due where it was tapped, as the calendar's own New To-Do starts.
+    init(mode: Mode, session: TasksKernelSession, due: TodoCalendarSlot? = nil) {
         self.mode = mode
         self.session = session
         switch mode {
@@ -1162,9 +1020,11 @@ struct PersonalTodoEditorSheet: View {
             _notes = State(initialValue: "")
             _section = State(initialValue: "")
             _priority = State(initialValue: .normal)
-            _hasDue = State(initialValue: false)
-            _allDayDue = State(initialValue: true)
-            _dueDateValue = State(initialValue: Date())
+            _hasDue = State(initialValue: due != nil)
+            _allDayDue = State(initialValue: due?.time == nil)
+            _dueDateValue = State(initialValue: due.map { slot in
+                slot.time ?? Calendar.current.date(bySettingHour: TodoCalendar.morning + 1, minute: 0, second: 0, of: slot.day) ?? slot.day
+            } ?? Date())
             _hasReminder = State(initialValue: false)
             _remindAtValue = State(initialValue: Date().addingTimeInterval(3600))
             _steps = State(initialValue: [])

@@ -21,8 +21,12 @@ const (
 // Known says whether t is one of the tiers ("" is not: it leaves the tier to the model).
 func (t Tier) Known() bool { return t == TierAction || t == TierFYI || t == TierNoise }
 
+// ConnectorCommitOID is an observed Git commit object ID (SHA), not an entity ID. Empty means unknown.
+type ConnectorCommitOID string
+
 // Done reasons of an InboxThing (the inbox item's done_by).
 const (
+	// DoneRead means the thread is over without the user: merged, closed, the request withdrawn.
 	DoneRead    = "read"    // over without the user: merged, closed, the request withdrawn
 	DoneReplied = "replied" // the user answered (here or elsewhere)
 )
@@ -43,13 +47,20 @@ type InboxThing struct {
 	Sender       string        `json:"sender,omitempty"` // who made the newest move
 	PreviewMedia []ThreadMedia `json:"preview_media,omitempty"`
 	Preview      string        `json:"preview,omitempty"` // the newest move in a line
-	Context      string        `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
+	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
+	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
+	LastText string `json:"last_text,omitempty"`
+	Context  string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
 	// At is when the newest move happened; Last marks it, and a different Last adds to the open item.
 	At   time.Time `json:"at,omitempty"`
 	Last string    `json:"last,omitempty"`
 	URL  string    `json:"url,omitempty"` // the thread on the web, opened in the app
 	// ThreadState is the observed lifecycle of a GitHub pull request: open, closed or merged.
 	ThreadState string `json:"thread_state,omitempty"`
+	// HeadOID is the pull request's current head when the source already read its details. It lets an associated
+	// criterion evidence observation reuse that response instead of making another provider request.
+	HeadOID ConnectorCommitOID `json:"head_oid,omitempty"`
 	// OpenURL is a link the system opens instead (sms:…: "Reply in Messages"), kept apart from URL.
 	OpenURL string `json:"open_url,omitempty"`
 	// ReplyTo says where a reply goes and who sees it ("Comment on example-org/example-repo#12 (anyone who can see the repo)");

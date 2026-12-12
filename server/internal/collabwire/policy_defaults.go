@@ -265,6 +265,8 @@ type SubmitTurnRequest struct {
 	ReplyTo      GroupMessageID
 	EvidenceRefs []string
 	ClientID     wireids.ClientMsgID
+	// Tokens is what the turn cost (its prompt and answer), counted against the group budget; 0 estimates it from Text.
+	Tokens int
 }
 
 // SubmitTurnResult reports the recorded message, updated run state, and whether a stale post-takeover reply was quarantined.
@@ -316,6 +318,16 @@ type AddAnnotationRequest struct {
 	BlockID        MessageBlockID
 	QuoteHash      string
 	Text           string
+}
+
+// AuthorRevisionRequest sends an annotated message back to the member who wrote it: Text is the owner's request as it
+// is posted to the group (it names the author with an explicit @), anchored to the message's current revision.
+type AuthorRevisionRequest struct {
+	GroupID   GroupID
+	MessageID GroupMessageID
+	ActorID   ParticipantID
+	Text      string
+	ClientID  wireids.ClientMsgID
 }
 
 // CreateOrgNodeRequest creates a formal organizational or direction node.

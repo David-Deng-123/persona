@@ -19,7 +19,7 @@ import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
-import { OpencodeAcpClient, privateAcpArgs } from './acp.js'
+import { OpencodeAcpClient, opencodeCliMajorOf, privateAcpArgs } from './acp.js'
 import { createAssistantWorkers } from './assistant-workers.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { createSupervisionStore, policyEnvironment, supportsSystemPrompt } from './supervision.js'
@@ -51,6 +51,7 @@ import {
   PERSONA_EFFORTS,
   readConfiguredModel,
   resolveModel,
+  stripJsonc,
 } from './models.js'
 
 export const COMPANION_VERSION = '0.4.0'
@@ -82,7 +83,20 @@ export function buildAcpEnv(baseEnv = process.env) {
   perm.bash = 'ask'
   perm.edit = 'ask'
   perm.write = 'ask'
-  return { ...baseEnv, OPENCODE_PERMISSION: JSON.stringify(perm) }
+  // OpenCode 2.x ignores OPENCODE_PERMISSION: without the same rules in the inline configuration its shell and write
+  // tools run without asking, so mode and command-gate checks never see them. 1.x reads both. Inline configuration that
+  // is not a JSON(C) object would not load anyway; it is replaced rather than left without the rules.
+  let config = {}
+  if (typeof baseEnv?.OPENCODE_CONFIG_CONTENT === 'string' && baseEnv.OPENCODE_CONFIG_CONTENT.trim()) {
+    try {
+      const parsed = JSON.parse(stripJsonc(baseEnv.OPENCODE_CONFIG_CONTENT))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed
+    } catch {}
+  }
+  const prior = config.permission
+  const base = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : typeof prior === 'string' ? { '*': prior } : {}
+  config = { ...config, permission: { ...base, ...perm } }
+  return { ...baseEnv, OPENCODE_PERMISSION: JSON.stringify(perm), OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
 }
 
 /**
@@ -164,7 +178,8 @@ export function createOpencodeCompanion(options = {}) {
 
   let assistantWorkers
   let assistantReaper
-  const acpOptions = { bin, args: options.args, cwd: home, env: buildAcpEnv(env), log }
+  const acpEnv = buildAcpEnv(env)
+  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
   const policyStore = options.policyStore || createSupervisionStore({ home, bin, env: acpOptions.env, directory: options.policyDir })
   let supervisionReady = null
   const sharedAcp = options.acp || new OpencodeAcpClient(acpOptions)
@@ -255,6 +270,7 @@ export function createOpencodeCompanion(options = {}) {
 
   const rt = createRuntime({
     listSessions,
+    listHistory,
     items,
     cursor,
     item,
@@ -525,6 +541,15 @@ export function createOpencodeCompanion(options = {}) {
     return db ?? null
   }
 
+  function resetDbIfClosed(err) {
+    if (/not an? (database|open)|closed/i.test(String(err?.message))) {
+      db = undefined
+      schemaKind = ''
+      partsFor = undefined
+      partsPresent = false
+    }
+  }
+
   async function queryRows(sql, ...params) {
     const d = await database()
     if (!d) return []
@@ -532,12 +557,7 @@ export function createOpencodeCompanion(options = {}) {
       return d.all(sql, ...params)
     } catch (err) {
       log(`persona: opencode query: ${err.message}`)
-      if (/not an? (database|open)|closed/i.test(String(err.message))) {
-        db = undefined
-        schemaKind = ''
-        partsFor = undefined
-        partsPresent = false
-      }
+      resetDbIfClosed(err)
       return []
     }
   }
@@ -936,6 +956,106 @@ export function createOpencodeCompanion(options = {}) {
       id: (r) => r.session_id,
       updatedAt: (r) => Date.parse(r.updated_at) || 0,
     })
+  }
+
+  // #24036: windowed history over the FULL opencode.db catalog. Unlike dbRows/listSessions this is not bounded
+  // by ROOTS (200), the 7-day listDays window or maxSessions, and it keeps archived root sessions (time_archived set)
+  // with archived:true. The shared rt.history helper applies the request window, ordering and cursor paging; the real
+  // persisted epoch times (time_updated/time_created) are preserved instead of replayed as the read moment.
+  function epochMs(value) {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? n : 0
+  }
+
+  function historyRowFromDb(r) {
+    const directory = typeof r.directory === 'string' ? r.directory : ''
+    const updatedMs = epochMs(r.time_updated) || epochMs(r.time_created)
+    const createdMs = epochMs(r.time_created)
+    const row = {
+      session_id: r.id,
+      title: (typeof r.title === 'string' && r.title.trim()) || basename(directory) || 'opencode',
+      cwd: directory,
+      status: 'offline',
+      rev: 0,
+      space_id: directory,
+      space_name: basename(directory),
+      space_kind: 'opencode',
+    }
+    if (updatedMs) row.updated_at = new Date(updatedMs).toISOString()
+    if (createdMs) row.started_at = new Date(createdMs).toISOString()
+    if (epochMs(r.time_archived) > 0) row.archived = true
+    const model = parseSessionModelJson(r.model)
+    if (model) row.model = model
+    return row
+  }
+
+  // Every root session of the detected schema, archived ones included, newest first. Queries run directly on `d` so
+  // SQLite failures propagate to listHistory and produce complete:false with cached/live fallback rather than [] + complete:true.
+  function historyDbRows(d) {
+    let kind = schemaKind
+    if (!kind) {
+      const tables = new Set(d.all("select name from sqlite_master where type = 'table'").map((r) => r.name))
+      if (tables.has('session_v2') && tables.has('session_message')) {
+        schemaKind = 'v2'
+        if (db === d && tables.has('session_part')) {
+          partsFor = d
+          partsPresent = true
+        }
+        kind = 'v2'
+      } else if (tables.has('session') && tables.has('message') && tables.has('part')) {
+        schemaKind = 'v1'
+        kind = 'v1'
+      }
+    }
+    if (kind === 'v2') {
+      return d.all(
+        'select id, title, directory, model, time_created, time_updated, time_archived from session_v2 where parent_id is null order by time_updated desc',
+      )
+    }
+    if (kind === 'v1') {
+      return d.all(
+        'select id, title, directory, model, time_created, time_updated, time_archived from session where parent_id is null order by time_updated desc',
+      )
+    }
+    return []
+  }
+
+  async function listHistory(params) {
+    const rows = []
+    const seenIds = new Set()
+    let complete = true
+    try {
+      const d = await database()
+      if (!d) {
+        // No readable opencode.db (missing file, no sqlite binding or a repeated open failure): the only history this
+        // companion can know is the ACP sessions it drives in memory. The disk catalog is not proven complete.
+        complete = false
+      } else {
+        for (const r of historyDbRows(d)) {
+          if (!r?.id || seenIds.has(r.id)) continue
+          seenIds.add(r.id)
+          rows.push(historyRowFromDb(r))
+        }
+      }
+    } catch (err) {
+      resetDbIfClosed(err)
+      log(`persona: opencode list history: ${err.message}`)
+      complete = false
+      // Degrade to the last capped live catalog rather than answering an empty source.
+      for (const r of listCache.rows) {
+        if (!r?.id || seenIds.has(r.id)) continue
+        seenIds.add(r.id)
+        rows.push(historyRowFromDb(r))
+      }
+    }
+    // Sessions this companion drives over ACP may not be flushed into opencode.db yet (or opencode.db may be
+    // unavailable); always merge live in-memory sessions as listSessions does.
+    for (const [id, s] of live) {
+      if (closedSessions.has(id) || seenIds.has(id)) continue
+      seenIds.add(id)
+      rows.push(liveRow(s))
+    }
+    return rt.history(rows, params, { complete })
   }
 
   async function sessionContent(id) {

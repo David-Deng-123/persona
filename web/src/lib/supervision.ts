@@ -1,5 +1,5 @@
 import type { TodoWaitWatch, TodoWaitWatchObservation } from "./todo-wait-wire";
-import type { CriterionArtifact, CriterionReview } from "./criterion-evidence-wire";
+import type { CriterionArtifact } from "./criterion-evidence-wire";
 import { formatDate, t } from "../i18n";
 import { isLegacyCodexRouteNotice } from "./compatibility";
 import type { Todo } from "./todos";
@@ -101,6 +101,8 @@ export interface TaskReview {
 }
 
 export interface Supervision {
+  /** Server projection; a fresh accepted review removes it. */
+  acceptance_recheck?: { reason: "repository" | "links" | "completion" | "delivery"; requested_at: string; queued: boolean };
   supervisor: string;
   done_when?: string[];
   /** Latest per-entry reports/checks. Absent on older hubs; done_when owns text and order. */
@@ -129,7 +131,6 @@ export type { CriterionArtifact } from "./criterion-evidence-wire";
 export interface CriterionStatus {
   evidence_at?: string;
   return_reason?: string;
-  review?: CriterionReview;
   criterion: string;
   state: "pending" | "met" | "not_met";
   evidence?: string;
@@ -275,7 +276,6 @@ export type CheckMark = "met" | "missing" | "open" | "unchecked" | "stale";
 
 export interface ChecklistEntry {
   return_reason?: string;
-  review?: CriterionReview;
   criterion: string;
   mark: CheckMark;
   evidence?: string;
@@ -300,7 +300,6 @@ export function checklist(sup: Supervision | undefined): ChecklistEntry[] {
       mark: "state" in c && c.state !== "not_met" && c.artifacts?.some((a) => a.stale) ? "stale" : "state" in c ? (c.state === "met" ? "met" : c.state === "not_met" ? "missing" : "open") : c.met ? "met" : "missing",
       evidence: c.evidence || undefined,
       artifacts: c.artifacts,
-      review: "state" in c ? c.review : undefined,
       return_reason: "state" in c ? c.return_reason : undefined,
       ...("state" in c ? { at: c.at, by: c.by } : {}),
     });

@@ -88,6 +88,33 @@ final class DemoHub {
         data = all
         machines = all["machines"]?.array ?? []
         sessions = all["sessions"]?.array ?? []
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "showSampleBackgroundBlocker") {
+            let sampleAt = Self.iso(start.addingTimeInterval(-30))
+            let task1At = Self.iso(start.addingTimeInterval(-12 * 60))
+            let task2At = Self.iso(start.addingTimeInterval(-75 * 60))
+            let sampleUndelivered: JSONValue = .object([
+                "id": .string("sample-bg-blocked"),
+                "text": .string("Please summarize the latest deployment check once it finishes."),
+                "at": .string(sampleAt),
+                "state": .string("waiting"),
+                "queued": .bool(true),
+                "blocker": .string(UndeliveredMessage.backgroundTasksBlocker),
+                "background_tasks": .array([
+                    .object(["description": .string("Run integration test suite"), "started_at": .string(task1At)]),
+                    .object(["description": .string("Watch staging health monitor"), "started_at": .string(task2At)]),
+                ]),
+                "background_tasks_count": .number(2),
+            ])
+            for i in sessions.indices where sessions[i]["session_id"]?.string == "b2e4d6f8-0000-4000-8000-000000000003" {
+                guard case .object(var o) = sessions[i] else { continue }
+                o["state"] = .string("working")
+                o["background_working"] = .bool(true)
+                o["undelivered"] = .array([sampleUndelivered])
+                sessions[i] = .object(o)
+            }
+        }
+        #endif
         items = (all["items"]?.object ?? [:]).compactMapValues(\.array)
         interactions = all["interactions"]?.array ?? []
         inbox = all["inbox"]?.array ?? []
@@ -960,7 +987,10 @@ final class DemoHub {
         guard let mix = Self.usageMix[mid], present(mid, minute) else { return [] }
         let hour = Double(minute % 86400) / 3600
         let work = (1...15).contains(hour) ? max(0.02, sin(Double.pi * (hour - 1) / 14)) : 0.03
-        let jitter = Double(abs((minute / 60 &* 2_654_435_761 &+ mid.count &* 97) % 1000)) / 1000
+        let minuteHash: Int = (minute / 60) &* 2_654_435_761
+        let machineHash: Int = mid.count &* 97
+        let bucket: Int = (minuteHash &+ machineHash) % 1000
+        let jitter = Double(abs(bucket)) / 1000
         let w = work * (0.5 + jitter) * mix.scale
         return mix.runs.map { r in
             let f = w * r.share

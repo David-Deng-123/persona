@@ -145,6 +145,8 @@ to the same target. `scripts/ci/core-sample.py` does both, and one of its steps 
 
 3. **Write the program.** `ext.Main(ext.Program{…})` with `UI` (the page: `Render` and `Action`), `HTTP` (the route's
    handler) and `Init` (open your store in `init.Info().DataDir`). Draw text in `UIRequest.Locale`'s language.
+   Reserve the top-level `cache/` in that directory for rebuildable content under the
+   [upgrade snapshot and rollback convention](extensions.md#backup-before-an-upgrade).
 
 4. **Test it without a hub.**
 
@@ -233,7 +235,7 @@ and searchable without you.
 
 | | Extension | In-tree module |
 | --- | --- | --- |
-| Switch | `personad extension enable \| disable`, **Settings › Extensions**; immediate | The `modules` settings row or a build tag; at the next manager start |
+| Switch | `personad extension enable \| disable`, **Settings › Integrations** on the web, immediate | The `modules` settings row or **Settings › Integrations** on the web. Hot switches apply live and other switches take effect after restarting the Manager. A build tag controls which modules are included. |
 | Flag | Its own name from `api.features` (never `module.…`) | `module.<id>`, with the `modules` marker |
 | Client entry | The apps list extension pages from the hub; nothing to register in a client | A registration in each client's module list |
 | Client code | None: a declarative View every client draws | Native code per client |

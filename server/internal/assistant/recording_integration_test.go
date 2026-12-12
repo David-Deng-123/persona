@@ -499,11 +499,10 @@ func TestMinutesPastMeetingTools(t *testing.T) {
 }
 
 // kb_get on a meeting imported from a connected app lists the recording whose calendar match is an overlapping event
-// but whose imported meeting it is (#8872).
+// but whose imported meeting it is (#8872), as on the meeting's other join entry and by its title (#28748).
 func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	needsRecordingModule(t) // the calendar match runs in the module's minutes round
-	f := newFakeHub()
-	s := kbServiceOn(t, f, newKBStore(), t.TempDir(), func(string, ...any) {})
+	s := kbServiceOn(t, newFakeHub(), newKBStore(), t.TempDir(), func(string, ...any) {})
 	setSettings(t, s, func(v *Settings) { v.Timezone = "Asia/Shanghai" })
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	e := kbEng(t, s)
@@ -512,6 +511,7 @@ func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	for _, it := range []*kb.Item{
 		{Kind: kb.KindEvent, ID: "e1", Title: "Design review", At: start.Add(-5 * time.Minute)},
 		{Kind: kb.KindMeeting, ID: "m1", Title: "Design review (video)", At: start.Add(time.Minute), URL: "https://meet.example.com/m1"},
+		{Kind: kb.KindMeeting, ID: "m2", Title: "Design review (video)", At: start.Add(-2 * time.Minute)}, // joined before, folded
 	} {
 		if err := e.Store.PutItem(it); err != nil {
 			t.Fatal(err)
@@ -527,8 +527,8 @@ func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	if r, _ := e.Store.Recording(id); r.Meeting == nil || r.Meeting.ID != "e1" || r.ImportedMeeting == nil || r.ImportedMeeting.ID != "m1" {
 		t.Fatalf("matched %+v, imported %+v", r.Meeting, r.ImportedMeeting)
 	}
-	for _, kind := range []string{"meetings", "events"} {
-		id1 := map[string]string{"meetings": "m1", "events": "e1"}[kind]
+	for _, ki := range [][2]string{{"meetings", "m1"}, {"meetings", "m2"}, {"meetings", "Design review (video)"}, {"events", "e1"}} {
+		kind, id1 := ki[0], ki[1]
 		out, err := runTool(s, "c1", "kb_get", map[string]any{"kind": kind, "id": id1})
 		if err != nil || !strings.Contains(out, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · ") {
 			t.Fatalf("kb_get %s:\n%s (%v)", kind, out, err)
@@ -882,11 +882,11 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 	ctx := context.Background()
 	s.originSet(ctx, "server", roomSess.SessionID, OriginMeeting, "rec-1", "")
 
-	// Even if Assistant was not set in incoming raw session, tryAgentName checks m.isAssistant and rejects naming.
+	// Even if Assistant was not set in incoming raw session, TryName checks m.isAssistant and rejects naming.
 	rawRoomSess := roomSess
 	rawRoomSess.Assistant = false
-	if s.tryAgentName(ctx, "server", rawRoomSess, time.Now()) {
-		t.Error("tryAgentName returned true for meeting room session, want false")
+	if s.agentNaming().TryName(ctx, "server", rawRoomSess, time.Now()) {
+		t.Error("TryName returned true for meeting room session, want false")
 	}
 
 	// Path 3: decorateInventory sets Assistant = true so the room never appears in apps' Agents lists or voice list_agents.
@@ -987,7 +987,7 @@ func TestMeetingRoomRunsOnTheCLI(t *testing.T) {
 // A room's row in the lists the apps and the extensions read (GET /api/v1/sessions) is the assistant's (its
 // guest-meeting/<recording id> directory counts as the assistant's since #6077) and says its origin meeting, its
 // recording and its title, so that the voice extension refuses an ordinary call bound to it (meeting_room) and the apps
-// leave its voice button out. Another row the book has an origin for is not an assistant's conversation and says none.
+// leave its voice button out. Another row the book has an origin for stays an Agent's row and says it too (#21779).
 func TestMeetingRoomRowSaysItsOrigin(t *testing.T) {
 	ft := newFleetTest(t)
 	machine, _ := ft.s.fleetMachine("mac")
@@ -1009,8 +1009,8 @@ func TestMeetingRoomRowSaysItsOrigin(t *testing.T) {
 	if r := rows[sid]; !r.Assistant || r.Origin != OriginMeeting || r.OriginRef != meetingRec || !strings.Contains(r.Title, "Design review") {
 		t.Fatalf("the room's row: assistant %v, origin %q %q, title %q", r.Assistant, r.Origin, r.OriginRef, r.Title)
 	}
-	if r := rows["agent"]; r.Origin != "" || r.OriginRef != "" || r.Title != "Fix the build" {
-		t.Fatalf("an agent's row: origin %q %q, title %q", r.Origin, r.OriginRef, r.Title)
+	if r := rows["agent"]; r.Assistant || r.Origin != OriginTask || r.OriginRef != "task1" || r.Title != "Fix the build" {
+		t.Fatalf("an agent's row: assistant %v, origin %q %q, title %q", r.Assistant, r.Origin, r.OriginRef, r.Title)
 	}
 	if r, ok := ft.s.decoratedSession("mac", sid); !ok || r.Origin != OriginMeeting || r.OriginRef != meetingRec {
 		t.Fatalf("the room's row alone: %v %q %q", ok, r.Origin, r.OriginRef)

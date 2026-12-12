@@ -92,13 +92,13 @@ export function outboxMessage(e: OutboxEntry): UserMessage {
 
 type Described = Pick<OutboxEntry, "text" | "images" | "at"> & Partial<Pick<OutboxEntry, "id" | "wordsOnly">>;
 
-const seenAs = (e: Described & Partial<Pick<OutboxEntry, "inDoubt">>): Sent => ({
+export const outboxSent = (e: Described & Partial<Pick<OutboxEntry, "inDoubt">>): Sent => ({
   id: e.wordsOnly ? undefined : e.id, text: parseUserText(e.text).text, images: e.images, at: e.at, inDoubt: e.inDoubt,
 });
 
 /** The transcript has this message: one of its latest user messages, or an item the hub tied to it, is its copy (lib/echo.ts). */
 export function arrived(e: Described, users: Seen[]): boolean {
-  return users.some((u) => isEcho(seenAs(e), u));
+  return users.some((u) => isEcho(outboxSent(e), u));
 }
 
 /** What stays once the transcript moved: arrived ones go (one copy each), and sent ones past the grace; sending and
@@ -109,7 +109,7 @@ export function arrived(e: Described, users: Seen[]): boolean {
  *  `users`: the latest user messages and the items the hub tied to a message (taggedSeen). `claimed`: the ones that
  *  already answered one, kept across calls. A definite new-id failure never settles by words alone: its Retry must stay. */
 export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed = new Set<string>()): OutboxEntry[] {
-  const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, seenAs, claimed);
+  const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, outboxSent, claimed);
   const tied = new Set(users.flatMap((u) => u.client_msg_id ?? []));
   return list.filter((e) => !shown.has(e) && !(e.state === "failed" && !e.wordsOnly && tied.has(e.id)) && (e.state !== "sent" || now - (e.acceptedAt ?? e.at) < SENT_GRACE_MS));
 }
@@ -739,6 +739,17 @@ export function noteSent(mid: string, sid: string, out: { text: string; images?:
   write(key, [...list(key), {
     id: uuid(), wordsOnly: true, text: out.text, images: out.images ?? [], inboxItemId: out.inboxItemId, at: Date.now(), state: "sent",
   }]);
+}
+
+/** A send the conversation refused only because it was compacting its context (code compacting, nothing typed): it
+ *  waits in the bubble as queued and goes again by itself once compaction ends (#25317), never as a failed send. */
+export function waitsForCompaction(e: Pick<OutboxEntry, "state" | "code" | "inDoubt">): boolean {
+  return e.state === "failed" && !e.inDoubt && e.code === "compacting";
+}
+
+/** Sends again every message of this conversation that waits for its compaction (waitsForCompaction). */
+export function retryCompactionWaiters(mid: string, sid: string): void {
+  for (const e of list(outboxKey(mid, sid))) if (waitsForCompaction(e)) void retryOutbox(mid, sid, e.id);
 }
 
 export function retryOutbox(mid: string, sid: string, id: string, clearDraft?: string): Promise<boolean> {

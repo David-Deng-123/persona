@@ -45,6 +45,11 @@ func (s *Service) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	return s.larkModule().Message(ctx, p)
 }
 
+// FeishuMenu is feishu.menu: the owner pressed an entry of the bot's menu (the module's menu.go).
+func (s *Service) FeishuMenu(ctx context.Context, p FeishuMenu) error {
+	return s.larkModule().Menu(ctx, p)
+}
+
 // FeishuAction is feishu.card_action: the owner pressed one of the bot's cards (the hub checked it is the owner); the
 // answer is the toast and the card to show instead. Feishu waits 3 seconds for it.
 func (s *Service) FeishuAction(ctx context.Context, p FeishuAction) (*botcard.CardResponse, error) {
@@ -389,7 +394,7 @@ func (h larkHost) ResolveInteraction(ctx context.Context, id string, r proto.Res
 	return h.s.resolveInteraction(ctx, channel.Feishu, id, r, action)
 }
 
-func (h larkHost) ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (bool, error) {
+func (h larkHost) ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error) {
 	return h.s.resolveInteractionAt(ctx, channel.Feishu, id, r, action, expected)
 }
 
@@ -427,7 +432,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		ask.Response = resp
 	} else if opt := a.Str("opt"); opt != "" { // an option of the decision other than the recommended one
 		if currentCard {
-			result, err = s.chooseOption(ctx, id, cardRound, opt)
+			result, err = s.chooseOption(withOwnerDecisionAnswer(ctx), id, cardRound, opt)
 		}
 		ask.Chosen = opt
 		ask.OptionTaken = result.taken && err == nil && !result.supervisorHandled // this successful click, not an ambiguous legacy choice
@@ -435,9 +440,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withoutCompositeOneShot(ctx), id, at)
+		result, err = s.acceptReviewRound(withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, at)
 	} else {
-		result, err = s.acceptTry(ctx, id, card)
+		result, err = s.acceptTry(withOwnerDecisionAnswer(ctx), id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")
@@ -462,6 +467,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		return "success", acceptedNote(l, &ask)
 	}
 	if result.taken {
+		if cur, ok := s.askCopy(id); ok && cur.Answer != nil {
+			ask = cur
+		}
 		return "success", acceptedNote(l, &ask) // "verified", "got it", or the recommendation taken (conclusion.go)
 	}
 	return "info", i18n.T(l, "assistant-feishu_cards.already_handled")
@@ -496,8 +504,8 @@ func (s *Service) startChatAgent(ctx context.Context, machine string, params map
 			Model: str("model"), Effort: str("effort"), Speed: str("speed"),
 			Capability: str("capability"), LegacyPermissionMode: str("permission_mode"),
 		},
-		DraftFn: launchadapt.DraftFromLarkStart,
-		Caller:  assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		DraftFn: launchadapt.DraftFromLarkStart, KeepLegacyDefaults: true,
+		Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
 	})
 	if err != nil {
 		return proto.Session{}, err

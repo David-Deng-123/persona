@@ -3,7 +3,7 @@ import { conversationDeletionScope, deletedConversationID, onConversationDeleted
 // Tasks dispatched from an assistant conversation (docs/assistant/unified-entry.md, iOS TasksStore / Shared/Tasks.swift): the plans,
 // each conversation's feed (what the hub inserted into it), where those go among the chat's lines, the day lines and
 // the quick results. A task is a todo whose `origin` is the conversation; its state is the todo's (lib/todos.ts).
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type ReactElement } from "react";
 import { api, enc } from "./api";
 import { formatDate, t } from "../i18n";
 import { parseAPIError } from "./api-errors";
@@ -15,12 +15,17 @@ import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
 import type { PlanStartView, PlanTaskCoveredBy } from "./plan-start-wire";
-import type { Todo, TodoAsk } from "./todos";
+import type { PlanTaskPrerequisite, Todo, TodoAsk } from "./todos";
+export type { PlanTaskPrerequisite };
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
 import { currentRoster, initialRosterRead, managerOf } from "./managers";
-import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
+import { readPersonaToolCall } from "./persona-tool-call";
+import { stripToolResultTimestampHeaders, type ChatLine } from "./turns";
+import { sameValue } from "./stable-lines";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
+import { newerTray } from "./conversation-tray";
+import type { ConversationTray } from "./conversation-tray-wire";
 import { timeNs } from "./times";
 import { MountReferences } from "./mount-references";
 
@@ -58,6 +63,15 @@ export interface PlanTask {
   workspace_resolved?: TaskWorkspaceResolved;
   launcher?: string;
   model?: string;
+  /** The hub's resolved launch, available before the Agent session appears. */
+  resolved?: {
+    agent?: string;
+    runtime?: string;
+    legacy_launcher?: string;
+    preset?: string;
+    requested_preset?: string;
+    preset_display_name?: string;
+  };
   /** An Agent preset (#2225): a tier of the model profile in use, resolved when the task starts. */
   tier?: string;
   permission?: string;
@@ -73,8 +87,11 @@ export interface PlanTask {
    *  `reuse_todo`): both stay when `todo_id` is cleared. */
   continues?: string;
   reuse_todo?: string;
+  after?: string[];
+  /** Server-resolved `after` prerequisite to-dos with current titles and completion status; omitted when none. */
+  prerequisites?: PlanTaskPrerequisite[];
   error?: string;
-  queue?: { key?: string; reason: string; claimed?: boolean };
+  queue?: { key?: string; reason: string; claimed?: boolean; blockers?: string[] };
   /** The failed start's coded refusal and its details (as a session's start_error_code / start_error_args). */
   error_code?: string;
   error_args?: Record<string, string>;
@@ -129,11 +146,20 @@ export interface FeedItem {
   body?: Record<string, unknown>;
 }
 
+/** A task a Today card lists. */
+export interface TodayTask {
+  id: string;
+  title: string;
+  at?: string;
+}
+
 export interface TodayBody {
   date: string;
-  done?: { id: string; title: string }[];
-  waiting?: { id: string; title: string }[];
-  pending_review?: { id: string; title: string }[];
+  /** Each row's `at` (#25119; absent on a card from a hub before it): when it was done, when the agent started waiting
+   *  on the owner, when it started waiting for the owner's check. */
+  done?: TodayTask[];
+  waiting?: TodayTask[];
+  pending_review?: TodayTask[];
   working?: number;
   meetings?: { start: string; end: string; title: string }[];
   at_me?: { name: string; unread?: number; preview?: string }[];
@@ -182,33 +208,16 @@ export interface BriefFailed {
 
 /** How one thing that did not go through ended, in the brief and on the "Today" card: did not start, run failed, skipped. */
 export function failedKey(x: BriefFailed): string {
-  if (x.kind === "routine") return x.skipped ? "assistant-brief.failed_skipped" : "assistant-brief.failed_run";
-  return "assistant-brief.failed_task";
+  if (x.kind === "routine") return x.skipped ? "assistant-brief.failed_skipped_how" : "assistant-brief.failed_run_how";
+  return "assistant-brief.failed_task_how";
 }
 
-/** "did not start · 03:12 — rpc: connection closed": how it ended, when, and why when the hub said. */
+/** "did not start — rpc: connection closed": how it ended, and why when the hub said. When it ended is the row's own
+ *  time column (the Today card's and a brief's failed rows, S16). */
 export function failedLine(x: BriefFailed): string {
-  const how = t(failedKey(x), { time: formatDate(x.at, { hour: "2-digit", minute: "2-digit" }) });
+  const how = t(failedKey(x));
   const why = x.why?.trim();
   return why ? `${how} — ${why}` : how;
-}
-
-/** The titles the "Today" card's row lists when several did not go through. */
-const TODAY_FAILED_LISTED = 3;
-
-/** The "Today" card's row for what did not go through overnight (#4124): one by its title, how it ended and why; several by
- *  how many (failed_total, past the hub's newest 8) and the first titles. `first` is the newest, what its button opens.
- *  Undefined when nothing did, or from a hub before it: the card stays as it was. */
-export function todayFailedRow(body: TodayBody): { title: string; detail: string; first: BriefFailed } | undefined {
-  const failed = body.failed ?? [];
-  const first = failed[0];
-  if (!first) return undefined;
-  const count = Math.max(body.failed_total ?? failed.length, failed.length);
-  if (count === 1) return { title: t("assistant-tasks.today_failed_single", { title: first.title }), detail: failedLine(first), first };
-  const shown = failed.slice(0, TODAY_FAILED_LISTED);
-  const titles = shown.map((x) => x.title).join(t("assistant-tasks.list_separator"));
-  const more = count - shown.length;
-  return { title: t("assistant-tasks.today_failed_n", { count }), detail: more > 0 ? `${titles} · ${t("assistant-tasks.more_asks", { count: more })}` : titles, first };
 }
 
 export interface BriefContribution {
@@ -435,6 +444,8 @@ interface FeedState {
   beforeClearFeeds: Record<string, FeedItem[]>;
   plans: Record<string, TaskPlan>;
   taskCards: Record<string, TaskCardMetadata[]>;
+  /** Each conversation's tray as the manager sorted it (#25810): from its feed answer and each assistant_tray. */
+  trays: Record<string, ConversationTray>;
   /** Conversation → the task the next message goes to ("Tell "xx""). */
   routes: Record<string, string | { todoId: string; askedAt: string }>;
   busy: Record<string, boolean>;
@@ -442,7 +453,7 @@ interface FeedState {
   later: Record<string, boolean>;
 }
 
-let st: FeedState = { feeds: {}, beforeClearFeeds: {}, plans: {}, taskCards: {}, routes: {}, busy: {}, later: {} };
+let st: FeedState = { feeds: {}, beforeClearFeeds: {}, plans: {}, taskCards: {}, trays: {}, routes: {}, busy: {}, later: {} };
 export interface FeedTail {
   manager: string;
   watermark: string;
@@ -581,7 +592,7 @@ export function getFeedState() {
  *  card sent) takes the new body. */
 export function mergeInto(list: FeedItem[], items: FeedItem[]): FeedItem[] {
   const have = new Map(list.map((i) => [i.id, i]));
-  const changed = new Map(items.filter((i) => have.has(i.id) && JSON.stringify(i.body) !== JSON.stringify(have.get(i.id)!.body)).map((i) => [i.id, i]));
+  const changed = new Map(items.filter((i) => have.has(i.id) && !sameValue(i.body, have.get(i.id)!.body)).map((i) => [i.id, i]));
   const fresh = items.filter((i) => !have.has(i.id));
   if (!fresh.length && !changed.size) return list;
   const kept = changed.size ? list.map((i) => changed.get(i.id) ?? i) : list;
@@ -637,7 +648,7 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>, beforeCle
       const before = feeds[it.conversation]?.find((old) => old.id === it.id);
       const owner = draftOwners.get(it);
       if (before && owner) draftOwners.set(before, owner);
-      if (!before || JSON.stringify(before.body) !== JSON.stringify(it.body)) rememberRevision(itemRevisions, feedKey(it), ++feedRevision);
+      if (!before || !sameValue(before.body, it.body)) rememberRevision(itemRevisions, feedKey(it), ++feedRevision);
     }
     const group = byConversation.get(it.conversation) ?? new Map<string, FeedItem>();
     group.set(it.id, it); // a later copy of an id wins, as merging one by one did
@@ -699,6 +710,8 @@ export interface FeedPage {
   plans?: Record<string, TaskPlan>;
   pending_plan_ids?: string[];
   task_cards?: TaskCardMetadata[] | null;
+  /** The conversation's tray (#25810); absent from a hub or manager without it. */
+  tray?: ConversationTray | null;
   views?: Record<string, AssistantView>;
   view_actions?: Record<string, ViewAction>;
   view_blocks?: string[];
@@ -833,6 +846,13 @@ function applyFeedPage(conversation: string, res: FeedPage, readingAt: number, o
     set({ taskCards: { ...st.taskCards, [conversation]: upsertTaskCards(cards, res.task_cards) } });
   }
   if (res.views || res.view_actions || res.view_blocks) applySnapshot(conversation, res);
+  if (res.tray && !beforeClear && !history) keepTray(conversation, res.tray);
+}
+
+/** Keeps a conversation's tray unless the one kept is newer. */
+function keepTray(conversation: string, tray: ConversationTray) {
+  if (deletedConversationID(conversation) || !newerTray(st.trays[conversation], tray)) return;
+  set({ trays: { ...st.trays, [conversation]: tray } });
 }
 
 async function readFeedTail(conversation: string, manager: string, tailSize: number): Promise<boolean> {
@@ -930,6 +950,9 @@ export async function loadToday(conversation: string) {
   }
 }
 
+onHubEvent("assistant_tray", (m) => {
+  if (typeof m.conversation === "string" && m.tray && typeof m.tray === "object") keepTray(m.conversation, m.tray as ConversationTray);
+});
 onHubEvent("assistant_feed", (m) => {
   const it = m.item as FeedItem | undefined;
   if (it) {
@@ -1034,17 +1057,23 @@ export function setRoute(conversation: string, todoId: string | null, askedAt?: 
 
 /** Sends text straight to a task. A decision card supplies its own route and leaves the conversation's draft alone. */
 export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean }): Promise<boolean> {
+  return (await sendRoutedAnswer(conversation, text, decision)) !== undefined;
+}
+
+/** sendRouted, saying what came of it: undefined when nothing was sent, else the route's `delivered` ("" when it says
+ *  none: the Agent took it). An answer to a decision the hub recorded before its Agent has it says "pending" (#25289). */
+export async function sendRoutedAnswer(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean }): Promise<string | undefined> {
   const route = decision ?? st.routes[conversation];
   const todoId = routeTodoId(route);
-  if (!todoId) return false;
+  if (!todoId) return undefined;
   // A failed send keeps the route for the retry, so a task gone elsewhere (its chip no longer drawn) must not hold it.
   const { todos, todosLoaded } = getState();
   if (!decision && todosLoaded && !todos.some((t) => t.id === todoId)) {
     setRoute(conversation, null);
-    return false;
+    return undefined;
   }
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
-  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, {
+  const res = await api<{ item: FeedItem; delivered?: string }>(`/assistant/conversations/${enc(conversation)}/route`, {
     method: "POST",
     json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}), ...(decision?.verification ? { verification: true } : {}) },
     headers: stampedHeaders(decision?.manager),
@@ -1052,7 +1081,7 @@ export async function sendRouted(conversation: string, text: string, decision?: 
   if (!decision && st.routes[conversation] === route) setRoute(conversation, null);
   if (res.item?.id) received([res.item]);
   if (askedAt) void refreshTodos();
-  return true;
+  return res.delivered ?? "";
 }
 
 export function feedItemManager(card: FeedItem): string | undefined {
@@ -1077,8 +1106,8 @@ export function markDraftSent(card: FeedItem, text: string) {
   if (!cardSent(latest)) received([{ ...latest, body: { ...latest.body, sent_at: new Date().toISOString(), sent: text } }]);
 }
 
-export function applyDraftReceipt(card: FeedItem, beforeBody: string | undefined, item: FeedItem, owner: string) {
-  if (JSON.stringify(currentCard(card).body) !== beforeBody) return;
+export function applyDraftReceipt(card: FeedItem, beforeBody: FeedItem["body"], item: FeedItem, owner: string) {
+  if (!sameValue(currentCard(card).body, beforeBody)) return;
   draftOwners.set(item, owner);
   received([item]);
 }
@@ -1101,7 +1130,8 @@ export type DisplayLine =
   | { kind: "chat"; id: string; line: ChatLine }
   | { kind: "feed"; id: string; item: FeedItem }
   | { kind: "quick"; id: string; result: QuickResult }
-  | { kind: "day"; id: string; date: Date };
+  | { kind: "day"; id: string; date: Date }
+  | { kind: "auto_section"; id: string; divider: ReactElement };
 
 /** When the user sent the line's message (feed items go before the first message sent after them). */
 function inputTime(line: ChatLine): number | undefined {
@@ -1129,9 +1159,10 @@ function lineTime(l: DisplayLine): number | undefined {
 
 /** A reminder or an event the assistant added on the phone, from its tool call. */
 export function quickResult(use: Item, result?: Item): QuickResult | undefined {
-  const short = (canonicalMcpToolName(use.tool_name) ?? "").split("__").at(-1);
+  if (!result || result.is_error || !result.text) return undefined;
+  const short = readPersonaToolCall(use).name?.split("__").at(-1);
   const kind = short === "phone_reminders_create" ? "reminder" : short === "phone_calendar_create_event" ? "event" : undefined;
-  if (!kind || !result || result.is_error || !result.text) return undefined;
+  if (!kind) return undefined;
   try {
     const o = JSON.parse(stripToolResultTimestampHeaders(result.text)) as Record<string, unknown>;
     if (typeof o.id !== "string" || !o.id) return undefined;
@@ -1228,9 +1259,9 @@ export function isToday(iso: string, now = new Date()): boolean {
 }
 
 onConversationDeleted((_mid, sid) => {
-  const feeds = { ...st.feeds }, taskCards = { ...st.taskCards }, routes = { ...st.routes };
+  const feeds = { ...st.feeds }, taskCards = { ...st.taskCards }, routes = { ...st.routes }, trays = { ...st.trays };
   const beforeClearFeeds = { ...st.beforeClearFeeds };
-  delete feeds[sid]; delete taskCards[sid]; delete routes[sid];
+  delete feeds[sid]; delete taskCards[sid]; delete routes[sid]; delete trays[sid];
   delete beforeClearFeeds[sid]; clearFloors.delete(sid);
   feedReads.delete(sid);
   again.delete(sid); todayAsked.delete(sid);
@@ -1240,5 +1271,5 @@ onConversationDeleted((_mid, sid) => {
     if (plan.conversation === sid) { planRevisions.delete(id); return false; }
     return true;
   }));
-  set({ feeds, beforeClearFeeds, taskCards, routes, plans });
+  set({ feeds, beforeClearFeeds, taskCards, trays, routes, plans });
 });

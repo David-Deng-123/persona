@@ -5,7 +5,7 @@
 // 3. CLI Engines (single tabbed card across Claude Code / Codex / Antigravity / omp / Grok)
 // 4. Agent Folders (HiddenAgentDirs) & Named Sessions (HerdrSessions) when computers exist
 // (Repositories lives on its own dedicated Capabilities › Repositories page.)
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { AGENT_TEXT } from "../../lib/agent-settings";
 import { ApiError, errorText } from "../../lib/api";
@@ -18,13 +18,15 @@ import { setPutInTerminal, usePutInTerminalSetting } from "../../lib/put-in-term
 import { useStore } from "../../lib/store";
 import { setWorkspaceBoardEnabled, useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
 import { Spinner, toast } from "../../ui/atoms";
+import { Tabs } from "../../ui/Tabs";
 import { AgentOpenRow } from "../settings/AgentOpenSetting";
 import { AgentsDisplayRow } from "../settings/AgentsDisplayRow";
+import { AgentDetailsPreview } from "../settings/AgentSettingPreviews";
 import { AgentSettings } from "../settings/AgentSettings";
 import { HerdrSessions } from "../settings/HerdrSessions";
 import { HiddenAgentDirs } from "../settings/HiddenAgentDirs";
 import { AGENT_KINDS, type AgentTab, type SettingsSection } from "../settings/nav";
-import { Group, Row, RowFailed, Switch } from "../settings/SettingsParts";
+import { CompactRowHints, Group, Row, RowFailed, Switch } from "../settings/SettingsParts";
 import { TerminalModeRow } from "../settings/TerminalModeSetting";
 
 export interface AgentsPageProps {
@@ -73,24 +75,31 @@ function AgentPreferencesCard() {
     <Group title={t("settings.agent_preferences")} anchor="agent-preferences">
       <AgentOpenRow />
       <TerminalModeRow />
-      {!workBrowserReady && (
-        <Row label={t("settings.sidebar_terminals")} hint={t("settings.sidebar_terminals_hint")} wrapHint>
-          <Switch on={sidebarTerminals} onChange={setSidebarTerminals} label={t("settings.sidebar_terminals")} />
-        </Row>
-      )}
-      {homeShells && (
-        <Row label={t("settings.sidebar_shell")} hint={t("settings.sidebar_shell_hint")} wrapHint anchor="sidebar-shell">
-          <Switch on={shellEntry} onChange={setShellEntry} label={t("settings.sidebar_shell")} />
-        </Row>
-      )}
+      <CompactRowHints.Provider value={false}>
+        {!workBrowserReady && (
+          <Row label={t("settings-agents.sidebar_terminals")} hint={<>{t("settings.sidebar_terminals_hint")}{" "}{t("settings-agents.sidebar_terminals_off")}</>} wrapHint wrapLabel>
+            <Switch on={sidebarTerminals} onChange={setSidebarTerminals} label={t("settings-agents.sidebar_terminals")} />
+          </Row>
+        )}
+        {homeShells && (
+          <Row label={t("settings-agents.sidebar_shell")} hint={t("settings-agents.sidebar_shell_hint")} wrapHint wrapLabel anchor="sidebar-shell">
+            <Switch on={shellEntry} onChange={setShellEntry} label={t("settings-agents.sidebar_shell")} />
+          </Row>
+        )}
+      </CompactRowHints.Provider>
       {homeShells && (
         <Row label={t("settings.put_in_terminal")} hint={t("settings.put_in_terminal_hint")} wrapHint anchor="put-in-terminal">
           <Switch on={putInTerminal} onChange={setPutInTerminal} label={t("settings.put_in_terminal")} />
         </Row>
       )}
-      <Row label={t("context.details")} hint={t("context.details_hint")} wrapHint anchor="agent-details">
-        <Switch on={agentDetails} onChange={setAgentDetails} label={t("context.details")} />
-      </Row>
+      <CompactRowHints.Provider value={false}>
+        <div>
+          <Row label={t("context.details")} hint={t("context.details_hint")} wrapHint wrapLabel anchor="agent-details">
+            <Switch on={agentDetails} onChange={setAgentDetails} label={t("context.details")} />
+          </Row>
+          <AgentDetailsPreview shown={agentDetails} />
+        </div>
+      </CompactRowHints.Provider>
       <WorkflowBoardRow />
     </Group>
   );
@@ -142,6 +151,9 @@ function WorkflowBoardRow() {
   );
 }
 
+// The engines' tabs and panels keep the ids Settings search and links go to (#settings-claude).
+const ENGINE_IDS = { tab: (id: AgentTab) => `settings-${id}`, panel: (id: AgentTab) => `settings-${id}-panel` };
+
 function AgentEnginesCard({ section }: { section: SettingsSection | null }) {
   const [activeAgent, setActiveAgent] = useState<AgentTab>(() => (isAgentTab(section) ? section : "claude"));
 
@@ -149,44 +161,17 @@ function AgentEnginesCard({ section }: { section: SettingsSection | null }) {
     if (isAgentTab(section)) setActiveAgent(section);
   }, [section]);
 
-  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    if (e.key === "ArrowRight") nextIndex = (index + 1) % AGENT_KINDS.length;
-    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + AGENT_KINDS.length) % AGENT_KINDS.length;
-    else if (e.key === "Home") nextIndex = 0;
-    else if (e.key === "End") nextIndex = AGENT_KINDS.length - 1;
-    if (nextIndex < 0) return;
-    e.preventDefault();
-    const nextAgent = AGENT_KINDS[nextIndex];
-    setActiveAgent(nextAgent);
-    document.getElementById(`settings-${nextAgent}`)?.focus();
-  };
-
   return (
     <Group title={t("settings-v2.section_cli_engines")} anchor="agent-engines">
       <div className="sv2-engine-bar">
-        <div role="tablist" aria-label={t("settings-v2.section_cli_engines")} className="sv2-engine-tabs">
-          {AGENT_KINDS.map((id, index) => {
-            const selected = activeAgent === id;
-            return (
-              <button
-                key={id}
-                id={`settings-${id}`}
-                type="button"
-                role="tab"
-                tabIndex={selected ? 0 : -1}
-                aria-selected={selected}
-                aria-controls={`settings-${id}-panel`}
-                data-agent-engine-tab={id}
-                onClick={() => setActiveAgent(id)}
-                onKeyDown={(e) => handleTabKeyDown(e, index)}
-                className="sv2-engine-tab"
-              >
-                {AGENT_TEXT[id].name}
-              </button>
-            );
-          })}
-        </div>
+        {/* the engines' settings, one panel at a time; the tabs keep their ids, which Settings search and links go to */}
+        <Tabs
+          label={t("settings-v2.section_cli_engines")}
+          value={activeAgent}
+          onChange={setActiveAgent}
+          elementIds={ENGINE_IDS}
+          items={AGENT_KINDS.map((id) => ({ id, label: AGENT_TEXT[id].name, testId: `agent-engine-tab-${id}` }))}
+        />
         <p className="sv2-engine-hint">{t("settings-v2.agents_engines_hint")}</p>
       </div>
       <div

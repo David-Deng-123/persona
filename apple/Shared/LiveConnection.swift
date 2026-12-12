@@ -27,6 +27,7 @@ nonisolated enum ServerEvent: Sendable {
     /// What changed in a machine's list since the last (a hub that has `sessions_delta`, asked for on connect): the
     /// sessions new or different, whole, and the ids gone (docs/protocol/protocol.md「Session deltas」).
     case sessionsDelta(machineID: String, upsert: [Session], remove: [String])
+    case conversationDeleted(SessionKey)
     /// A lightweight hint, never an authoritative row checkpoint. `changes`: which rows changed since which revision,
     /// when the hub can say (`SessionListChanges`). `spaceOrder`: the Agents list's space order changed while no row
     /// did (a pin, #19150): a list that reads the order reads again even at the revision it holds.
@@ -44,7 +45,9 @@ nonisolated enum ServerEvent: Sendable {
     case interactionResolvedOccurrence(String, assistant: AssistantAnswer?, createdAt: String)
     /// The user changed the assistant's answer, on this device or another: only the questions that changed (#544).
     case interactionReanswered(id: String, answers: [String: String])
-    case toolCall(callID: String, name: String, args: JSONValue)
+    /// autonomous: the hub's flag for a write under full autonomy; only a JSON `true` sets it, and the phone checks again
+    /// (`PhoneToolRegistry.autonomousEligible`) before it skips the confirmation card.
+    case toolCall(callID: String, name: String, args: JSONValue, autonomous: Bool)
     case hookEvent(SessionKey, event: String, message: String?, lastText: String?)
     /// Transcripts that grew on a machine (session id → rev): pull them before they are opened.
     case revs(machineID: String, [String: Int64])
@@ -91,6 +94,8 @@ nonisolated enum ServerEvent: Sendable {
     case conversationTopics(conversation: String, version: Int64)
     /// An assistant's settings or Labs switches changed on another device (`assistant_settings`): re-read `GET /api/v1/assistant`.
     case assistantSettings(manager: String?)
+    /// A role or model profile changed; the current assistant's role catalog can be read again.
+    case modelProfile(manager: String?)
     /// The personas the hub offers changed, e.g. a tiered look moved to another tier (docs/apple/persona.md): list them again.
     case personas
     /// The avatar chosen on the hub changed (another device chose one, or the hub went back to the default when its
@@ -109,6 +114,8 @@ nonisolated enum ServerEvent: Sendable {
     /// The hub's navigation preferences changed on another device (`navigation`, #23392): raw JSON payload decoded by
     /// the iOS navigation store without coupling `Shared/` to `PersonaNavigationSchedules`.
     case navigation(Data)
+    /// A committed public placement change, also delivered while another assistant is displayed.
+    case uiPlacementsChanged(UIPlacementInvalidation)
     /// The kept Dashboards pages changed (#15017): one kept, pinned, unpinned, renamed, removed or restored, or the switch
     /// turned. No payload: the places (`GET /api/v1/extensions/-/ui`) are read again. A page's content comes as
     /// `extension_ui` with extension `-pages`.
@@ -176,6 +183,8 @@ nonisolated enum ServerEvent: Sendable {
         var callID: String?
         var name: String?
         var args: JSONValue?
+        /// tool_call's; raw, so only a JSON `true` counts and another event's `autonomous` cannot break the envelope.
+        var autonomous: JSONValue?
         var event: String?
         var message: String?
         var lastAssistantMessage: String?
@@ -259,7 +268,7 @@ nonisolated enum ServerEvent: Sendable {
             case type, machines, sessions, live, upsert, remove, revision, items, backlog, fallback, text, status, interaction, id, name, args, event, message, error, revs, fleet, history
             case features, epoch, seq, full, cols, rows, data, unsupported, state, desktops, mesh, channel, build, update, item, action, key, conversation, plan
             case plugin, badge, invalidate, cwd, dirs, git, operation, auth, source, conversations, account, reason, answers, resolution, manager
-            case effective, changed, since, version, enabled, manual
+            case effective, changed, since, version, enabled, manual, autonomous
             case spaceOrder = "space_order"
             case answeredBy = "answered_by", createdAt = "created_at", recordingID = "recording_id"
             case extensionID = "extension"
@@ -288,6 +297,12 @@ nonisolated enum ServerEvent: Sendable {
         }
     }
 
+    /// Isolated decode for `wsHello.read_only` so no other event's field can collide with `Envelope`.
+    private struct HelloReadOnly: Decodable {
+        var readOnly: Bool?
+        enum CodingKeys: String, CodingKey { case readOnly = "read_only" }
+    }
+
     static func decode(_ data: Data) -> ServerEvent? {
         // A source subscription was saved, ran or was deleted (#2041): its pages are drawn again, as an invalidate of theirs.
         // Read before the envelope, whose fields may belong to other event shapes; the hub's compact JSON is
@@ -303,7 +318,11 @@ nonisolated enum ServerEvent: Sendable {
                                              channel: e.channel, build: e.build, protocolVersion: e.protocolVersion,
                                              minAppBuild: e.minAppBuild, publicURL: e.publicURL.flatMap { URL(string: $0) },
                                              sendReceipts: SendReceiptTrust.decode(hello: data),
-                                             imageLimits: ImageLimitsTable.decode(hello: data)))
+                                             imageLimits: ImageLimitsTable.decode(hello: data),
+                                             readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true,
+                                             uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner))
+        case UIPlacementHello.invalidationType:
+            return (try? JSON.decoder.decode(UIPlacementInvalidation.self, from: data)).map { .uiPlacementsChanged($0) }
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
         case SendReceipt.messageType, SendReceipt.todoType: return SendReceipt.decode(type: e.type, data).map { .sendReceipt($0) }
         case "hub_update": return e.update.map { .hubUpdate($0) }
@@ -320,6 +339,8 @@ nonisolated enum ServerEvent: Sendable {
         case "sessions_delta":
             guard let m = e.machineID else { return nil }
             return .sessionsDelta(machineID: m, upsert: (e.upsert ?? []).map { var s = $0; s.machineID = m; return s }, remove: e.remove ?? [])
+        case "conversation_deleted":
+            return key.map { .conversationDeleted($0) }
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
@@ -348,7 +369,7 @@ nonisolated enum ServerEvent: Sendable {
             return .interactionReanswered(id: id, answers: Delegated.answers(in: e.resolution?["answers"]))
         case "tool_call":
             guard let id = e.callID, let name = e.name else { return nil }
-            return .toolCall(callID: id, name: name, args: e.args ?? .object([:]))
+            return .toolCall(callID: id, name: name, args: e.args ?? .object([:]), autonomous: e.autonomous == .bool(true))
         case "hook_event":
             guard let key else { return nil }
             return .hookEvent(key, event: e.event ?? "", message: e.message, lastText: e.lastAssistantMessage)
@@ -376,6 +397,7 @@ nonisolated enum ServerEvent: Sendable {
             let version = e.version?.int.map(Int64.init) ?? 0
             return .conversationTopics(conversation: conversation, version: version)
         case "assistant_settings": return .assistantSettings(manager: e.manager?.string)
+        case "model_profile": return .modelProfile(manager: e.manager?.string)
         case "text_lookup_changed": return .textLookupChanged
         case "personas": return .personas
         case "look":
@@ -461,6 +483,7 @@ nonisolated extension ServerEvent {
             return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
+        case .conversationDeleted(let key): return .conversationDeleted(k(key))
         case .live(let key, let live): return .live(k(key), live)
         case .interaction(let ix): var ix = ix; ix.group = group; return .interaction(ix)
         case .hookEvent(let key, let event, let message, let lastText):
@@ -472,8 +495,8 @@ nonisolated extension ServerEvent {
         case .sendReceipt(let receipt): var receipt = receipt; receipt.key.group = group; return .sendReceipt(receipt)
         case .sessionsList, .hello, .counts, .interactionResolved, .interactionResolvedOccurrence, .interactionReanswered, .toolCall, .revs, .lark, .messaging, .agents, .inbox, .fleet, .hubUpdate, .desktops, .todos,
              .personas, .look, .managers, .directions, .healthIntake, .healthItems, .healthStrength, .assistantPages, .assistantFeed, .assistantView, .assistantViewAction, .assistantViewBlock, .assistantSurfaceStream, .taskPlan, .pluginBadge,
-             .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantNotifications, .assistantWatches, .pushGrading, .assistantSettings,
-             .conversationTopics, .textLookupChanged, .navigation, .readSettings: return self
+             .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantNotifications, .assistantWatches, .pushGrading, .assistantSettings, .modelProfile,
+             .conversationTopics, .textLookupChanged, .navigation, .uiPlacementsChanged, .readSettings: return self
         }
     }
 }
@@ -600,8 +623,11 @@ final class LiveConnection {
     @ObservationIgnored var usesSessionList = false
     /// The full app connection owns a credential-scoped counts cache.
     @ObservationIgnored var usesCountsView = false
+    @ObservationIgnored var usesUIPlacements = false
     @ObservationIgnored var prepareConnection: ((ServerConfig) async -> Void)?
     @ObservationIgnored var onEvent: ((ServerEvent) -> Void)?
+    /// Peer component broadcasts that have no built-in ServerEvent. Payloads stay on the socket.
+    @ObservationIgnored var onUnhandledTopic: ((String) -> Void)?
     /// The state or `stalled` changed.
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var prepareEvent: (@Sendable (ServerEvent) -> Void)?
@@ -827,7 +853,8 @@ final class LiveConnection {
         var comps = URLComponents(url: config.url.appending(path: "/api/v1/ws"), resolvingAgainstBaseURL: false)!
         comps.scheme = config.url.scheme?.lowercased() == "https" ? "wss" : "ws"
         comps.queryItems = Self.queryItems(cursor, sessionList: usesSessionList, extensionStream: usesExtensionUIStream, sessionLive: true,
-                                           todoReceipts: Self.asksTodoReceipts(RequestClientMetadata.current), countsView: usesCountsView)
+                                           todoReceipts: Self.asksTodoReceipts(RequestClientMetadata.current), countsView: usesCountsView,
+                                           uiPlacements: usesUIPlacements)
         var req = URLRequest(url: HubTransport.resolve(comps.url!, hub: config.url))
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
@@ -913,13 +940,14 @@ final class LiveConnection {
     /// the hub knows it from the upgrade on, so a write it takes before the hello's answer still says Processing), and
     /// where to resume the broadcasts from once a hello gave a stream.
     nonisolated static func queryItems(_ cursor: EventCursor, sessionList: Bool = false, extensionStream: Bool = false, sessionLive: Bool = false,
-                                       todoReceipts: Bool = false, countsView: Bool = false) -> [URLQueryItem] {
+                                       todoReceipts: Bool = false, countsView: Bool = false, uiPlacements: Bool = false) -> [URLQueryItem] {
         var features = ["sessions_delta", "extension_operations", "managers", "desktops_link", HubNaming.feature]
         if extensionStream { features.append("extension_ui_stream_v1") }
         if sessionLive { features.append("session_live") }
         if sessionList { features += ["sessions_list", SessionListChanges.feature] }
         if todoReceipts { features.append(SendReceipt.todoFeature) }
         if countsView { features.append(CountsViewMessage.feature) }
+        if uiPlacements { features.append(UIPlacementHello.feature) }
         if helloFeatures(RequestClientMetadata.current).contains(approvalMirrorsFeature) { features.append(approvalMirrorsFeature) }
         return [URLQueryItem(name: "features", value: features.joined(separator: ","))] + cursor.queryItems
     }
@@ -983,6 +1011,7 @@ final class LiveConnection {
 
     private func receive(_ t: URLSessionWebSocketTask, _ gen: Int) {
         let prepare = prepareEvent
+        let readsUnhandledTopics = onUnhandledTopic != nil
         t.receive { [weak self, prepare] result in
             // Decode here, off the main thread: session lists are large and arrive every second while agents
             // work (decoding them on the main thread showed up in scrolling profiles).
@@ -993,6 +1022,7 @@ final class LiveConnection {
             }
             let event = data.flatMap(ServerEvent.decode)
             let meta = data.map(FrameMeta.read) ?? FrameMeta()
+            let topic = event == nil && readsUnhandledTopics && meta.type.isEmpty ? data.map(FrameMeta.decode)?.type : meta.type
             if let data { DevProbe.frame(type: meta.type, bytes: data.count) }
             if let event { prepare?(event) }
             Task { @MainActor in
@@ -1016,6 +1046,7 @@ final class LiveConnection {
                     }
                     self.extensionStreamFrame(data, event: event)
                     if let event, self.passes(event) { self.onEvent?(event) }
+                    if event == nil, let topic, !topic.isEmpty { self.onUnhandledTopic?(topic) }
                     self.receive(t, gen)
                 case .failure(let err):
                     DevProbe.socket(.dropped)
@@ -1075,6 +1106,10 @@ final class LiveConnection {
             self.lastHeard = .now
             self.extensionStreamFrame(data, event: event)
             if let event, self.passes(event) { self.onEvent?(event) }
+            if event == nil, let onUnhandledTopic = self.onUnhandledTopic {
+                let topic = meta.type.isEmpty ? FrameMeta.decode(data).type : meta.type
+                if !topic.isEmpty { onUnhandledTopic(topic) }
+            }
         }, dropped: { [weak self] in
             guard let self, gen == self.generation else { return }
             self.personaContracts = false
@@ -1185,6 +1220,7 @@ final class LiveConnection {
         let client = RequestClientMetadata.current
         var features = Self.helloFeatures(client)
         if usesCountsView { features.append(CountsViewMessage.feature) }
+        if usesUIPlacements { features.append(UIPlacementHello.feature) }
         if followsMessaging { features.append(Self.larkViaMessagingFeature) }
         send(["type": "client_hello", "locale": LanguageStore.shared.launched,
               "features": features,

@@ -58,8 +58,19 @@ const (
 	wakeOnSeenMost   = 50
 )
 
-// wakeOnSources are the connectors whose chats a follow-up can wait on, by the name the tool takes (the connector's id).
-var wakeOnSources = []string{"larkx", cliwire.ConnectorID}
+// wakeOnWhatsApp is the WhatsApp connector's id: its chats are keyed by JID ("<user>@s.whatsapp.net", "<id>@g.us",
+// "<id>@lid"), which its Inbox things carry as their Thread and its conversation page reads.
+const wakeOnWhatsApp = "whatsapp"
+
+// wakeOnSources are the connectors whose chats a follow-up or parked task can wait on, by the name the tool takes (the connector's id).
+var wakeOnSources = []string{connector.Lark, "larkx", cliwire.ConnectorID, wakeOnWhatsApp}
+
+func formatWakeOnSources() string {
+	if len(wakeOnSources) <= 2 {
+		return strings.Join(wakeOnSources, " or ")
+	}
+	return strings.Join(wakeOnSources[:len(wakeOnSources)-1], ", ") + " or " + wakeOnSources[len(wakeOnSources)-1]
+}
 
 var (
 	ErrWakeOnRepeats = errors.New("wake_on is for a one-off follow-up (at), not for every / cron: for a standing watch on a chat, " +
@@ -125,9 +136,19 @@ func NormalizeWakeOn(in *TaskWakeOn) (*TaskWakeOn, error) {
 		Chat:   strings.TrimSpace(in.Chat),
 		Thread: strings.TrimSpace(in.Thread),
 	}
+	switch w.Source {
+	case connector.Lark:
+		w.Chat = strings.TrimPrefix(w.Chat, "chat:")
+	case wakeOnWhatsApp:
+		chat, ok := normalizeWhatsAppChat(w.Chat)
+		if !ok {
+			return nil, errors.New("wake_on chat: a WhatsApp chat JID, such as <number>@s.whatsapp.net or <id>@g.us")
+		}
+		w.Chat = chat
+	}
 	switch {
 	case !slices.Contains(wakeOnSources, w.Source):
-		return nil, fmt.Errorf("wake_on source %q: use %s", in.Source, strings.Join(wakeOnSources, " or "))
+		return nil, fmt.Errorf("wake_on source %q: use %s", in.Source, formatWakeOnSources())
 	case w.Chat == "" || strings.ContainsAny(w.Chat, ":\r\n\t "):
 		return nil, errors.New("wake_on chat is required: the id of the chat you wrote to")
 	case w.Thread != "" && w.Source != cliwire.ConnectorID:
@@ -147,6 +168,52 @@ func NormalizeWakeOn(in *TaskWakeOn) (*TaskWakeOn, error) {
 		}
 	}
 	return w, nil
+}
+
+// normalizeWhatsAppChat is chat as a bare WhatsApp JID in lower case: an optional "whatsapp:" or "chat:" prefix and a
+// "+" before the number dropped. ok is false unless it is one user part and one server part of letters, digits, '.',
+// '-' and '_' around a single '@'.
+func normalizeWhatsAppChat(chat string) (string, bool) {
+	if rest, ok := strings.CutPrefix(chat, "whatsapp:"); ok {
+		chat = rest
+	} else {
+		chat = strings.TrimPrefix(chat, "chat:")
+	}
+	chat = strings.ToLower(strings.TrimPrefix(chat, "+"))
+	user, server, ok := strings.Cut(chat, "@")
+	if !ok || !whatsAppJIDPart(user) || !whatsAppJIDPart(server) {
+		return "", false
+	}
+	return chat, true
+}
+
+func whatsAppJIDPart(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// whatsAppBareJID is a WhatsApp sender id without its device ("<user>:<device>@server") or a "+" before the number, in
+// lower case; whatsAppUser is its user part alone ("" when id has none).
+func whatsAppBareJID(id string) string {
+	user, server, _ := strings.Cut(strings.ToLower(strings.TrimSpace(id)), "@")
+	user, _, _ = strings.Cut(user, ":")
+	user = strings.TrimPrefix(user, "+")
+	if server == "" {
+		return user
+	}
+	return user + "@" + server
+}
+
+func whatsAppUser(id string) string {
+	user, _, _ := strings.Cut(whatsAppBareJID(id), "@")
+	return user
 }
 
 // wakeOnArg reads schedule_followup's wake_on: nil when it is left out or null.
@@ -215,7 +282,7 @@ func (w *TaskWakeOn) After(prev *TaskWakeOn) *TaskWakeOn {
 	if w == nil {
 		return nil
 	}
-	if prev != nil && prev.Source == w.Source && prev.Chat == w.Chat {
+	if prev != nil && prev.Source == w.Source && prev.chatID() == w.chatID() {
 		seen := slices.Clone(prev.Seen)
 		if prev.Woke != nil {
 			for _, id := range prev.Woke.IDs {
@@ -250,16 +317,27 @@ func (w *TaskWakeOn) RecordWoke(r *TaskWakeReplies) {
 	w.Seen = seen
 }
 
+func (w *TaskWakeOn) chatID() string {
+	if w.Source == connector.Lark {
+		return strings.TrimPrefix(w.Chat, "chat:")
+	}
+	return w.Chat
+}
+
 // thread is the chat as w's connector keys its threads.
 func (w *TaskWakeOn) thread() string {
-	if w.Source != cliwire.ConnectorID {
+	switch w.Source {
+	case cliwire.ConnectorID:
+		key := "larkcli:chat:" + w.Chat // the lark-cli connector's thread (its threads.go conversationIDs)
+		if w.Thread != "" {
+			key += ":thread:" + w.Thread
+		}
+		return key
+	case connector.Lark:
+		return "chat:" + w.chatID() // the lark connector's Inbox thread format ("chat:<chat_id>")
+	default:
 		return w.Chat
 	}
-	key := "larkcli:chat:" + w.Chat // the lark-cli connector's thread (its threads.go conversationIDs)
-	if w.Thread != "" {
-		key += ":thread:" + w.Thread
-	}
-	return key
 }
 
 // key identifies w's chat across sources, for reading it once a sweep.
@@ -277,18 +355,29 @@ func (w *TaskWakeOn) SameWait(o *TaskWakeOn) bool {
 	return w != nil && o != nil && w.Woke == nil && o.Woke == nil && w.key() == o.key() && w.Since.Equal(o.Since)
 }
 
-// counts: p's messages answer w.
+// counts: p's messages answer w. On WhatsApp a from also matches the sender's JID without its device, or, when it
+// names no server, the JID's number ("+15551234567" and "15551234567" both match the JID of that number).
 func (w *TaskWakeOn) counts(p connector.ThreadPerson) bool {
 	if len(w.From) == 0 {
 		return w.Direct
 	}
 	return slices.ContainsFunc(w.From, func(f string) bool {
-		return p.ID != "" && strings.EqualFold(f, strings.TrimSpace(p.ID)) || p.Name != "" && strings.EqualFold(f, strings.TrimSpace(p.Name))
+		if p.ID != "" && strings.EqualFold(f, strings.TrimSpace(p.ID)) || p.Name != "" && strings.EqualFold(f, strings.TrimSpace(p.Name)) {
+			return true
+		}
+		if w.Source != wakeOnWhatsApp || p.ID == "" || whatsAppUser(p.ID) == "" {
+			return false
+		}
+		if strings.Contains(f, "@") {
+			return whatsAppBareJID(f) == whatsAppBareJID(p.ID)
+		}
+		return whatsAppUser(f) == whatsAppUser(p.ID)
 	})
 }
 
 // Replies are the messages of page (oldest first) that answer w: written by someone else (one of From), after the
-// user's own message at most wakeOnOwnLookback before Since when the page has one, else from Since on, and not seen.
+// user's own message at most wakeOnOwnLookback before Since when the page has one, else from Since on, and not seen,
+// an event or recalled.
 func (w *TaskWakeOn) Replies(page connector.ThreadPage) []connector.ThreadMessage {
 	after := -1
 	for i, m := range page.Messages {
@@ -299,7 +388,7 @@ func (w *TaskWakeOn) Replies(page connector.ThreadPage) []connector.ThreadMessag
 	since := w.Since.Truncate(time.Second) // some sources give seconds only
 	var out []connector.ThreadMessage
 	for i, m := range page.Messages {
-		if m.Mine || m.Event || m.ID == "" || slices.Contains(w.Seen, m.ID) || !w.counts(m.Sender) {
+		if m.Mine || m.Event || m.Recalled || m.ID == "" || slices.Contains(w.Seen, m.ID) || !w.counts(m.Sender) {
 			continue
 		}
 		if after >= 0 && i <= after || after < 0 && m.At.Before(since) {
@@ -493,7 +582,34 @@ func (b *wakeOnBook) noteFailed(key string, err error) bool {
 	return news && err != nil
 }
 
-// NoteWakeOnThings kicks a sweep when an Inbox round of src brought something new in a chat a follow-up waits on.
+// wakeOnThreadMatches reports whether an Inbox thing's thread belongs to a watched wake_on thread.
+func wakeOnThreadMatches(source, thread, thingThread string) bool {
+	if thingThread == thread || strings.HasPrefix(thingThread, thread+":") {
+		return true
+	}
+	if source == wakeOnWhatsApp {
+		return strings.EqualFold(thingThread, thread) // a WhatsApp Inbox thing's thread is its chat JID
+	}
+	if source != connector.Lark {
+		return false
+	}
+	chat, ok := strings.CutPrefix(thread, "chat:")
+	if !ok || chat == "" {
+		return false
+	}
+	if thingThread == chat || strings.HasPrefix(thingThread, chat+":") {
+		return true
+	}
+	// Multi-account Lark threads carry an account segment: "chat:<account>:<chat_id>".
+	if rest, ok := strings.CutPrefix(thingThread, "chat:"); ok {
+		if _, afterAccount, hasAccount := strings.Cut(rest, ":"); hasAccount {
+			return afterAccount == chat || strings.HasPrefix(afterAccount, chat+":")
+		}
+	}
+	return false
+}
+
+// NoteWakeOnThings kicks a sweep when an Inbox round of src brought something new in a chat a follow-up or parked task waits on.
 func (c *Component) NoteWakeOnThings(src assistantwire.InboxSource) {
 	b := &c.wakeOns
 	b.mu.Lock()
@@ -503,10 +619,32 @@ func (c *Component) NoteWakeOnThings(src assistantwire.InboxSource) {
 		if source != src.ID {
 			continue
 		}
+		var marks []string
 		for _, t := range src.Things {
-			if (t.Thread == thread || strings.HasPrefix(t.Thread, thread+":")) && t.Last != last {
-				b.watched[key], last, kicked = t.Last, t.Last, true
+			if !wakeOnThreadMatches(source, thread, t.Thread) {
+				continue
 			}
+			// Skip pure group-event state reports (no new messages) so they never flap against active batches.
+			if t.Group != nil && t.Group.Batch == "" && len(t.Group.New) == 0 {
+				continue
+			}
+			mark := t.Last
+			if mark == "" && t.Group != nil {
+				mark = t.Group.Batch
+			}
+			if mark == "" {
+				continue
+			}
+			marks = append(marks, t.Thread+"\x00"+mark)
+		}
+		if len(marks) == 0 {
+			continue
+		}
+		slices.Sort(marks)
+		marks = slices.Compact(marks)
+		sig := strings.Join(marks, "\n")
+		if sig != last {
+			b.watched[key], kicked = sig, true
 		}
 	}
 	b.mu.Unlock()

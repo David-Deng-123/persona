@@ -40,6 +40,11 @@ func (m *Manifest) Validate() error {
 	if err := checkTags(m.Tags); err != nil {
 		bad("tags: %v", err)
 	}
+	for _, category := range m.Categories {
+		if slug := category.String(); !categorySlugPattern.MatchString(slug) {
+			errs = append(errs, i18n.Err("extension-catalog.invalid_slug", i18n.Args{"slug": slug}))
+		}
+	}
 	if err := m.Clients.check(wire.Platforms); err != nil {
 		bad("clients: %v", err)
 	}
@@ -171,6 +176,9 @@ func (m *Manifest) Validate() error {
 		}
 		if name == "routine_facts" && !m.Permissions.RoutineFacts {
 			bad("contributes.routine_facts needs permissions.routine_facts")
+		}
+		if name == "meeting_audio" && !m.Permissions.MeetingAudio {
+			bad("contributes.meeting_audio needs permissions.meeting_audio")
 		}
 		// A category only labels alerts the notify scope already allows; a package that declares categories must hold
 		// that scope. The legacy full-hub token counts only when hub_api is combined with no named scopes

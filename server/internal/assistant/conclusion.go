@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -114,6 +115,8 @@ func acceptedNote(l i18n.Lang, a *acceptAsk) string {
 		return i18n.T(l, "assistant-reports.decision_handled_in_agent")
 	case decideAsk(a) && a.ByDefault:
 		return i18n.T(l, "assistant-reports.verdict_taken_default")
+	case decideAsk(a) && a.Answer != nil && (a.Answer.Delivery == decisionAnswerPending || a.Answer.Delivery == decisionAnswerBlocked) && a.Chosen != "":
+		return i18n.T(l, "assistant-reports.decision_chosen_pending_delivery", i18n.Args{"option": a.Chosen})
 	case decideAsk(a) && a.TextDelivery == decisionTextAgent && a.Chosen != "":
 		return i18n.T(l, "assistant-reports.decision_chosen_noted", i18n.Args{"option": a.Chosen})
 	case decideAsk(a) && a.TextDelivery == decisionTextRecorded && a.Chosen != "":
@@ -313,7 +316,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 				return disp
 			}
 			title := s.lookupOutboundChatTitle(ctx, m.Channel, m.Target)
-			disp := formatOutboundTarget(l, m.Target, title)
+			disp := outboundtext.FormatTarget(l, m.Target, title)
 			targetDisplayCache[m.Target] = disp
 			return disp
 		}
@@ -652,7 +655,7 @@ type conclusionInput struct {
 func (s *Service) ownerResultNotice(ctx context.Context, t Todo, result string) *FeedItem {
 	title := i18n.T(s.lang(ctx), "assistant-reports.verdict_title", i18n.Args{"task": clip(oneLine(t.Title), 80)})
 	body, _ := json.Marshal(noticeBody{Text: title + "\n" + clip(result, 2000)})
-	return &FeedItem{ID: "feed_" + randomHex(8), Conversation: t.Origin, Kind: feedNotice, Ref: t.ID, Body: body}
+	return &FeedItem{ID: "feed_" + randomHex(8), Conversation: cmp.Or(t.Origin, supervisorOf(t)), Kind: feedNotice, Ref: t.ID, Body: body}
 }
 
 // askConclusion keeps supervised task t's conclusion as its ask and posts its card when the bot can; true when the card
@@ -729,11 +732,27 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
+		if slices.ContainsFunc(a.Options, func(option DecisionOption) bool { return option.GrantsExecute }) {
+			a.Options = slices.Clone(a.Options)
+			a.OptionLeadsFull = slices.Clone(a.OptionLeadsFull)
+			prefix := i18n.T(l, "assistant-reports.decision_executes") + " "
+			for index, option := range a.Options {
+				if option.GrantsExecute {
+					a.Options[index].LeadsTo = prefix + option.LeadsTo
+					if index < len(a.OptionLeadsFull) && a.OptionLeadsFull[index] != "" {
+						a.OptionLeadsFull[index] = prefix + a.OptionLeadsFull[index]
+					}
+				}
+			}
+		}
 		a.OptionFollowUps = cloneCompositeBotMessages(in.Decision.OptionFollowUps)
 		a.VisualEvidence = in.VisualEvidence.Clone()
 		if a.VisualEvidence == nil {
 			a.VisualEvidence = in.Decision.VisualEvidence.Clone()
 		}
+		// Include the to-do's own attachments before the ask is saved: risk=open and batch
+		// exclusion apply even while the decision is held for a briefing or the bot is off.
+		s.prepareDecisionTodoImages(t, &a)
 		a.CostOfWaiting, a.CostOfWaitingFull = in.Decision.CostOfWaiting, in.Decision.CostOfWaitingFull
 		a.From, a.Stands = s.decisionBackground(ctx, t) // the hub's, not the model's: where it came from, where it stands
 		a.ForBriefing, a.Check = in.ForBriefing, in.Check
@@ -935,9 +954,12 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 		row.Reason, row.Source = defaultReason(l, s.location(ctx), a.Deadline), db.DecisionAgent
 	}
 	var sendErr error
+	if a.Check == "" && a.OutsideID == "" && !a.ByDefault && !a.AskedAt.IsZero() {
+		return s.takeRecordedRecommendation(ctx, id, t, &a, row, msg)
+	}
 	if a.Check == "" && a.OutsideID == "" {
 		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
-		if _, err := s.relayToTask(sendCtx, t.Origin, id, msg, a.Recommend, func(cur Todo) bool {
+		if _, err := s.relayToTask(sendCtx, cmp.Or(t.Origin, supervisorOf(t)), id, msg, a.Recommend, func(cur Todo) bool {
 			return cur.DoneAt == nil && !acceptAskStale(&a, cur)
 		}); err != nil {
 			s.logf("task %s: conclusion to agent: %v", id, err)
@@ -951,7 +973,11 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	if st := s.todoDB(); st != nil {
 		at := decisionNow()
 		row.ID, row.TodoID, row.CreatedAt = "dec_"+randomHex(8), id, at
-		if ok, err := s.insertDecision(ctx, st, row); err != nil {
+		var selected DecisionOption
+		if index := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == a.Recommend }); index >= 0 {
+			selected = a.Options[index]
+		}
+		if ok, err := s.insertDecision(ctx, st, ownerDecisionProvenance(ctx, t, a, selected, row)); err != nil {
 			s.logf("task %s: conclusion decision: %v", id, err)
 		} else if ok {
 			decisionID = row.ID

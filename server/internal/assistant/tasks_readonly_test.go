@@ -506,14 +506,15 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 					e.must("DELETE", "/api/v1/todos/"+todo.ID+"/agents/"+oldAgent.MachineID+"/"+oldAgent.SessionID, "")
 				} else {
 					other := e.create("Another task")
+					f.listSession(oldAgent.MachineID, oldAgent.SessionID)
 					e.must("PUT", "/api/v1/todos/"+other.ID+"/agents/"+oldAgent.MachineID+"/"+oldAgent.SessionID, "")
 				}
-				task.Readonly, task.Permission = false, "bypassPermissions"
+				task.Readonly, task.Permission, task.Continues, task.ContinuesWhy = false, "bypassPermissions", todo.ID, "The inspection is done; fix what it found."
 				result, err := s.toolTaskPlan(ctx, "reuse-chat", readonlyTaskArgs(t, task))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.startPlan(ctx, planIDRe.FindString(result), nil, false); err != nil {
+				if _, err := s.startPlan(ownerStart(ctx), planIDRe.FindString(result), nil, false); err != nil {
 					t.Fatal(err)
 				}
 				var agent TodoAgent
@@ -623,10 +624,10 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 	}
 }
 
-// A read-only task for pi, cursor or agy is refused when it is planned, naming the launchers on that computer that take
+// A read-only task for pi or agy is refused when it is planned, naming the launchers on that computer that take
 // a read-only task: nothing is saved or started, and no other launcher is put in its place (#8316).
 func TestReadonlyTaskPlanRefusesLaunchersWithoutReadonly(t *testing.T) {
-	for _, launcher := range []string{"pi", "cursor", "agy"} {
+	for _, launcher := range []string{"pi", "agy"} {
 		t.Run(launcher, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, f := readonlyTaskService(t)
@@ -641,11 +642,11 @@ func TestReadonlyTaskPlanRefusesLaunchersWithoutReadonly(t *testing.T) {
 					t.Fatalf("read-only %s plan: error = %v, want readonly_unsupported", launcher, err)
 				}
 				if !strings.HasPrefix(err.Error(), "task 1: "+launcher+" on box ") || !strings.Contains(err.Error(), "readonly false") ||
-					!strings.HasSuffix(err.Error(), "launchers: claude, codex") {
+					!strings.HasSuffix(err.Error(), "launchers: claude, codex, cursor") {
 					t.Fatalf("refusal does not name the launcher, the way out and the read-only launchers: %v", err)
 				}
 				var data map[string]string
-				if json.Unmarshal(re.Data, &data) != nil || data["launcher"] != launcher || data["launchers"] != "claude, codex" ||
+				if json.Unmarshal(re.Data, &data) != nil || data["launcher"] != launcher || data["launchers"] != "claude, codex, cursor" ||
 					data["delivered"] != "none" {
 					t.Fatalf("refusal data = %s", re.Data)
 				}
@@ -663,10 +664,10 @@ func TestReadonlyTaskPlanRefusesLaunchersWithoutReadonly(t *testing.T) {
 	}
 }
 
-// Claude Code's and Codex's launchers still take a read-only task beside those three: Claude with Allow all and the
-// constraint in its first message, Codex in its plan sandbox.
+// Claude Code's, Codex's and Cursor's launchers take a read-only task: Claude with Allow all and the
+// constraint in its first message, Codex and Cursor in their plan mode.
 func TestReadonlyTaskPlanStartsClaudeAndCodex(t *testing.T) {
-	for _, tc := range []struct{ launcher, mode string }{{"claude", "bypassPermissions"}, {"codex", "plan"}} {
+	for _, tc := range []struct{ launcher, mode string }{{"claude", "bypassPermissions"}, {"codex", "plan"}, {"cursor", "plan"}} {
 		t.Run(tc.launcher, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, f := readonlyTaskService(t)
@@ -742,7 +743,7 @@ func TestReadonlyTaskStartRefusesLaunchersWithoutReadonly(t *testing.T) {
 		}
 		synctest.Wait()
 		saved, err := s.loadPlan(ctx, p.ID)
-		if err != nil || saved.Tasks[0].ErrorCode != "readonly_unsupported" || !strings.HasSuffix(saved.Tasks[0].Error, "launchers: claude, codex") {
+		if err != nil || saved.Tasks[0].ErrorCode != "readonly_unsupported" || !strings.HasSuffix(saved.Tasks[0].Error, "launchers: claude, codex, cursor") {
 			t.Fatalf("read-only pi start = %+v, error = %v", saved, err)
 		}
 		if todo := onlyTodo(s); todo.DoneAt == nil || todo.StartError != i18n.T(i18n.En, "rpc-errors.readonly_unsupported") {
@@ -807,10 +808,6 @@ func readonlyCompanionService(t *testing.T) (*Service, *fakeHub) {
 	return s, f
 }
 
-// A read-only agy task the computer's Antigravity companion runs starts there at once, pinned to it (host agy), with
-// bypassPermissions and the first-message read-only constraint (matching Claude Code) under both sandbox and prompt
-// modes, whether it names the agy launcher or a tier resolving to it. Without the companion, or with a terminal host
-// named, it is refused when planned; a companion that went away fails the start instead of opening a pane.
 func TestReadonlyAgyTaskStartsOnCompanion(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -821,16 +818,15 @@ func TestReadonlyAgyTaskStartsOnCompanion(t *testing.T) {
 		refused   bool // readonly_unsupported when planned
 		mode      string
 	}{
-		{name: "agy launcher sandbox", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: companionLaunchers(), mode: "bypassPermissions"},
-		{name: "simple tier sandbox", task: func(p *PlanTask) { p.Tier = "simple" }, launchers: companionLaunchers(), mode: "bypassPermissions"},
-		{name: "prompt mode", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: companionLaunchers(), prompt: true,
-			mode: "bypassPermissions"},
+		{name: "agy launcher companion fails closed", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: companionLaunchers(), refused: true},
+		{name: "simple tier companion fails closed", task: func(p *PlanTask) { p.Tier = "simple" }, launchers: companionLaunchers(), refused: true},
+		{name: "prompt mode companion still fails closed", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: companionLaunchers(), prompt: true, refused: true},
 		{name: "no companion", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: paneLaunchers(), refused: true},
 		{name: "shell wrapper with companion", task: func(p *PlanTask) { p.Launcher = "agy-wrapper" }, launchers: agyWrapperLaunchers("path"), refused: true},
 		{name: "herdr named", task: func(p *PlanTask) { p.Launcher, p.Host = "agy", proto.EngineHerdr }, launchers: companionLaunchers(),
 			refused: true},
 		{name: "companion went away", task: func(p *PlanTask) { p.Launcher = "agy" }, launchers: companionLaunchers(), away: true,
-			mode: "bypassPermissions"},
+			refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -965,7 +961,9 @@ func TestReadonlyAgyKeepsCodexSandboxAndWritableRegression(t *testing.T) {
 			launchers []proto.Launcher
 			refused   bool
 		}{
-			{name: "companion connected", launchers: companionLaunchers()},
+			{
+				name: "companion connected", launchers: companionLaunchers(), refused: true,
+			},
 			{name: "no companion", launchers: paneLaunchers(), refused: true},
 			{name: "explicit herdr", host: proto.EngineHerdr, launchers: companionLaunchers(), refused: true},
 		} {
@@ -990,6 +988,44 @@ func TestReadonlyAgyKeepsCodexSandboxAndWritableRegression(t *testing.T) {
 					t.Fatalf("retried task = %+v, want launcher=agy permission=bypassPermissions", task)
 				}
 			})
+		}
+	})
+}
+
+// A read-only task_plan naming runtime="cursor" (without channel or launcher) while the default model config
+// points to claude/native:claude must resolve to cursor/native:cursor and start in plan mode — never fail with
+// a misleading channel_unavailable error.
+func TestReadonlyTaskPlanCursorByRuntimeWithDefaultClaudeChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := readonlyTaskService(t)
+		f.hello.Locale = string(i18n.En)
+		f.launcherList = readonlyEngineLaunchers()
+		ctx := context.Background()
+		raw, err := json.Marshal(map[string]any{
+			"tasks": []map[string]any{{
+				"title":    "Inspect repository",
+				"prompt":   "Read the package layout and summarize it.",
+				"machine":  "box",
+				"cwd":      "/code/app",
+				"runtime":  "cursor",
+				"readonly": true,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.toolTaskPlan(ctx, "readonly-cursor-chat", raw); err != nil {
+			t.Fatalf("toolTaskPlan(runtime=cursor, readonly=true) failed: %v", err)
+		}
+		synctest.Wait()
+		p := readonlyFeedPlan(t, s, "readonly-cursor-chat")
+		if got := p.Tasks[0]; p.State != planStarted || got.Runtime != "cursor" || got.Permission != "plan" || got.Error != "" {
+			t.Fatalf("read-only cursor plan = %+v, want state=started runtime=cursor permission=plan", p)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.starts) != 1 || f.starts[0]["launcher"] != "cursor" || f.starts[0]["permission_mode"] != "plan" {
+			t.Fatalf("read-only cursor start = %v, want launcher=cursor permission_mode=plan", f.starts)
 		}
 	})
 }

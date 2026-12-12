@@ -98,10 +98,12 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 	rt := n.runtimeOf(p.Launcher)
 	builtinAgyBacked := false
 	// Permit runtime-backed execution only for the verified built-in Antigravity companion (which wraps the local `agy`
-	// CLI directly). Refuse all other non-managed runtimes (external agy runtimes, Paseo, DSH, etc.) so model.run
-	// never silently executes on a different local account or unsupported runtime backend.
+	// CLI directly) and an external one verified to be the node's own local agy sign-in (localAgyAccount, #28936):
+	// either way the run is the node's own agy. Refuse all other non-managed runtimes (external agy runtimes on
+	// another account, Paseo, DSH, etc.) so model.run never silently executes on a different local account or
+	// unsupported runtime backend.
 	if rt != nil && !managed {
-		if agent != agyAgent || !n.isBuiltinAgyRuntime(rt) {
+		if agent != agyAgent || !n.isBuiltinAgyRuntime(rt) && !rt.localAgyRuntime() {
 			return nil, fmt.Errorf("model.run: %s runs on runtime %s, which can't answer these requests: choose a Claude Code, Codex, or Antigravity launcher", p.Launcher, rt.label())
 		}
 		builtinAgyBacked = true
@@ -152,6 +154,17 @@ func (n *Node) isBuiltinAgyRuntime(h *runtimeConn) bool {
 	return true
 }
 
+// localAgyRuntime: h is a ready external agy companion verified to be the node's own local agy sign-in when it said
+// hello (RuntimeHost.localAgyAccount).
+func (h *runtimeConn) localAgyRuntime() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ready && h.localAgy
+}
+
 func (n *Node) builtinAgyExecutable() string {
 	if n.runtimeHost != nil {
 		if bin := n.runtimeHost.builtinAgyExecutable(); bin != "" {
@@ -195,7 +208,7 @@ func (n *Node) modelRunClaude(ctx context.Context, p proto.ModelRunParams, dir s
 		b.WriteString(" --system-prompt-file " + scriptPath(path))
 	}
 	if p.Model != "" {
-		b.WriteString(" --model " + shellQuote(p.Model))
+		b.WriteString(" --model " + localShellQuote(p.Model))
 	}
 	if p.Effort != "" {
 		b.WriteString(" --effort " + p.Effort)
@@ -216,6 +229,15 @@ func (n *Node) modelRunClaude(ctx context.Context, p proto.ModelRunParams, dir s
 		return proto.ModelRunAnswer{}, err
 	}
 	cmd := loginShell(ctx, "cd "+scriptPath(dir)+" && "+n.launcherForScript(p.Launcher)+b.String()+" < "+scriptPath(in))
+	if runtime.GOOS == "windows" {
+		input, openErr := os.Open(in)
+		if openErr != nil {
+			return proto.ModelRunAnswer{}, openErr
+		}
+		defer input.Close()
+		cmd = loginShell(ctx, n.launcherForScript(p.Launcher)+b.String())
+		cmd.Dir, cmd.Stdin = dir, input
+	}
 	killGroupOnCancel(cmd)
 	raw, runErr := cmd.CombinedOutput() // claude -p repeats no prompt: what it prints is its result or its error
 	text := strings.TrimSpace(string(raw))
@@ -280,6 +302,23 @@ func codexModelRunArgs(p proto.ModelRunParams, dir string) ([]string, error) {
 	return append(args, "-"), nil // Read the prompt from stdin.
 }
 
+// modelRunCodexCommand uses native execution when possible and preserves shell launchers otherwise.
+func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args []string, dir string, input *os.File) (*exec.Cmd, error) {
+	if cmd, handled, err := n.nativeModelRunCodexCommand(ctx, launcher, args, dir, input); handled {
+		return cmd, err
+	}
+	command := codexShellWith(n.launcherForScript(launcher)+localShellArgs(args), "")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = loginShell(ctx, command)
+		cmd.Dir, cmd.Stdin = dir, input
+	} else {
+		cmd = loginShell(ctx, "cd "+scriptPath(dir)+" && "+command+" < "+scriptPath(input.Name()))
+	}
+	cmd.Env = append(cmd.Environ(), modelSourceEnvironment(modelhttp.Source{Role: "background"}, n.bin)...)
+	return cmd, nil
+}
+
 // modelRunCodex executes a single isolated turn via `codex exec`.
 func (n *Node) modelRunCodex(ctx context.Context, p proto.ModelRunParams, dir string, timedOut error) (proto.ModelRunAnswer, error) {
 	args, err := codexModelRunArgs(p, dir)
@@ -287,16 +326,19 @@ func (n *Node) modelRunCodex(ctx context.Context, p proto.ModelRunParams, dir st
 		return proto.ModelRunAnswer{}, err
 	}
 	args = append(args[:len(args)-1], "-c", "include_apply_patch_tool=false", "-")
-	for i, arg := range args {
-		args[i] = shellQuote(arg)
-	}
-
 	in, err := writeTempFile(dir, "prompt.md", p.Prompt)
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
-	cmd := loginShell(ctx, "cd "+scriptPath(dir)+" && "+codexShellWith(n.launcherForScript(p.Launcher)+" "+strings.Join(args, " "), "")+" < "+scriptPath(in))
-	cmd.Env = append(cmd.Environ(), modelSourceEnvironment(modelhttp.Source{Role: "background"}, n.bin)...)
+	input, err := os.Open(in)
+	if err != nil {
+		return proto.ModelRunAnswer{}, err
+	}
+	defer input.Close()
+	cmd, err := n.modelRunCodexCommand(ctx, p.Launcher, args, dir, input)
+	if err != nil {
+		return proto.ModelRunAnswer{}, err
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	killGroupOnCancel(cmd)
@@ -424,11 +466,14 @@ func parseCodexExecOutput(out string) codexExecOut {
 	return res
 }
 
+// codexStderrText is what codex printed to stderr besides JSON lines. A launcher shell's startup notices (the
+// job-control warnings of a shell with no controlling terminal, isShellStartupNoise) come on every run, failed or
+// not; they go, so the summary names the real failure, and when nothing else is left the exit status does.
 func codexStderrText(out string) string {
 	var lines []string
 	for line := range strings.SplitSeq(textfmt.StripTerminalEscapes(out), "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" && !json.Valid([]byte(line)) {
+		if line != "" && !json.Valid([]byte(line)) && !isShellStartupNoise(line) {
 			lines = append(lines, line)
 		}
 	}
@@ -594,6 +639,10 @@ func agyModelRunAgentMarkdown(system string) string {
 // read from the user's settings.json, so one launcher's channel cannot leak into another's run; only customModelsConfig
 // is kept from it. Permissions, hooks, statusLine, title, and trustedWorkspaces are never inherited.
 func (n *Node) agyModelRunSettings(provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) ([]byte, error) {
+	return n.agyModelRunSettingsFrom(n.agyDataRoot(), provider, orch, catalog)
+}
+
+func (n *Node) agyModelRunSettingsFrom(dataRoot, provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) ([]byte, error) {
 	cfg := map[string]any{
 		// agentMode "": forces default non-auto mode so auto/accept-edits cannot auto-approve any action.
 		"agentMode": "",
@@ -630,42 +679,107 @@ func (n *Node) agyModelRunSettings(provider string, orch *proto.OrchestratorConf
 	if om := agyOrchestratorSettingsMap(orch, catalog); len(om) > 0 {
 		cfg["orchestrator"] = om
 	}
-	if existing, err := readSettingsFile(n.agyConfigPath()); err == nil {
-		if cm, ok := existing["customModelsConfig"]; ok && cm != nil {
-			cfg["customModelsConfig"] = cm
+	if dataRoot != "" {
+		cfgPath := filepath.Join(dataRoot, "settings.json")
+		if real, err := filepath.EvalSymlinks(cfgPath); err == nil {
+			cfgPath = real
+		}
+		if existing, err := readSettingsFile(cfgPath); err == nil {
+			if cm, ok := existing["customModelsConfig"]; ok && cm != nil {
+				cfg["customModelsConfig"] = cm
+			}
 		}
 	}
 	return json.Marshal(cfg)
+}
+
+func lookupEnvOverride(env []string, key string) (val string, ok bool) {
+	for _, kv := range env {
+		k, v, hasEq := strings.Cut(kv, "=")
+		if !hasEq {
+			continue
+		}
+		if k == key || (runtime.GOOS == "windows" && strings.EqualFold(k, key)) {
+			val, ok = v, true
+		}
+	}
+	return val, ok
+}
+
+// agyDataRootForEnv resolves the effective Antigravity data directory and home directory for a managed launcher's
+// environment overrides, matching `personad launch` and agy's own precedence: ANTIGRAVITY_CLI_CONFIG_DIR (from env,
+// or from the process environment unless env explicitly clears it), then HOME (or USERPROFILE on Windows), falling
+// back to n.agyDataRoot() and n.home.
+func (n *Node) agyDataRootForEnv(env []string) (dataRoot, sourceHome string) {
+	sourceHome = n.home
+	if v, ok := lookupEnvOverride(env, "HOME"); ok && strings.TrimSpace(v) != "" {
+		sourceHome = filepath.Clean(strings.TrimSpace(v))
+	} else if runtime.GOOS == "windows" {
+		if v, ok := lookupEnvOverride(env, "USERPROFILE"); ok && strings.TrimSpace(v) != "" {
+			sourceHome = filepath.Clean(strings.TrimSpace(v))
+		}
+	}
+	if sourceHome != "" && !filepath.IsAbs(sourceHome) {
+		if abs, err := filepath.Abs(sourceHome); err == nil {
+			sourceHome = abs
+		}
+	}
+
+	if v, ok := lookupEnvOverride(env, "ANTIGRAVITY_CLI_CONFIG_DIR"); ok {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			dataRoot = filepath.Clean(trimmed)
+		} else if sourceHome != "" {
+			dataRoot = filepath.Join(sourceHome, ".gemini", "antigravity-cli")
+		}
+	} else if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR")); dir != "" {
+		dataRoot = filepath.Clean(dir)
+	} else if sourceHome != "" {
+		dataRoot = filepath.Join(sourceHome, ".gemini", "antigravity-cli")
+	} else {
+		dataRoot = n.agyDataRoot()
+	}
+
+	if dataRoot != "" && !filepath.IsAbs(dataRoot) {
+		if abs, err := filepath.Abs(dataRoot); err == nil {
+			dataRoot = abs
+		}
+	}
+	return dataRoot, sourceHome
 }
 
 // prepareAgyIsolatedHome creates an ephemeral HOME inside dir so agy writes brain/, conversations/, presence/, and
 // conversation_summaries.db strictly inside dir (deleted on exit) and never loads user global hooks or MCP configs
 // from ~/.gemini/config/. Only auth and runtime assets are brought over from the real agy data root.
 func (n *Node) prepareAgyIsolatedHome(dir string, copyToken bool) (string, error) {
+	return n.prepareAgyIsolatedHomeFrom(dir, n.agyDataRoot(), n.home, copyToken)
+}
+
+func (n *Node) prepareAgyIsolatedHomeFrom(dir, realData, sourceHome string, copyToken bool) (string, error) {
 	isoHome := filepath.Join(dir, "agy-home")
 	isoData := filepath.Join(isoHome, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(isoData, 0o700); err != nil {
 		return "", err
 	}
-	realData := n.agyDataRoot()
-	for _, entry := range []string{"antigravity-oauth-token", "installation_id", "bin", "builtin"} {
-		src := filepath.Join(realData, entry)
-		if st, err := os.Stat(src); err == nil {
-			dst := filepath.Join(isoData, entry)
-			if copyToken && entry == "antigravity-oauth-token" {
-				if err := copyAgyIsolatedEntry(src, dst, st); err != nil {
-					return "", err
+	if realData != "" {
+		for _, entry := range []string{"antigravity-oauth-token", "installation_id", "bin", "builtin"} {
+			src := filepath.Join(realData, entry)
+			if st, err := os.Stat(src); err == nil {
+				dst := filepath.Join(isoData, entry)
+				if copyToken && entry == "antigravity-oauth-token" {
+					if err := copyAgyIsolatedEntry(src, dst, st); err != nil {
+						return "", err
+					}
+					continue
 				}
-				continue
-			}
-			if err := os.Symlink(src, dst); err != nil && runtime.GOOS == "windows" {
-				_ = copyAgyIsolatedEntry(src, dst, st)
+				if err := os.Symlink(src, dst); err != nil && runtime.GOOS == "windows" {
+					_ = copyAgyIsolatedEntry(src, dst, st)
+				}
 			}
 		}
 	}
-	if runtime.GOOS == "darwin" && n.home != "" {
+	if runtime.GOOS == "darwin" && sourceHome != "" {
 		// On macOS, Security.framework locates login.keychain-db under $HOME/Library/Keychains.
-		srcKeychains := filepath.Join(n.home, "Library", "Keychains")
+		srcKeychains := filepath.Join(sourceHome, "Library", "Keychains")
 		if _, err := os.Stat(srcKeychains); err == nil {
 			if err := os.MkdirAll(filepath.Join(isoHome, "Library"), 0o700); err == nil {
 				_ = os.Symlink(srcKeychains, filepath.Join(isoHome, "Library", "Keychains"))
@@ -738,6 +852,10 @@ func (n *Node) modelRunAgy(ctx context.Context, p proto.ModelRunParams, builtinA
 }
 
 func (n *Node) writeAgyModelRunFiles(dir, system, provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) (string, error) {
+	return n.writeAgyModelRunFilesFrom(dir, n.agyDataRoot(), system, provider, orch, catalog)
+}
+
+func (n *Node) writeAgyModelRunFilesFrom(dir, dataRoot, system, provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) (string, error) {
 	// Write the workspace-scoped zero-tool custom agent definition (system prompt lives in its Markdown body).
 	agentDir := filepath.Join(dir, ".agents", "agents", agyModelRunAgentName)
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
@@ -746,7 +864,7 @@ func (n *Node) writeAgyModelRunFiles(dir, system, provider string, orch *proto.O
 	if _, err := writeTempFile(agentDir, "agent.md", agyModelRunAgentMarkdown(system)); err != nil {
 		return "", err
 	}
-	settingsJSON, err := n.agyModelRunSettings(provider, orch, catalog)
+	settingsJSON, err := n.agyModelRunSettingsFrom(dataRoot, provider, orch, catalog)
 	if err != nil {
 		return "", err
 	}
@@ -779,7 +897,11 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	defer os.RemoveAll(dir)
 
 	// A managed launcher with a Gemini key runs `personad launch`, whose own provider --settings this file replaces.
-	_, _, provider, _ := n.agyManagedChannel(ctx, p.Launcher)
+	_, managedEnv, provider, managed := n.agyManagedChannel(ctx, p.Launcher)
+	realDataRoot, sourceHome := n.agyDataRoot(), n.home
+	if managed {
+		realDataRoot, sourceHome = n.agyDataRootForEnv(managedEnv)
+	}
 	var agyCatalog []proto.AgentModel
 	if !p.Orchestrator.Empty() {
 		if c, err := n.launcherModels(ctx, p.Launcher, agyAgent, false); err == nil {
@@ -788,11 +910,11 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 			agyCatalog = c.Models
 		}
 	}
-	settingsPath, err := n.writeAgyModelRunFiles(dir, p.System, provider, p.Orchestrator, agyCatalog)
+	settingsPath, err := n.writeAgyModelRunFilesFrom(dir, realDataRoot, p.System, provider, p.Orchestrator, agyCatalog)
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
-	isoHome, err := n.prepareAgyIsolatedHome(dir, false)
+	isoHome, err := n.prepareAgyIsolatedHomeFrom(dir, realDataRoot, sourceHome, false)
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
@@ -810,6 +932,9 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 			return proto.ModelRunAnswer{}, fmt.Errorf("model.run: %s CLI executable not found", p.Launcher)
 		}
 		launcherCmd = scriptPath(bin)
+		if runtime.GOOS == "windows" {
+			launcherCmd = "& " + launcherCmd
+		}
 	}
 
 	runCold := func(includeEffort bool) (proto.ModelRunAnswer, bool, error) {
@@ -822,7 +947,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 			if arg == settingsPath {
 				args[i] = scriptPath(arg)
 			} else {
-				args[i] = shellQuote(arg)
+				args[i] = localShellQuote(arg)
 			}
 		}
 		// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
@@ -836,6 +961,16 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		defer cancelRun(nil)
 
 		cmd := loginShell(runCtx, script)
+		if runtime.GOOS == "windows" {
+			input, openErr := os.Open(inPath)
+			if openErr != nil {
+				return proto.ModelRunAnswer{}, false, openErr
+			}
+			defer input.Close()
+			cmd = loginShell(runCtx, powerShellAgyFileSignIn(filepath.Join(isoHome, ".gemini", "antigravity-cli"), launcherCmd+" "+strings.Join(args, " ")))
+			cmd.Dir, cmd.Stdin = dir, input
+			cmd.Env = withAgyFileSignIn(append(withoutEnv(cmd.Environ(), []string{"HOME", "USERPROFILE"}), "HOME="+isoHome, "USERPROFILE="+isoHome), filepath.Join(isoHome, ".gemini", "antigravity-cli"))
+		}
 		killGroupOnCancel(cmd)
 		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, isoHome, timedOut)
 	}

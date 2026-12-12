@@ -188,7 +188,7 @@ Space ids carry no host kind, so a session's row names its host (`space_kind`), 
 
 Windows: herdr has native Windows support since 0.9.5; except live terminal, capabilities match above. Orca works too. See [windows.md](../operations/windows.md), "herdr."
 
-**Sessions another one started** fold into that session's chat as side sessions (`parent_agent_id`, [protocol.md](../protocol/protocol.md) "Session hierarchy"), with nothing to set up, where the engine says which pane started which: in Herdr App a terminal another terminal started (#11221), in Orca a worker its orchestration dispatched, under the coordinator Orca names for it (#4575, [orca.md](orca.md) "Mapping"). A worker keeps its own state, unread and sends and is reached from the coordinator's Side sessions; while its coordinator is not listed it is a row of its own.
+**Sessions another one started** fold into that session's chat, with nothing to set up, where the engine says which pane started which. In Herdr App a terminal another terminal started (#11221) is a side session (`parent_agent_id`, [protocol.md](../protocol/protocol.md) "Session hierarchy"): it keeps its own state, unread and sends and is reached from the coordinator's Side sessions. In Orca a worker its orchestration dispatched is a child of the coordinator Orca names for it, a terminal or an Orca chat (`is_subagent`, `parent_session_id`, #4575, #25242, [orca.md](orca.md) "Mapping"): a card in the coordinator's chat whose unseen result is the coordinator's to read, never the user's Unread. A worker waiting for the user stays a row while it waits; one whose coordinator is not listed is left out of the Agents list.
 
 **Fresh TRAE CLI conversations in Herdr and Herdr App** use the terminal's own lifecycle state. A plain start can be matched by its exact conversation title and a same-thread log from its own foreground client. The [TRAE CLI integration](codex.md#trae-cli) describes the process-start and ambiguity checks.
 
@@ -208,6 +208,13 @@ restore Persona-started panes with `agy --conversation`. The pane's row is then 
 companion titles it: the companion's title, else agy's own (its `cache/conversation_metadata.json`), else the first
 message typed into it (#13639). agy sets no terminal title, so until one of these is known the row has the shell's title
 or herdr's tab name. Until an ID is known the pane remains accessible through the terminal and can still receive prompts.
+
+An error that ends an agy turn at once, such as a quota the model service refuses (`⚠ Individual quota reached …`,
+`⚠ Third-party quota reached …`), is shown only on agy's screen and in its CLI log: the export skips that step index
+(#26936). So when a pane's turn ends with its input still the transcript's last step, the node reads the pane's screen
+once for that input. A `⚠` row directly above `Error ID: <this conversation>-<step index>`, the index after the input's,
+becomes an error step at that index: the history shows `API Error: …` there and the row carries the turn error (a quota
+reads as a usage limit). Any other screen leaves the turn as it was (`no_output`). The node keeps these errors in memory.
 
 Persona's own Antigravity hooks (#13729) work the way Moshi's do, so agy under herdr-core, Orca or Tern, or under herdr
 without its integration, is readable too. The node adds a group `persona` to agy's global hooks file (`hooks.json` in the
@@ -241,6 +248,10 @@ and whichever row lists the conversation names the pane rows that showed it befo
 The node remembers which conversation the last 256 pane rows it listed showed, in memory only, so a pane that closed
 while the node was not running is not named. A pane that runs another conversation now names that one: its ID is its
 own row's again. Agents' A2A addresses are resolved through these IDs (`docs/integrations/a2a.md`).
+
+After an external agy CLI exits, its companion row can be archived as soon as the node confirms the exit, including
+when agy has yet to export background completion notices. The conversation and its recorded outcomes stay in history
+(`docs/integrations/runtimes.md`, "Antigravity CLI", #25468).
 
 **Close…** on an agy Agent that is not busy archives and closes it, as it does a Claude Code one (#14520): from its
 pane's row the pane closes (`session.retire`), from its own row the companion closes it. The archive is kept under
@@ -330,7 +341,7 @@ computer's Engine page; iOS in #19335). The manager keeps it per computer in set
 (`docs/protocol/protocol.md`, "Engines"); the clients show the switch exactly where it is sent. Taking Orca out of the set keeps the
 switch's value but stops it applying.
 
-With it on, the manager (`server/internal/assistant/orca_chat_default.go`, in `agents.start_params`, the step every New Agent start an
+With it on, the manager (`server/internal/assistant/models/orca_chat_default.go`, in `agents.start_params`, the step every New Agent start an
 app makes goes through) sends a start to the computer's Orca chat launcher of the same provider (`orca-claude` / `orca-codex`,
 "Starting a chat" in `docs/integrations/orca.md`) when all of these hold:
 
@@ -450,6 +461,10 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
   - no Agent is in it or bound to it (working, idle or waiting for an answer), no start is in flight, no failed start keeps it for a retry and no Codex waits for its thread there;
   - only a shell is in front (herdr `pane.process_info`), and on Orca nothing else is in the terminal at all: Orca's `terminal.inspectProcess`, fenced to the terminal's incarnation, proves the shell idle (`idleShellProven`: no program in front, no job behind the shell or stopped, no output since it looked). A quiet dev server, an editor, a CLI Persona doesn't recognize (pi, opencode), a background job, an answer Orca marks unverifiable and an Orca without the call all keep the terminal (#17039; before, "no agent process carries the pane's key" let those count as only a shell). No client has its terminal open;
   - its screen has not changed for the whole grace period; new output restarts the clock.
+  - for a Herdr pane with a known session, the manager confirms it has no open to-do or pending interaction and has passed the grace period since its latest activity, task completion, or archive change. If the manager cannot answer, the pane stays open.
+
+  For connected Herdr nodes, the App's Agent Follow-Up settings can disable reclamation or set its grace period in minutes (default 30). A node with `PERSONA_AGENT_TERMINAL_GRACE=off` or `0` also keeps its terminals. When both controls permit reclamation, an explicit node environment duration takes precedence over the App duration.
+  Before reclaiming a Herdr pane, the node saves its latest 24 lines in `finished-terminal-tails` in the node data directory. The files are local to the computer and use a hash of the session and pane IDs as their name. A read or write failure keeps the pane open.
 
   Terminals the user opened, a pane picked for Run Agent Here and the panes of other engines (Tern, Herdr App) are never touched. A workspace is never closed directly: closing the pane closes its tab when it was the only pane, and the engine drops a workspace with its last tab, so a workspace goes only when everything in it was such a terminal (the first shell of a worktree the assistant creates for an Agent is marked too, #10624: `worktree.create` with `for_agent`, herdr's `persona_worktree` token or the node's in-memory record; it closes with the same checks once every other pane of its workspace is a finished Agent terminal, so the whole workspace goes; a worktree the user creates is never marked). When the engine does not answer nothing is closed that round; a failed close is retried on a later round; the clocks live in memory, so a node restart closes later, never sooner. Closing never changes the session's stop cause: an Agent the hub stopped as `task_completed` or `idle` can still be resumed by the assistant afterwards (an Agent stopped by hand waits for the user's Resume; one that exited by itself has no cause, which the assistant may resume on purpose since #11528). Resume needs nothing new: within the grace period it runs in the kept shell (the same recovery lock keeps the two apart), after it in a new tab. Running the Agent with `exec` so the pane exits with it was rejected: the last output and the screen a failed start is diagnosed from would go at once, Resume could not reuse the shell, and the typed start's `&&` chains and per-shell quoting do not survive `exec` in fish or PowerShell.
 - **Orca terminal ownership** (#17041): Persona records a new Agent tab's original handle, incarnation and PTY root
@@ -472,7 +487,7 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
   or process state cannot be verified, the terminal stays open. Older Orca runtimes without `terminal.inspectProcess` (#17039)
   cannot distinguish a shell from another program for this cleanup, so even an identified terminal is kept.
 - **Who closes a terminal**: the user (**Close** on a session, **Archive and close**, force archive of an Agent blocked on a confirmation, closing a pane or tab from the terminal list), the grace period above for a finished Agent's terminal, and a finished review's reviewer, an internal helper, which closes with its worktree copy.
-- **Checks**: `server/internal/assistant/terminal_guard_test.go` pins the manager functions that ask a node to close something, `server/internal/node/terminal_guard_test.go` the node functions that close a pane or tab; `TestHerdrStopKeepsTheTerminal`, `TestOrcaRetireKeepsTheTerminal` and `TestStartStartsHerdrFirst` cover the behavior; `TestOrcaGraceCloseOnlyAnIdleShell`, `TestOrcaFinishedTerminalsByHand`, `TestOrcaResumeInTheKeptShell` and `TestOrcaAdoptedRunIsGuarded` (`server/internal/node/hostorca_foreground_test.go`) cover Orca's.
+- **Checks**: `server/internal/archguard/terminal_guard_test.go` pins the manager functions that ask a node to close something, `server/internal/node/terminal_guard_test.go` the node functions that close a pane or tab; `TestHerdrStopKeepsTheTerminal`, `TestOrcaRetireKeepsTheTerminal` and `TestStartStartsHerdrFirst` cover the behavior; `TestOrcaGraceCloseOnlyAnIdleShell`, `TestOrcaFinishedTerminalsByHand`, `TestOrcaResumeInTheKeptShell` and `TestOrcaAdoptedRunIsGuarded` (`server/internal/node/hostorca_foreground_test.go`) cover Orca's.
 
 ## Tern
 
@@ -549,21 +564,26 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
 - **Reading**: projects, threads and timelines through the server's `/mcp` endpoint (`t3_project_list`, `t3_thread_list`, `t3_thread_read`),
   every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. A thread T3 Code launched for an MCP caller,
   every `t3 thread start` among them, has the id `mcp:<uuid>`: a character a session id does not take becomes `_`, and the first 8 hex
-  digits of the id's SHA-256 follow (`t3code-mcp_<uuid>-<hash>`), so two thread ids never share a session id. Messages, reasoning and tool calls are shown;
+  digits of the id's SHA-256 follow (`t3code-mcp_<uuid>-<hash>`), so two thread ids never share a session id. Such a thread is not
+  `t3code-<uuid>`: a caller that links one to a task reads its id from the session list, and a guessed id the node confirms missing is
+  refused with 409 `agent_not_listed` (#27110, #27139). Messages, reasoning and tool calls are shown;
   checkpoints and other bookkeeping items are not. A call T3 Code records as a dynamic tool shows under its own tool's name with its input (an
   AskUserQuestion as the questions it asked), and a question as its text, options and, once answered, its answer, not as raw JSON.
 - **A thread's Claude conversation** (`node/t3codebridge_transcripts.go`): a thread on a Claude provider runs Claude Code through its SDK,
   so its conversation is also a Claude transcript on this computer, which the node used to list a second time as a session not running;
   a message to that row asked T3 Code to take a session over, which the bridge cannot, and was refused. T3 Code's MCP tools and command
   line do not say which Claude session a thread runs; its state database does (`statev2.sqlite` beside `server-runtime.json`: the
-  latest provider thread of each thread, its driver and native session). The bridge reads it read-only with the system `sqlite3`, again
+  provider threads of each thread, their driver and native session). The bridge reads it read-only with the system `sqlite3`, again
   only when a Claude thread's latest run or status changes, and the thread's row names that transcript (`transcript`, as Paseo's rows
   do, [runtimes.md](runtimes.md)): the thread is listed once, its content (messages, tools, pictures, sub-Agents) is read from the
   transcript as for an agent in a terminal, and a message or a Resume addressed to the transcript goes to the thread
   (`takeOverInRuntime`). A thread whose latest provider thread is not Claude's names none, and a database the bridge cannot read (no
   `sqlite3`, another schema) names none: those threads are listed and read through `/mcp` as before. A Claude session no thread runs
-  is still refused, nothing sent. Only the latest Claude session of a thread is named: an earlier one (a thread whose provider thread
-  T3 Code replaced) stays listed as a session not running.
+  is still refused, nothing sent. A thread whose provider thread T3 Code replaced (its first message edited and sent again, its provider
+  session started again) went on in a new Claude session; the bridge reads every provider thread of the thread and names the Claude sessions
+  of its earlier ones too, newest first (`earlier_transcripts`, [runtimes.md](runtimes.md)), so the node lists none of them as a session
+  not running beside the thread and the manager shows no archive record under them (#26214). A thread whose latest provider thread is not
+  Claude's still names none, earlier ones included.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
   `running`; T3 Code's `waiting` means background work the run still holds. So for each live thread the bridge reads `pendingRequestCount`
   (`t3_thread_read`, as T3 Code's own command line does), and a thread with one or more is Needs you; `waiting` with none is working. A server
@@ -654,8 +674,12 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   waiting session of the bridge's own (`t3code-new-<uuid>`, idle and empty, in the project that holds the directory;
   `node/t3codebridge_waiting.go`). Its first message is the `t3 thread start`, and the thread goes on under the waiting
   session's id, so the page that opened it, the messages after it and the list keep one session. A message sent while the
-  first one is starting the thread waits for it, then goes to that thread. Closing a waiting session forgets it. The link
-  lives in the bridge's memory: after the node or the bridge restarts, the thread is listed under its own `t3code-<thread id>`.
+  first one is starting the thread waits for it, then goes to that thread. Closing a waiting session forgets it. Once the thread
+  has started, the link is kept in `t3code-waiting.json` beside the runtime socket, so after the node or the bridge restarts
+  the thread goes on under the waiting session's id, and what points at that id (a task's linked agent, an open page) still
+  finds it. The file forgets a thread T3 Code no longer lists; the bridge lists only the 300 newest threads, and a thread
+  past them keeps its waiting session until it is listed again. A waiting session whose first message has not been sent
+  is kept only in memory and is gone after a restart.
 - **Pictures**: `t3 thread send` and `t3 thread start` take text only, so a message with pictures goes through T3 Code's MCP tools for
   outside clients (`node/t3codebridge_pictures.go`): each picture is announced with `t3_attachment_prepare_upload`, its bytes are POSTed to
   the upload address on the server's own origin, and `t3_thread_send_attachments` sends the message with them to its thread, or
@@ -673,13 +697,34 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   a busy thread steers or queues them, and Persona reports `queued: true` only when its returned `status` is `"queued"`. T3 Code's MCP
   timeline leaves a message's attachments out, so a thread read through it (one whose row names no Claude transcript, above) shows the
   message's text in Persona and its pictures in T3 Code.
+- **Titles and renaming** (`node/t3codebridge_titles.go`, #26856): T3 Code titles a thread a caller launches with the title the caller
+  gives, else the message's first line, and keeps it as a name chosen on purpose unless the launch asks T3 Code to name the thread. A
+  to-do's New Agent opens its message with one of Persona's context blocks, so its threads were listed in both apps under the block's
+  opening tag, never replaced. Each start (`t3 thread start`, `t3_thread_launch` with a mode or pictures, a waiting session's first
+  message) now passes a launch title: the first line of what the message says once Persona's context blocks and injected lines are left
+  out (the block's title for a message that is only a block), cut to 80 characters, `Pictures` for pictures only. T3 Code is also asked
+  to name the thread with its own title model, as its app names the threads it starts: where `t3_thread_launch` takes `generateTitle`
+  (`tools/list`, read when the bridge starts; T3 Code 0.1.12 and later), with `t3 thread start --generate-title` or
+  `generateTitle: true`; on an older T3 Code (0.1.11), with `t3_thread_update` (`action: "regenerate_title"`) once the thread is
+  launched, in the background so the start answers at once: with the bridge's own session at approval-required, above it with a
+  full-access session signed in for that request (`Persona title <id>`) and revoked after it. A request that fails is logged and the
+  thread keeps its launch title. Rename in Persona (`caps.rename`) is `t3_thread_update` (`action: "rename"`), sent the same way
+  (`Persona rename <id>`); a rename whose sign-in fails is refused with a line saying to rename the thread in T3 Code. A title T3 Code
+  gives, generated or renamed in T3 Code, reaches Persona with the thread list (every 2 seconds); Persona's automatic Agent naming leaves
+  T3 Code rows alone. Threads started before this keep their titles until renamed (T3 Code's Regenerate title names them). Checked
+  against a T3 Code 0.1.11 server: its `t3_thread_launch` takes no `generateTitle`, and `regenerate_title` and a rename of a full-access
+  thread went through with a full-access session.
 - **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the bridge's session's ceiling allows only for threads at approval-required; a
   thread above it is stopped with a full-access session signed in for that stop (`Persona stop <id>`) and revoked after it, as an answer
   is (above); measured on T3 Code 0.1.11, the bridge's own session is refused there (`runtime_mode_escalation_denied`). A stop whose
-  sign-in fails is refused with a line saying to stop the thread in T3 Code. Closing archives the thread.
+  sign-in fails is refused with a line saying to stop the thread in T3 Code. Closing archives the thread (`t3_thread_organize`), which
+  the same ceiling holds to threads at approval-required: a thread above it, every thread Persona starts in T3 Code's default full
+  access among them, is archived with a full-access session signed in for that close (`Persona close <id>`) and revoked after it, and
+  a close whose sign-in fails is refused with a line saying to archive the thread in T3 Code. Before, the bridge's own session was
+  refused there and the close failed.
 - **Tokens**: every token stays on this computer, in the node's memory: the bridge's own session, issued with the t3 command line and
   revoked when the bridge stops (the engine is switched away from T3 Code, the node stops), and each full-access session, signed in on
-  the loopback origin for one message with pictures, start, answer, stop or steer and revoked right after it, found by its name in
+  the loopback origin for one message with pictures, start, answer, stop, steer, rename, title or close request and revoked right after it, found by its name in
   `t3 auth session list`. None is written to disk or sent to the hub. A full-access session a node that died left behind is listed in
   T3 Code's Settings › Sharing & access under its name.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot; they show as Needs you and are answered in T3 Code), changing a
@@ -710,20 +755,36 @@ through the model, so it needs no turn of the Agent's and never enters its conte
   outside the pane, and holds every message while a non-daemon task runs: neither a chat message (nor Send now) nor typing in the pane reaches
   it, and a message that carries the answer does not start a turn until the task ends. The node reads the pane's conversation instead
   (`server/internal/node/agyinput.go`, once a second with the Codex cards): a task log in `<agy data>/brain/<conversation>/.system_generated/tasks/`
-  that ends at a prompt and has not changed for 2 seconds, with no end message from the task (`Task id … finished`) and no restart notice
-  after it in the conversation's `messages/`, written since the pane's agy started, is a `command_input` card in the node's card list
+  that ends at a prompt and has not changed for 2 seconds, of a task that still waits on it, is a `command_input` card in the node's card list
   (`codex.interactions`). A prompt is the output's last line with no newline after it, at most 300 characters, ending in `:`, `?`, `>`, `]`
   or `)` (`proto.CommandPrompt`). The card carries the task's description from the transcript's start step, the prompt and up to 20 lines
   before it, escapes and blank lines removed.
-- **The answer** goes back as a Codex card's does (`codex.answer`). The node checks that the task still waits on the same prompt (otherwise
-  `prompt_changed`, nothing typed), finds the language server of the pane's agy in the environment agy gives the commands it runs
-  (`ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, read from a process under the pane's agy; a loopback address only), and posts
+- **When the card goes**: the log alone cannot tell a task waiting on its prompt from a dead one whose output stopped there (#25478: npx's
+  `Ok to proceed? (y)` stayed a card long after the command was gone, and an answer said agy could not be reached). The card goes, and stays
+  gone while the log does not change, once any of these says the task waits for nothing:
+  - an end message from the task in the conversation's `messages/` (`Task id … finished`, `failed`, `was canceled`, `was killed`,
+    `was stopped`), or a restart notice after its last output;
+  - the transcript (`logs/transcript.jsonl`, read as the session row's background tasks are, `agybackground.go`): the task's end the model
+    was told of, a `manage_task` kill, a status or a full task list that shows it over;
+  - agy typing into the task itself (`manage_task send_input`) at or after the log's last write: the prompt is answered. A new prompt
+    after that (the log written again) is a new card;
+  - a log older than the pane's agy: an earlier agy left it at its prompt, and it died with that agy;
+  - no process under the pane's agy carrying the environment agy gives the commands it runs (`ANTIGRAVITY_LS_ADDRESS` with
+    `ANTIGRAVITY_CSRF_TOKEN`; not its hooks or MCP servers), every process there readable, read after the log's last write: the command
+    that printed the prompt no longer runs. The card list reads the processes at most every 5 seconds, and only while a log ends at a prompt.
+    A process whose environment cannot be read (another user's, a zombie, a system binary such as `/bin/zsh` or `sudo` on macOS, or on Linux
+    one still in `exec`, whose environment reads empty for some microseconds) keeps the card: the command may be that one (#25627).
+- **The answer** goes back as a Codex card's does (`codex.answer`). The node checks that the task still waits on the same prompt: output past
+  it gives `prompt_changed`, and a task that waits for nothing any more by the rules above, or no command of agy's left under the pane,
+  gives `command_input_gone`; either way nothing is typed and the card ends. It finds the language server of the pane's agy in the
+  environment of one of its commands (a loopback address only), and posts
   `SendAgentMessage {recipient: "<conversation>/<task>", senderId: "<conversation>", content: "<line>\n"}`, the message agy's own
   `manage_task send_input` sends. The task's pseudo-terminal types it, and the task wakes agy when it ends. Not now and a hand-back type
-  nothing; after either, and after the line went in, the same prompt is not asked again. Refusals reach the device that answered, in its
+  nothing; after either, and after the line went in, the same prompt is not asked again. Other refusals reach the device that answered, in its
   language, and the card stays: `command_input_line` (empty, a line break or another control character, too long), `command_input_unreachable`
-  (no language server found or reached: nothing typed), `command_input_refused` (agy answered with an error: nothing typed) and
-  `command_input_unconfirmed` (the request went out and no answer came: the line may be in, so look before sending it again).
+  (no language server found or reached, a process that could not be read included: nothing typed), `command_input_refused` (agy answered
+  with an error: nothing typed) and `command_input_unconfirmed` (the request went out and no answer came: the line may be in, so look before
+  sending it again).
 - **A prompt in the pane itself** (a shell, `ssh`, `sudo` in a herdr or tmux pane): a blocked Agent gets a screen card as before, with a
   password field when its last line is a password prompt, and the web terminal's key bar has a line key that types one hidden line and Return
   into the pane (`docs/web/web.md`, "Terminal").
@@ -904,7 +965,7 @@ for Claude Code plain `claude --resume <id>`. Persona-created Claude uses launch
 
 Persona therefore reports its own recovery command for each Claude pane (`resume_argv`, only this pane):
 `eval "<Persona's original launch command, --resume <id>>"`. herdr types it into the pane shell during restore, retaining ~/.zshrc launchers.
-On Windows, where herdr restores into PowerShell unless `[terminal] default_shell` names another shell, a PowerShell pane gets the same command handed to Git Bash instead (#9853, "herdr" in [windows.md](../operations/windows.md)).
+On Windows, `[terminal] default_shell` must name PowerShell 7. A private retained PowerShell script holds the restore command, and `resume_argv` names that script; other Windows shells get no POSIX fallback ("herdr" in [windows.md](../operations/windows.md)).
 
 - User-started terminal claude is not reported; herdr restores normally; user `config.toml` untouched.
 - Older Persona sessions / sessions predating node restart (launcher in node session records): report once on refresh if running in herdr.

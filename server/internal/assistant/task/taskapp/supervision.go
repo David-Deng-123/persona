@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -114,6 +115,36 @@ func PendingSince(before, after string, since *time.Time, now time.Time) *time.T
 	return since
 }
 
+// ReviewSince is when a task in pending_review began to wait for its review: since (its PendingSince), or its last
+// update on a ledger without one. The morning briefing and the Today card say the same (#25119).
+func ReviewSince(since *time.Time, updated time.Time) time.Time {
+	if since != nil {
+		return *since
+	}
+	return updated
+}
+
+// WaitingSince is when a task its agents hold for the owner (its state needs_you or interrupted) began to wait (#25119):
+// the earliest state_since (updated_at where the hub has none) of the agents that need the owner, else of those a turn
+// error stopped and no usage limit holds, as the task's state tells them. Zero when none does.
+func WaitingSince(agents []proto.Session, now time.Time) (at time.Time) {
+	for _, owner := range []bool{true, false} {
+		for _, c := range agents {
+			holds := c.State == proto.StateNeedsYou
+			if !owner {
+				holds = c.TurnError != "" && !usagelimit.Waiting(c, now)
+			}
+			if since := cmp.Or(c.StateSince, c.UpdatedAt); holds && (at.IsZero() || since.Before(at)) {
+				at = since
+			}
+		}
+		if !at.IsZero() {
+			return at
+		}
+	}
+	return at
+}
+
 // CardlessToldSince retains a card-less hand-back stamp only within the same pending_review round.
 func CardlessToldSince(before, after string, told *time.Time) *time.Time {
 	if after != reviewPendingState || before != reviewPendingState {
@@ -134,6 +165,17 @@ func SupervisionEffectiveState(state string, done, hasParking bool) string {
 		return ""
 	}
 	return state
+}
+
+// OwnerActionHeld reports whether an owner decision or verification is the current action in an effective
+// supervision state: a pending review, an owner-only decision, or the owner's personal verification. Worker wait
+// and watch admissions must not install a competing park while one of these holds the task.
+func OwnerActionHeld(effectiveState string) bool {
+	switch effectiveState {
+	case reviewPendingState, "needs_user", UserCheckState:
+		return true
+	}
+	return false
 }
 
 // TaskHealthByState maps a task's effective supervision state to its prompt snapshot health label and rank.

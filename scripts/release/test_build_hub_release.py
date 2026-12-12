@@ -124,7 +124,8 @@ class ManagerPackageScopeTests(unittest.TestCase):
             'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy')}
         _, calls, _ = self.build(parent_environment=proxies)
         tests = [env for args, env in calls if args[:2] == ['go', 'test'] and args[2:3] != ['-list']]
-        # the other packages, three assistant and three node partitions, the race run, the release checks
+        # the other packages, the assistant and node partitions (the fixture lists three tests each, so three
+        # partitions however many CPUs there are), the race run, the release checks
         self.assertEqual(len(tests), 9)
         for environment in tests:
             self.assertFalse(set(proxies) & set(environment))
@@ -303,6 +304,10 @@ class ManagerPackageScopeTests(unittest.TestCase):
             ('202611070001 -w', 'https://example.invalid/dl', 'public\n'),
             ('202611070001', '', 'public\n'),
             ('202611070001', 'ftp://example.invalid/dl', 'public\n'),
+            ('202611070001', 'file://example.invalid/releases/hub', 'public\n'),
+            ('202611070001', 'file:releases/hub', 'public\n'),
+            ('202611070001', 'file:///srv/releases/hub?channel=dev', 'public\n'),
+            ('202611070001', 'file:///srv/releases/hub#dev', 'public\n'),
             ('202611070001', 'https://example.invalid/dl -X main.channel=dev', 'public\n'),
             ('202611070001', 'https://example.invalid/dl', '\n'),
             ('202611070001', 'https://example.invalid/dl', 'public bad\n'),
@@ -336,6 +341,14 @@ class ManagerPackageScopeTests(unittest.TestCase):
                     with self.assertRaises((ValueError, RuntimeError, SystemExit)):
                         builder.main()
                 self.assertEqual(calls, [])
+
+    def test_validate_inputs_accepts_the_update_urls_the_hub_accepts(self):
+        # The hub's parseUpdateURL takes https://, and file:/// for a private source (docs/operations/hub-update.md);
+        # hub_release.py passes its configured update_url through unchanged (#24960).
+        for update_url in ('https://example.invalid/dl', 'http://127.0.0.1:8080/dl',
+                           'file:///srv/releases/hub', 'file:///srv/releases/hub/'):
+            with self.subTest(update_url=update_url):
+                builder.validate_inputs('202611070001', update_url)
 
     def test_webdist_cleanup_unlinks_symlink_to_directory_without_deleting_target(self):
         with tempfile.TemporaryDirectory() as ext_dir, tempfile.TemporaryDirectory() as repo_dir:

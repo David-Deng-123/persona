@@ -133,7 +133,8 @@ internal suspend fun createChatWiring(
         tasks = persona.core.domain.tasks.TasksStore(persona.core.hub.HttpTasksApi(connection), group, data.coroutineScope,
             repositories.snapshots.todoCache(), quickResults = quickResults),
         execution = persona.core.hub.HttpExecutionConfig(connection),
-        review = persona.core.hub.HttpReviewApi(connection, ::current))
+        review = persona.core.hub.HttpReviewApi(connection, ::current),
+        uiPlacements = persona.core.hub.UIPlacementsReader(data.coroutineScope, connection))
 }
 
 /** Resolve each operation against the current route and reject late replies from a previous route. */
@@ -158,6 +159,9 @@ private class RoutedAssistantManagement(
     override suspend fun dismissReadiness(dismissed: Boolean) = api().dismissReadiness(dismissed)
     override suspend fun config() = api().config()
     override suspend fun updateConfig(update: AssistantConfigUpdate) = api().updateConfig(update)
+    override suspend fun modelRoles() = api().modelRoles()
+    override suspend fun saveModelRole(id: String, input: ModelRoleSaveInput) = api().saveModelRole(id, input)
+    override suspend fun deleteModelRole(id: String, revision: Long) = api().deleteModelRole(id, revision)
     override suspend fun launchers(machineId: String) = api().launchers(machineId)
     override suspend fun assistantLaunchers(machineId: String) = api().assistantLaunchers(machineId)
     override suspend fun assistantLauncherList(machineId: String) = api().assistantLauncherList(machineId)
@@ -175,6 +179,7 @@ private class RoutedAssistantManagement(
     override suspend fun compactConversation(session: SessionKey) = api().compactConversation(session)
     override suspend fun archiveConversation(session: SessionKey) = api().archiveConversation(session)
     override suspend fun unarchiveConversation(session: SessionKey) = api().unarchiveConversation(session)
+    override suspend fun deleteConversation(session: SessionKey) = api().deleteConversation(session)
     override suspend fun setConversationTags(session: SessionKey, tags: List<String>) = api().setConversationTags(session, tags)
     override suspend fun archivedConversations() = api().archivedConversations()
     override suspend fun searchChats(query: String, limit: Int) = api().searchChats(query, limit)
@@ -189,10 +194,14 @@ private class RoutedAssistantManagement(
     override suspend fun deleteTask(id: String) = api().deleteTask(id)
     override suspend fun runTask(id: String) = api().runTask(id)
     override suspend fun freshTask(id: String) = api().freshTask(id)
+    override suspend fun previewCron(expression: String) = api().previewCron(expression)
+    override suspend fun revokeTaskStartGrant(id: String, kind: String?) = api().revokeTaskStartGrant(id, kind)
     override suspend fun runs() = api().runs()
     override suspend fun notes() = api().notes()
     override suspend fun setNotes(text: String) = api().setNotes(text)
     override suspend fun memory() = api().memory()
+    override suspend fun memoryDreams() = api().memoryDreams()
+    override suspend fun undoMemoryDream(id: String) = api().undoMemoryDream(id)
     override suspend fun saveMemory(name: String, content: String) = api().saveMemory(name, content)
     override suspend fun deleteMemory(name: String) = api().deleteMemory(name)
     override suspend fun places() = api().places()
@@ -214,4 +223,15 @@ private class RoutedAssistantManagement(
         api().changeConversationCategories(session, add, remove)
     override suspend fun extensionTrust() = api().extensionTrust()
     override suspend fun setExtensionTrust(id: String, trust: ExtensionTrust) = api().setExtensionTrust(id, trust)
+    override suspend fun taskTrust() = api().taskTrust()
+    override suspend fun revokeTaskTrust(key: String) = api().revokeTaskTrust(key)
+    override suspend fun leaders() = api().leaders()
+    override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?) = api().updateDirectionNotes(id, notes, notesAt)
+    override suspend fun repositories() = api().repositories()
+    override suspend fun repositoryProviders() = api().repositoryProviders()
+    override suspend fun previewRepository(url: String, provider: String) = api().previewRepository(url, provider)
+    override suspend fun createRepository(input: RepositoryInput) = api().createRepository(input)
+    override suspend fun updateRepository(id: String, input: RepositoryInput) = api().updateRepository(id, input)
+    override suspend fun deleteRepository(id: String) = api().deleteRepository(id)
+    override suspend fun restoreRepository(id: String, receipt: String) = api().restoreRepository(id, receipt)
 }

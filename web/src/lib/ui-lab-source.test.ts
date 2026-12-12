@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codeProjectsLabsSource } from "./labs-code-projects";
 import { reviewReportLabsSource } from "./labs-review-report";
 import { sidebarKeepPlaceLabsSource } from "./labs-sidebar-keep-place";
-import { sidebarMainTasksLabsSource } from "./labs-sidebar-main-tasks";
 import { todoDetailLayoutLabsSource } from "./labs-todo-detail-layout";
 import { verifyDrawerLabsSource } from "./labs-verify-drawer";
 import { uiLabStorageKey } from "./labs-catalog";
@@ -16,7 +15,6 @@ const labs = [
   ["review_report", "review_report", reviewReportLabsSource],
   ["sidebar_keep_place", "keep_place", sidebarKeepPlaceLabsSource],
   ["code_projects", "enabled", codeProjectsLabsSource],
-  ["sidebar_main_tasks", "main_tasks", sidebarMainTasksLabsSource],
 ] as const;
 const manager = "assistant";
 

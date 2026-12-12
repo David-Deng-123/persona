@@ -35,7 +35,7 @@ func (s *Service) noteOwnerAgentInput(ref SessionRef, text, inputSource, clientM
 	}
 }
 
-// ownerWordsHost is source.Host and triage.Host: the Service's platform.Base and what only the assistant answers.
+// ownerWordsHost is source.Host, triage.Host and triage.Waker: the Service's platform.Base and what only the assistant answers.
 type ownerWordsHost struct {
 	platform.Base
 	s *Service
@@ -44,20 +44,43 @@ type ownerWordsHost struct {
 func (h ownerWordsHost) Canonical(id string) string             { return h.s.canonical(id) }
 func (h ownerWordsHost) PurposeModel(id string) *ai.Client      { return h.s.models().PurposeModel(id) }
 func (h ownerWordsHost) TasksKernelOn(ctx context.Context) bool { return h.s.tasksKernelEnabled(ctx) }
-func (h ownerWordsHost) TriageSetting(ctx context.Context) []byte {
-	return moduleStored(h.s.settings(ctx), modapi.OwnerWordsTriageEnabledKey)
+func (h ownerWordsHost) TriageSetting(ctx context.Context, key string) []byte {
+	return moduleStored(h.s.settings(ctx), key)
+}
+
+// sigOwnerWords tells a supervisor the owner's new words the triage attached to its task waiting on the owner (#29394).
+const sigOwnerWords = "owner_words"
+
+// Supervisor is where a supervision message about task goes ("" unsupervised); WakeSupervisor sends one (triage/wake.go).
+func (h ownerWordsHost) Supervisor(ctx context.Context, task string) string {
+	if t, ok := h.s.todoNow(task); ok && t.Supervision != nil {
+		return h.s.digestTarget(ctx, h.s.settings(ctx), superviseSignal{Todo: task, Kind: sigOwnerWords})
+	}
+	return ""
+}
+func (h ownerWordsHost) WakeSupervisor(task, key, detail string) {
+	h.s.signal(superviseSignal{Todo: task, Kind: sigOwnerWords, Key: key, Detail: detail})
+}
+
+// TellLeader sends a direction's leader conversation the same message with no task (a standing instruction, #29466).
+func (h ownerWordsHost) TellLeader(ctx context.Context, direction, key, detail string) bool {
+	ok := h.s.validateSupervisorLead(ctx, direction) == nil // a current leader with a conversation of its own
+	if ok {
+		h.s.signal(superviseSignal{Kind: sigOwnerWords, To: direction, Key: key, Detail: detail})
+	}
+	return ok
 }
 
 // CreateTask is task_create's create path, with the triage's id for the task.
 func (h ownerWordsHost) CreateTask(ctx context.Context, id, title, notes, project string) error {
 	row := h.s.newTaskTodoRow(ctx, id, title, notes, "", "", project, "", "", "")
-	row.ItemType = db.ItemTypeTask
+	row.ItemType, row.OwnerRequested = db.ItemTypeTask, true
 	_, err := h.s.insertTodo(ctx, row)
 	return err
 }
 
 func (h ownerWordsHost) PersonaConversations(ctx context.Context, since time.Time) []proto.Session {
-	list, main := h.s.conversations(ctx, true, "")
+	list, main := h.s.searchIndex().Conversations(ctx) // the older ones too: the live list keeps a week (#25046)
 	out := list[:0]
 	for _, c := range list {
 		if (c.UpdatedAt.IsZero() || !c.UpdatedAt.Before(since)) && runSpace(c) != SpaceHealth {
@@ -87,12 +110,13 @@ func (h ownerWordsHost) OwnersOwn(ctx context.Context) bool {
 
 // OwnerSentTurn (hometerm): every message of the calling turn (a later picture alone too) is one the owner's app sent
 // from a full device, as the hub vouched: handoffUserTurn's rule; a first message via hasFirst, words only, no picture.
+// A side chat calling on its source's authority (asideSourceContext) takes its own turn, which #24424 never serves.
 func (h ownerWordsHost) OwnerSentTurn(ctx context.Context) bool {
 	c, _ := ctx.Value(toolCallerKey{}).(toolCaller)
-	return h.s.schedule().VerifiedOwnerTurn(ctx, c.machine, c.conversation)
+	return ctx.Value(asideCallerKey{}) == nil && h.s.schedule().VerifiedOwnerTurn(ctx, c.machine, c.conversation)
 }
 
-// The progress conversation's host (ownerwords/progress): the main chat, a run's conversation and its card there.
+// The progress host (ownerwords/progress): the main chat, a run's conversation and its card there, a sort's hand-off.
 func (h ownerWordsHost) MainConversation(ctx context.Context) (string, string) {
 	return h.s.settings(ctx).mainRouteMachine(), h.s.settings(ctx).Main
 }
@@ -102,8 +126,15 @@ func (h ownerWordsHost) AwaySetting(ctx context.Context) []byte {
 func (h ownerWordsHost) ArchiveConversation(ctx context.Context, machine, id string) (bool, error) {
 	return h.s.setArchived(ctx, machine, id, true, titleByAssistant)
 }
-func (h ownerWordsHost) DrawCard(ctx context.Context, conversation, id string, v wire.View) error {
-	return h.s.viewsComp().RewriteView(ctx, conversation, id, func(old *wire.View) bool { *old = v; return true })
+func (h ownerWordsHost) DrawCard(ctx context.Context, machine, conversation, id string, v wire.View, show bool) error {
+	if !show {
+		return h.s.viewsComp().RewriteView(ctx, conversation, id, func(old *wire.View) bool { *old = v; return true })
+	}
+	st, err := h.s.viewsComp().ViewsStore()
+	if err == nil {
+		_, err = h.s.viewsComp().ShowView(ctx, st, machine, conversation, id, &v, db.AssistantViewPinTop) // pinned: ownerwords/progress
+	}
+	return err
 }
 
 // TaskViews are ids' to-do views as a list read works them out, with the to-dos they read (ownerwords/progress, #23246).
@@ -126,17 +157,13 @@ func (h ownerWordsHost) StartConversation(ctx context.Context, text string, src 
 	return c.MachineID, c.SessionID, err
 }
 
-func (h ownerWordsHost) ShowCard(ctx context.Context, machine, conversation, id string, v wire.View) error {
-	st, err := h.s.viewsComp().ViewsStore()
-	if err == nil {
-		_, err = h.s.viewsComp().ShowView(ctx, st, machine, conversation, id, &v, db.AssistantViewPinTop) // pinned: ownerwords/progress
-	}
+func (h ownerWordsHost) SetTaskDone(ctx context.Context, id string, done bool) error {
+	_, err := h.s.editTodoWithCloseActivity(ctx, id, db.TodoEdit{Done: &done}, false)
 	return err
 }
-
-func (h ownerWordsHost) CloseTask(ctx context.Context, id string) error {
-	_, err := h.s.editTodoWithCloseActivity(ctx, id, db.TodoEdit{Done: new(true)}, false)
-	return err
+func (h ownerWordsHost) HandToMain(ctx context.Context, text, key string) (string, string, error) {
+	to, err := h.s.sendHandoff(ctx, text, namedClientID("owner words sort\n"+key))
+	return to.MachineID, to.SessionID, err
 }
 
 // assistantRow: c is an assistant conversation, by its flag or fm's directory (the devices' rows do not mark them).

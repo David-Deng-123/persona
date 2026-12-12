@@ -21,6 +21,7 @@ type fakePort struct {
 	mu          sync.Mutex
 	loc         *time.Location
 	lang        string
+	name        string // what the owner calls the assistant
 	setting     json.RawMessage
 	rows        map[string]json.RawMessage
 	todos       []modapi.WeeklyReviewTodo
@@ -72,6 +73,7 @@ func newFakePort(t *testing.T) *fakePort {
 
 func (p *fakePort) Location(context.Context) *time.Location { return p.loc }
 func (p *fakePort) Lang(context.Context) string             { return p.lang }
+func (p *fakePort) AssistantName(context.Context) string    { return p.name }
 
 func (p *fakePort) Setting(context.Context) json.RawMessage {
 	p.mu.Lock()
@@ -191,6 +193,8 @@ func (h *fakeHost) Prompts() modapi.PromptPort                 { return nil }
 func (h *fakeHost) WeeklyReview() modapi.WeeklyReviewPort      { return h.port }
 func (h *fakeHost) OwnerUtterances() modapi.OwnerUtterancePort { return nil }
 func (h *fakeHost) SecondOpinion() modapi.SecondOpinionPort    { return nil }
+func (h *fakeHost) WebPublish() modapi.WebPublishPort          { return nil }
+func (h *fakeHost) ReviewShares() modapi.ReviewSharesPort      { return nil }
 
 func (p *fakePort) read() error {
 	p.mu.Lock()

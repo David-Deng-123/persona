@@ -1,6 +1,7 @@
 import {
   interactionHasEditableText,
   interactionHasSenderOptions,
+  interactionHasVoiceLintHardBlocks,
   interactionRawData,
   interactionResolution,
   SECRET_HANDOFF_REFUSED_CODE,
@@ -15,8 +16,11 @@ import { ResourceRow, Wire, ChatMessage, Decision, DecisionField, SessionLaunche
 
 import { LocalStore } from '../platform/LocalStore';
 import { MutationStore, MutationRecord } from './MutationStore';
+import type { PersonalTodoRequest } from '../core/PersonalTodos';
+import type { UIPlacementPatch } from './UIPlacementsWire';
 
 const REPO_FEED_FULL_FEATURE: string = 'feed_full';
+const PUBLIC_UI_PLACEMENTS_PATH: string = '/api/v1/navigation/placements';
 const HUB_SWITCH_SEND_WAIT_MS: number = 510000;
 const SECOND_OPINION_TIMEOUT_MS: number = 120000;
 
@@ -35,7 +39,8 @@ export interface HttpCallHeadersResponse {
 }
 
 export class HubRepository {
-  readonly transport: HubTransport;
+  private activeTransport: HubTransport;
+  get transport(): HubTransport { return this.activeTransport; }
   private owner: string;
   private defaultOwner: string;
   readonly mutations: MutationStore | undefined;
@@ -45,9 +50,32 @@ export class HubRepository {
   private pagedRead?: Promise<ResourceRow[]>;
   constructor(config: EndpointConfig, local?: LocalStore, changed: () => void = () => {}, defaultOwner: string = config.managerId,
     transport?: HubTransport) {
-    this.transport = transport || new HubTransport(config); this.owner = config.managerId; this.changed = changed; this.defaultOwner = defaultOwner;
+    this.activeTransport = transport || new HubTransport(config); this.owner = config.managerId; this.changed = changed; this.defaultOwner = defaultOwner;
     if (local) this.mutations = MutationStore.shared(local, JSON.stringify([config.hubId, config.managerId]));
   }
+  /** Keep repository and transcript ownership when a verified socket for the same Hub takes over. */
+  replaceTransport(transport: HubTransport): void {
+    const previous = this.activeTransport;
+    this.activeTransport = transport;
+    previous.close();
+  }
+  publicUIPlacements(): Promise<Record<string, Object>> {
+    return this.call(PUBLIC_UI_PLACEMENTS_PATH);
+  }
+  async patchPublicUIPlacements(patch: UIPlacementPatch): Promise<Record<string, Object>> {
+    return this.patchUIPlacements(PUBLIC_UI_PLACEMENTS_PATH, patch);
+  }
+  privateUIPlacements(manager: string): Promise<Record<string, Object>> {
+    return this.call('/api/v1/managers/' + segment(manager) + '/navigation/placements');
+  }
+  async patchPrivateUIPlacements(manager: string, patch: UIPlacementPatch): Promise<Record<string, Object>> {
+    return this.patchUIPlacements('/api/v1/managers/' + segment(manager) + '/navigation/placements', patch);
+  }
+  private async patchUIPlacements(path: string, patch: UIPlacementPatch): Promise<Record<string, Object>> {
+    // The layout revision is the write precondition. An uncertain reply is resolved by reading the layout.
+    return Wire.parse(await this.transport.request(path, 'PATCH', JSON.stringify(patch)));
+  }
+
   private propagateCallFailure(error: Object): Error {
     if (error instanceof HttpFailure) {
       if (error.status !== 409) return error;
@@ -175,6 +203,13 @@ export class HubRepository {
     const data = await this.call(path, verb, body, op, undefined, false, undefined, false, undefined, extraHeaders);
     return { status: 200, data, headers: {} };
   }
+
+  callPersonalTodo(request: PersonalTodoRequest, admit?: () => boolean): Promise<Record<string, Object>> {
+    const timeout = request.method === 'POST' && request.path.endsWith('/handoff') ? 110000 : undefined;
+    return this.call(request.path, request.method, request.body || {}, '', admit, false, undefined,
+      true, undefined, request.headers, timeout);
+  }
+
   async requestDirect(
     path: string,
     method: string = 'POST',
@@ -199,6 +234,11 @@ export class HubRepository {
       if (error instanceof HttpFailure) throw error;
       throw new HttpFailure(0, 'result_unknown', true);
     } finally { this.changed(); }
+  }
+  async uploadArtifactDraft(path: string, bytes: ArrayBuffer, contentType: string): Promise<Record<string, Object>> {
+    const op = util.generateRandomUUID();
+    const result = await this.transport.requestBytes(path, 'POST', bytes, contentType, op, 32 * 1024 * 1024);
+    return Wire.parse(util.TextDecoder.create('utf-8', { fatal: false }).decodeToString(new Uint8Array(result.data)));
   }
   async list(path: string, envelope: string, kind: string, merged: boolean = false, observe?: (source: Record<string,Object>) => void): Promise<ResourceRow[]> {
     const result = await this.call(path), rows = Wire.rows(result, envelope);
@@ -512,7 +552,7 @@ export class HubRepository {
     if (allow && !fromCard && tool === SECRET_RUN_TOOL) {
       throw new HttpFailure(403, Wire.text(toolInput, 'delivery') === 'env' ? SECRET_RUN_ENV_REFUSED_CODE : 'secret_run_card_only');
     }
-    if (allow && !fromCard && request.kind === 'permission' && (interactionHasSenderOptions(request) || interactionHasEditableText(request))) {
+    if (allow && !fromCard && request.kind === 'permission' && (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request))) {
       throw new HttpFailure(403, 'outbound_card_only');
     }
     const feature = secretResolveFeaturesHeader(request.kind, tool, toolInput, allow, fromCard);
@@ -556,6 +596,72 @@ export class HubRepository {
     const result = await this.call('/api/v1/inbox/' + segment(row.id) + '/done?manager=' + segment(row.manager), 'POST', Wire.payload(['done'], [!row.isDone()]));
     const item = Wire.object(result, 'item'); const next = ResourceRow.from(Object.keys(item).length ? item : result, 'inbox'); next.manager = row.manager; return next;
   }
+  private taskInboxHeaders(manager: string = '', defaultOwner: string = this.defaultOwner): Record<string, string> | undefined {
+    const clean = (manager || '').trim();
+    if (!clean) {
+      return undefined;
+    }
+    const defaultMgr = (defaultOwner || '').trim();
+    const headers: Record<string, string> = {};
+    if (defaultMgr && clean === defaultMgr) {
+      headers['X-Persona-Manager'] = '';
+      return headers;
+    }
+    headers['X-Persona-Manager'] = clean;
+    return headers;
+  }
+  async confirmInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    if (!cleanTask || !cleanInbox) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox) + '/confirm';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async unlinkInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    if (!cleanTask || !cleanInbox) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox);
+    return this.call(path, 'DELETE', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async rebindInboxTaskLink(
+    taskId: string,
+    inboxId: string,
+    toTaskId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanTask = (taskId || '').trim();
+    const cleanInbox = (inboxId || '').trim();
+    const cleanTarget = (toTaskId || '').trim();
+    if (!cleanTask || !cleanInbox || !cleanTarget) throw new Error('invalid_path');
+    const path = '/api/v1/tasks/' + segment(cleanTask) + '/inbox-items/' + segment(cleanInbox) + '/rebind';
+    return this.call(path, 'POST', Wire.payload(['to_task_id'], [cleanTarget]), '', admit, false, undefined, false, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
+  async deleteExternalBinding(
+    bindingId: string,
+    manager: string = '',
+    admit?: () => boolean,
+    defaultOwner: string = this.defaultOwner
+  ): Promise<Record<string, Object>> {
+    const cleanId = (bindingId || '').trim();
+    if (!cleanId) throw new Error('invalid_path');
+    const path = '/api/v1/assistant/external-source-bindings/' + segment(cleanId);
+    return this.call(path, 'DELETE', {}, '', admit, false, undefined, true, undefined, this.taskInboxHeaders(manager, defaultOwner));
+  }
   async sessionLaunchers(machine: string): Promise<SessionLauncher[]> {
     const result = await this.call('/api/v1/machines/' + segment(machine) + '/launchers');
     return SessionLauncher.choices(Wire.rows(result, 'launchers'));
@@ -582,6 +688,53 @@ export class HubRepository {
       return !!Wire.text(session,'session_id',Wire.text(session,'id')) && Wire.text(session,'machine_id',machine.id) === machine.id;
     });
     const row = ResourceRow.from(Wire.object(result, 'session'), 'session'); row.manager = this.owner; row.machine = row.machine || machine.id; row.session = row.session || row.id; return row;
+  }
+  async deleteMachine(machineId: string): Promise<Record<string, Object>> {
+    const cleanId = machineId.trim();
+    if (!cleanId) throw new Error('invalid_machine');
+    const result = await this.call('/api/v1/machines/' + segment(cleanId), 'DELETE', {}, util.generateRandomUUID());
+    const deleted = Wire.bool(result, 'ok') || Wire.bool(result, 'deleted');
+    if (!deleted) throw new Error('unconfirmed');
+    const restartObj = Wire.object(result, 'restart');
+    const restartRequired = Wire.bool(restartObj, 'required') || Wire.bool(result, 'restart_required');
+    const offline = Wire.bool(result, 'offline');
+    const hub = Wire.bool(result, 'hub');
+    return Wire.payload(
+      ['ok', 'deleted', 'restart_required', 'restart', 'offline', 'hub'],
+      [deleted, deleted, restartRequired, Wire.payload(['required'], [restartRequired]), offline, hub]
+    );
+  }
+  async deleteAssistantConversation(conversationId: string, machineId: string = '', manager: string = ''): Promise<Record<string, Object>> {
+    const cleanId = conversationId.trim();
+    const cleanMachine = machineId.trim();
+    if (!cleanId || !cleanMachine) throw new Error('invalid_conversation');
+    const deletePath = '/api/v1/assistant/conversations/' + segment(cleanId);
+    const body = Wire.payload(['machine_id'], [cleanMachine]);
+    const cleanManager = manager.trim();
+    let headers: Record<string, string> | undefined = undefined;
+    if (cleanManager) {
+      headers = {};
+      headers['X-Persona-Manager'] = cleanManager;
+    }
+    try {
+      const result = await this.call(deletePath, 'DELETE', body, util.generateRandomUUID(), undefined, false, undefined, false, undefined, headers);
+      const code = Wire.text(result, 'code');
+      const alreadyDeleted = Wire.bool(result, 'already_deleted') || code === 'conversation_deleted';
+      const deleted = Wire.bool(result, 'deleted') || Wire.bool(result, 'ok') || alreadyDeleted;
+      if (!deleted) throw new Error('unconfirmed');
+      return Wire.payload(['deleted', 'already_deleted', 'code'], [deleted, alreadyDeleted, code]);
+    } catch (error) {
+      if (error instanceof HttpFailure && error.code === 'conversation_deleted') {
+        return Wire.payload(['deleted', 'already_deleted', 'code'], [true, true, 'conversation_deleted']);
+      }
+      if (error instanceof HttpFailure && error.rawBody) {
+        const parsedBody = Wire.parse(error.rawBody);
+        if (Wire.text(parsedBody, 'code') === 'conversation_deleted') {
+          return Wire.payload(['deleted', 'already_deleted', 'code'], [true, true, 'conversation_deleted']);
+        }
+      }
+      throw error as Error;
+    }
   }
   close(): void { this.transport.close(); }
 }

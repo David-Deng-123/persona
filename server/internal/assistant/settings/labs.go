@@ -42,18 +42,13 @@ func BindLab[P, C, T any](lab Lab[P, C], bind func(assistantwire.Setting, func(i
 	return bind(lab.spec, lab.title, lab.catalogValue, lab.get, lab.set)
 }
 
-// UI builds the settings entries for the six shared Web Labs.
+// UI builds the settings entries for the shared Web Labs.
 func (c LabCatalog[P, C]) UI(field func(*P) *assistantwire.UILabs) []Lab[P, C] {
 	entries := make([]Lab[P, C], 0, len(uiLabFields))
 	for _, lab := range uiLabFields {
 		entries = append(entries, c.Bool(lab.id, func(v *P) **bool { return lab.field(field(v)) }, false))
 	}
 	return entries
-}
-
-// StateLab builds a Labs entry with a tri-state profile field.
-func StateLab[P, C, T any](c LabCatalog[P, C], id string, field func(*P) *T, enabled func(T) bool, input string) Lab[P, C] {
-	return labEntry(c, "labs."+id, field, enabled, false, input, nil)
 }
 
 // Density builds the visual answers density entry, including its unset restore value.

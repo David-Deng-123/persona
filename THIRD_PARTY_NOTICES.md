@@ -118,6 +118,11 @@ The client also includes the unmodified Latin variable WOFF2 subsets of Inter an
 Fontsource 5.3.0. Their SIL Open Font License 1.1 texts are included beside their sources in
 `web/src/ui/font-assets/` and in the generated `third-party-licenses.txt`.
 
+`web/public/agent-embed/tailwindcss.min.js` is an unmodified browser build of Tailwind CSS (MIT License,
+https://github.com/tailwindlabs/tailwindcss, mirrored from
+`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`) served on demand for sandboxed
+`<agent-embed>` views so they render offline under a strict `default-src 'none'` CSP.
+
 ## Ovis
 
 Parts of `server/internal/screen` (Claude Code input-box rules) are ported from Ovis, and
@@ -668,6 +673,17 @@ the License. You may obtain a copy of the License at http://www.apache.org/licen
 applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language
 governing permissions and limitations under the License.
+
+## OpenRouter
+
+The hub prices models its built-in catalog has no price for (the reply bar's cost estimate, the model panel's figures)
+from OpenRouter's public model list (`https://openrouter.ai/api/v1/models`, `server/internal/assistant/models/models_reference_prices.go`).
+Each hub reads that list itself, at most a few times a day, without a key or anything of the user's, and keeps the
+prices in its own database for its own use; this repository holds none of that data except a few entries in a test
+fixture (`server/internal/assistant/models/testdata/openrouter_models.json`). The prices are OpenRouter's and are subject
+to OpenRouter's terms (`https://openrouter.ai/terms`). Persona shows them as estimates at list prices, never as a bill:
+what a model costs depends on the provider, plan and prompt size that serve it (`docs/integrations/launchers.md`,
+"Reference prices").
 
 ## Orca and T3 Code
 

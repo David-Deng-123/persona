@@ -349,8 +349,8 @@ type Session struct {
 	// OpenedBy is the extension whose token opened an assistant conversation, by id (docs/protocol/protocol.md "Origin of
 	// assistant chats"): noted when it opens, never backfilled; "" for any other. Set like Origin.
 	OpenedBy string `json:"opened_by,omitempty"`
-	// Compaction is the last compaction the user asked for in an assistant conversation (POST …/compact), kept by the
-	// node until the next one: running, then done or failed (docs/assistant/assistant.md "Manual compaction").
+	// Compaction describes standalone context maintenance, such as /compact or an idle compaction.
+	// The node may retain the completed run after it settles (docs/assistant/assistant.md "Manual compaction").
 	Compaction *Compaction `json:"compaction,omitempty"`
 	// Channels are the channels messages came into this conversation from, newest first ("wechat", "feishu"):
 	// the conversation list draws the latest's icon (docs/extensions/channels.md"Source labels"). Set by the manager's fleet
@@ -586,15 +586,34 @@ const (
 	// consecutive upstream 5xx turns with no assistant progress in between (#13372). Visibility label: TurnErrorKind stays
 	// transient unless another rule marks it.
 	TurnErrorUpstreamUnavailable = "upstream_unavailable"
+	// TurnErrorCapacityUnavailable: the upstream model service temporarily has no capacity for the requested model
+	// (such as Antigravity HTTP 503 "No capacity available for model ..."; #26409). TurnErrorKind stays transient;
+	// the hub applies short per-model capacity cooldowns, rotates across healthy accounts or candidates, and surfaces
+	// a capacity-queued status instead of an unclassified step error.
+	TurnErrorCapacityUnavailable = "capacity_unavailable"
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
+	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
+	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing
+	// overflow turn from the Claude Code transcript before a compaction. Like images_too_large it is a user error
+	// with no automatic Continue or retry.
+	TurnErrorContextTooLong = "context_too_long"
 	// TurnErrorRuntimeStepDesync: the agent runtime itself cancelled the turn's queued tool steps and then failed on them
 	// (agy 1.5.19's "expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED" when another agy
 	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself
 	// and the error follows the turn's last input, with TurnErrorKind transient: the cancelled steps never ran, so the
 	// manager continues the conversation once per input (docs/assistant/agent-work.md "Runtime step desync").
 	TurnErrorRuntimeStepDesync = "runtime_step_desync"
+	// TurnErrorUpstreamInvalidArgument: the model service answered the turn with its bare generic HTTP 400 ("Request
+	// contains an invalid argument." and nothing naming a cause: no reason, no field violation, no other words), after
+	// which none of the turn's planned tool calls ran. The runtime sets it with TurnErrorKind transient: it is nothing
+	// the user set up wrong, and the same conversation usually goes on when asked again. The code wins over the
+	// permanent words of a 400; readiness ignores it and it never selects a backup launcher. No tier continues it by
+	// itself: the turn stops and the apps offer switching the model and retrying (docs/assistant/agent-work.md
+	// "Upstream invalid argument").
+	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
 )
 
 // Codes a call refuses with when the assistant's conversation cannot start on a machine (docs/assistant/onboarding.md 4.6, 5.2):
@@ -604,6 +623,9 @@ const (
 	CodeMachinePending  = "machine_pending"  // the machine has not been confirmed as the user's yet
 	CodeClaudeMissing   = "claude_missing"   // Claude Code is not installed (or not on the launcher's PATH) there
 	CodeLauncherMissing = "launcher_missing" // the launcher (a ~/.zshrc function or alias) is not there
+	// CodeModelNotOffered: the requested model is not in the fixed model list of the resolved launcher/channel.
+	// Permanent until the caller picks an offered model or changes launcher.
+	CodeModelNotOffered = "model_not_offered"
 	// CodeLauncherIncompatible: the resolved or requested launcher cannot run this execution mode or origin (for
 	// example an unattested runtime on origin:inbox, or TRAE CLI outside an attested Inbox conversation). Permanent;
 	// retrying cannot help.
@@ -905,6 +927,33 @@ type UndeliveredMessage struct {
 	Behind int `json:"behind,omitempty"`
 	// BlockedBy is the client_msg_id of the input a queued one waits behind (the one awaiting its receipt).
 	BlockedBy wireids.ClientMsgID `json:"blocked_by,omitempty"`
+	// Blocker identifies a specific non-turn condition holding a queued kept message back (such as background_tasks).
+	// Kept separate from Reason, which is exclusively for logical conversation delivery queue entries.
+	Blocker UndeliveredBlocker `json:"blocker,omitempty"`
+	// BackgroundTasks lists the truncated descriptions and start times of running background tasks or monitors
+	// blocking this message while Blocker == UndeliveredBlockerBackgroundTasks.
+	BackgroundTasks []BlockingBackgroundTask `json:"background_tasks,omitempty"`
+	// BackgroundTasksCount is the total number of blocking background tasks/monitors when Blocker == UndeliveredBlockerBackgroundTasks.
+	BackgroundTasksCount int `json:"background_tasks_count,omitempty"`
+}
+
+// BlockingBackgroundTask describes one running background task or monitor holding a kept message back.
+type BlockingBackgroundTask struct {
+	Description string    `json:"description"`
+	StartedAt   time.Time `json:"started_at,omitzero"`
+}
+
+// UndeliveredBlocker names a specific non-turn condition holding a kept queued message back: a closed set.
+type UndeliveredBlocker string
+
+const (
+	// UndeliveredBlockerBackgroundTasks: the conversation's turn ended, and only running background tasks or monitors
+	// keep its process from restarting for this message (e.g. stricter PERSONA_CATEGORIES or a role change).
+	UndeliveredBlockerBackgroundTasks UndeliveredBlocker = "background_tasks"
+)
+
+func (b UndeliveredBlocker) Valid() bool {
+	return b == UndeliveredBlockerBackgroundTasks
 }
 
 // UndeliveredMessage states.

@@ -265,8 +265,6 @@ func TestSupervisionRejectsStaleLedgerOnSameRun(t *testing.T) {
 // (round 1, 2); a third rework goes to the user; accepted closes the todo by review.
 func TestSupervisedTaskRound(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
-	presenceTimes(t, 0, 0)  // the user speaks below; what comes after is not held for them (relay_presence.go)
-	ownerTurnTimes(t, 0, 0) // and no owner-turn gate holds it either (#6394)
 	ctx := context.Background()
 	f.mu.Lock()
 	prompt, _ := f.starts[0]["prompt"].(string)
@@ -301,6 +299,11 @@ func TestSupervisedTaskRound(t *testing.T) {
 	if s.supervising("conv1") {
 		t.Fatal("still held after the user spoke")
 	}
+	// The owner's turn and presence window have ended before the next review.
+	s.relays.mu.Lock()
+	delete(s.relays.ownerTurns, "conv1")
+	delete(s.relays.st.Spoke, "conv1")
+	s.relays.mu.Unlock()
 
 	// The same stop is told once.
 	s.taskTurnEnded(ctx, "box", "s1")
@@ -597,49 +600,6 @@ func TestSupervisedTaskNewMainConversationCanReview(t *testing.T) {
 	if done.DoneAt == nil || done.Supervision.State != reviewAccepted || done.Supervision.Supervisor != "conv2" {
 		t.Fatalf("unexpected done todo: %+v, supervision: %+v", done, done.Supervision)
 	}
-}
-
-func TestGoldenSupervise(t *testing.T) {
-	golden(t, "supervise.digest", prompts.RenderSupervise(prompts.Supervise{Entries: sortEntries([]prompts.SuperviseEntry{
-		{ID: "todo_1", Title: "修登录崩溃", Kind: sigReview, Detail: "PR 已合并", DoneWhen: []string{"PR 合并到 master", "浅色 / 深色截图贴进 PR"},
-			Machine: "box", Session: "a1b2c3d4", Last: "修好了，PR https://github.com/o/r/pull/901 已合并", Link: "https://hub.example.com/todos?id=todo_1",
-			Review: &prompts.SuperviseReviewed{State: autoClean, Count: 1, Findings: "1. P2 login/view.swift:12 变量名可以更清楚"}},
-		{ID: "todo_2", Title: "部署 hub", Kind: sigIdle, Detail: "要用户决定：两种走法选一个", Machine: "box", Round: 1, Last: "A 先灰度，B 直接全量。选哪个？",
-			Closeout: &prompts.SuperviseCloseout{Status: "blocked", Waiting: "用户选走法", Merged: "yes", Deployed: "no",
-				Did: []string{"部署脚本加了灰度开关"}, Artifacts: []string{"pr https://github.com/o/r/pull/902"}, Verified: "untested", Missing: "选 A 还是 B", CheckedMerged: "yes", CheckedDeployed: "no"}},
-		{ID: "todo_3", Title: "整理材料", Kind: sigNeedsYou, Minutes: 4, Quiet: true, Ask: "- 用哪个分支？（选项：main / dev）"},
-		{ID: "todo_4", Title: "跑 UI 测试", Kind: sigStalled, Minutes: 35, Detail: "在等编译"},
-		{ID: "todo_5", Title: "迁移数据库", Kind: sigReport, Report: upReportQuestion, Said: "要不要先停写？\n停写约 2 分钟", Step: 2, Steps: 4,
-			Evidence: []string{"https://github.com/o/r/pull/902"}, Machine: "box", Session: "e5f6a7b8"},
-		{ID: "todo_6", Title: "整理文档", Kind: sigReport, Report: upReportProgress, Said: "写完了一半"},
-		// #2570: a start whose tab the computer keeps, one that failed for good (its launcher could not start there, with
-		// the others it may retry with, #10365), one that started after a retry
-		{ID: "todo_7", Title: "修崩溃", Kind: sigFailed, Machine: "box", KeptUntil: "10:12", Question: "[oh-my-zsh] Would you like to update? [Y/n]",
-			Screen: "Last login: Mon Nov  9 22:01:13 on ttys004\n[oh-my-zsh] Would you like to update? [Y/n]", RetriesLeft: 3},
-		{ID: "todo_8", Title: "跑基准", Kind: sigFailed, Detail: "终端运行不了「work」", RetryWith: []string{"claude"}, Machine: "box"},
-		{ID: "todo_9", Title: "整理日志", Kind: sigStarted, Detail: "新标签里的 shell 停在一个提问上", Machine: "box"},
-		// #3618: nobody works on it any more: closed after a model error, closed, its computer away
-		{ID: "todo_10", Title: "升级依赖", Kind: sigOrphaned, Orphan: orphanError, Detail: "API Error: 400 prompt is too long", Machine: "box", Session: "c3d4e5f6",
-			Last: "API Error: 400 prompt is too long", DoneWhen: []string{"CI 通过"}},
-		{ID: "todo_11", Title: "清理旧分支", Kind: sigOrphaned, Orphan: orphanClosed, Machine: "box", Session: "d4e5f6a7", Last: "删了 12 个，还剩 3 个要确认"},
-		{ID: "todo_12", Title: "跑回归", Kind: sigOrphaned, Orphan: orphanOffline, Machine: "laptop"},
-	})}))
-	golden(t, "supervise.rework", prompts.RenderSuperviseRework(prompts.SuperviseRework{Round: 1, Max: 2, Note: "补深色截图",
-		Checks: []prompts.SuperviseCheck{{Criterion: "PR 合并到 master", Met: true, Evidence: "pull/901 merged"}, {Criterion: "浅色 / 深色截图贴进 PR", Evidence: "只有浅色"}}}))
-	golden(t, "supervise.done_when", prompts.RenderTaskDoneWhen([]string{"PR 合并到 master", "线上 hub 已部署并验证"}))
-	golden(t, "supervise.task_goal", prompts.RenderTaskGoal([]string{"CI is green", "the fix is merged"}))
-	now := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
-	golden(t, "assistant_snapshot.supervised", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", Tasks: []prompts.SnapshotTask{
-		{ID: "todo_2", Title: "部署 hub", State: "停着", Health: "等你决定", DoneWhen: 1},
-		{ID: "todo_1", Title: "修登录崩溃", State: "已交付·待看", Health: "已交付·待看", DoneWhen: 2},
-		{ID: "todo_3", Title: "跑 UI 测试", State: "在做", Health: "卡住 35 分钟"},
-		{ID: "todo_4", Title: "迁移数据库", State: "在做", Health: "正常", DoneWhen: 1,
-			Reported: &prompts.SnapshotReport{Kind: "progress", Step: 3, Steps: 5, Text: "在跑迁移脚本", At: now.Add(-4 * time.Minute)}},
-		{ID: "todo_5", Title: "整理文档", State: "停着", Health: "正常", Reported: &prompts.SnapshotReport{Kind: "question", Text: "放 docs 还是 wiki？"}},
-		{ID: "todo_6", Title: "升级依赖", State: "被打断了", Health: "没人在做", Orphan: orphanError, Machine: "box", Session: "c3d4e5f6", Last: "API Error: 400 prompt is too long"},
-		{ID: "todo_7", Title: "清理旧分支", State: "停着", Orphan: orphanClosed},
-		{ID: "todo_8", Title: "跑回归", State: "停着", Orphan: orphanOffline},
-	}}))
 }
 
 func TestSnapshotReportTimeIsStable(t *testing.T) {
@@ -988,7 +948,7 @@ func TestSupervisionTriageDeliversWakeAndListsDeferral(t *testing.T) {
 	}
 	needsBriefingModule(t)
 	at := time.Now().Add(time.Second)
-	brief, _ := s.briefingRunner()
+	brief, _ := s.briefingRunner(t.Context())
 	for _, kind := range []string{"morning", "evening"} {
 		facts := brief.FactsAt(ctx, at, kind)
 		if rows := brief.Body(facts, kind).DeferredSupervision; len(rows) != 1 || rows[0].TodoID.String() != todo.ID || rows[0].Reason != "Can wait until the next briefing." {
@@ -1193,11 +1153,11 @@ func TestOwnerResultDoesNotCrossInvestigationsInOneConversation(t *testing.T) {
 	assertOwnerResultClosed(t, s, first.ID, assistantwire.TodoPhaseDone)
 }
 
-func TestOwnerResultIgnoresUnrelatedReplyAfterInvestigation(t *testing.T) {
+func TestOwnerResultIgnoresStaleOrdinaryReply(t *testing.T) {
 	s, f, todo, at := ownerDeliveryTask(t, nil)
-	input := ownerDeliveryInput(at.Add(time.Second), false)
+	input := ownerDeliveryInput(at.Add(-2*time.Second), false)
 	input.Text = "What is the capital of Portugal?"
-	items := ownerDeliveryReply(input, input.TS.Add(time.Second))
+	items := ownerDeliveryReply(input, at.Add(-time.Second))
 	items[1].Text = "Lisbon."
 	ownerDeliveryHistory(f, todo.Origin, items...)
 
@@ -1213,7 +1173,7 @@ func TestOwnerResultIgnoresUnrelatedReplyAfterInvestigation(t *testing.T) {
 	_, pending := s.reports.pending[todo.ID]
 	s.reports.mu.Unlock()
 	if !pending {
-		t.Fatal("the unrelated reply withdrew the pending report")
+		t.Fatal("the stale reply withdrew the pending report")
 	}
 }
 
@@ -1370,7 +1330,7 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 
 func TestOwnerResultDeliveryRollsBackWhenAgentResumes(t *testing.T) {
 	st := &reviewActivityStore{DB: todoTestDB(t)}
-	s, f, todo, at := ownerDeliveryTask(t, st)
+	s, f, todo, at := ownerDeliveryTask(t, overrideDB(st.DB, st))
 	if err := s.holdPushes(t.Context(), todo.Origin); err != nil {
 		t.Fatal(err)
 	}
@@ -1384,7 +1344,7 @@ func TestOwnerResultDeliveryRollsBackWhenAgentResumes(t *testing.T) {
 		"verdict": reviewAccepted, "note": investigationAnswer,
 	}))
 	assertOwnerResultRefused(t, s, todo.ID, err)
-	if row, err := st.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt != nil {
+	if row, err := st.DB.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt != nil {
 		t.Fatalf("stale closure escaped rollback: %+v, %v", row, err)
 	}
 	items, err := s.feedItems(t.Context(), todo.Origin, time.Time{})

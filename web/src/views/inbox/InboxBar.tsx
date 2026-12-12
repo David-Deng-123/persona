@@ -12,6 +12,7 @@ import type { Grouping } from "../../lib/inbox-groups";
 import { cx, Menu, useMenu } from "../../ui/atoms";
 import { CountBadge } from "../../ui/CountBadge";
 import { nextTab } from "../../ui/roving";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 // How far the row fades at each edge, in px: edgeMask's widths (views/chat/edge-fade.ts), which InboxList.bar.test.tsx
 // keeps the same. A copy, not an import: edge-fade is in the first screen's chunk, which then changed with the bar.
@@ -68,6 +69,7 @@ const GROUPING_MARK = "M21 12h-8M21 6H8M21 18h-8M3 6v4c0 1.1.9 2 2 2h3M3 10v6c0 
 function GroupingButton({ open, onClick }: { open: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
   const label = t("inbox-inboxlist.grouping");
   return (
+    // ui-placement-ok: opens the local Inbox list grouping menu
     <button
       type="button"
       aria-label={label}
@@ -95,6 +97,7 @@ function GroupingButton({ open, onClick }: { open: boolean; onClick: MouseEventH
 export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGrouping, channels = false }: { entries: BarEntry[]; chosen: BarChoice; onPick: (choice: BarChoice) => void; grouping: Grouping; groupable: boolean; onGrouping: (g: Grouping) => void; channels?: boolean }) {
   const pills = useRef<(HTMLButtonElement | null)[]>([]);
   const strip = useRef<HTMLDivElement>(null);
+  const stripRow = useSidewaysRow({ ref: strip });
   const menu = useMenu();
   const beyond = useBeyond(strip, `${entries.map((e) => `${e.id}:${e.count}`).join()}|${chosen}`);
   const mask = barFade(beyond.left, beyond.right);
@@ -123,6 +126,7 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
     const name = barChoiceName(e.id);
     const n = e.count ?? 0;
     return (
+      // ui-placement-ok: selects the active Inbox section tab in the section bar
       <button
         key={e.id}
         ref={(el) => {
@@ -163,13 +167,9 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
             scroller would clip, given back by the negative margin so the row sits where it would (12 px above and below:
             classes the first screen's CSS already has) */}
         <div
-          ref={strip}
-          onScroll={beyond.measure}
           // a mouse's wheel turns up and down: the row goes sideways with it (a trackpad's sideways swipe already does)
-          onWheel={(ev) => {
-            const box = strip.current;
-            if (box && box.scrollWidth > box.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) box.scrollLeft += ev.deltaY * (ev.deltaMode === 1 ? 16 : 1);
-          }}
+          ref={stripRow}
+          onScroll={beyond.measure}
           style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
           className="-mx-1 -mt-3 -mb-3 flex min-w-0 items-center gap-0.5 overflow-x-auto px-1 py-3 scrollbar-none"
           data-bar-strip
@@ -183,6 +183,7 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
         <GroupingButton open={Boolean(menu.anchor)} onClick={menu.open} />
       </div>
       {menu.anchor && groupable && (
+        // ui-placement-ok: lists Inbox list grouping options
         <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={180} header={t("inbox-inboxlist.grouping")}
           items={(["source", "channel", "time"] as const).filter((g) => g !== "channel" || channels || grouping === "channel").map((g) => ({
             key: g,

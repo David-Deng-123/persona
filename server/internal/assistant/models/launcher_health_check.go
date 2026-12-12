@@ -252,7 +252,7 @@ func (c *Component) recordTransientHealthMiss(ctx context.Context, machine, laun
 func (c *Component) HealthRound(ctx context.Context, wait bool) time.Duration {
 	cfg := c.HealthConfig(ctx)
 	c.pruneRemovedMachineHealthRecords(ctx)
-	devices := c.host.Devices(ctx)
+	devices := c.host.DeviceList(ctx)
 	b := &c.health
 	var wg sync.WaitGroup
 	round := time.Now()
@@ -365,11 +365,58 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 		if r.Machine != d.ID {
 			continue
 		}
-		keep := slices.Contains(listed, r.Launcher)
-		if !keep && len(r.Endpoints) > 0 {
-			keep = slices.ContainsFunc(r.Endpoints, func(ep assistantwire.EndpointHealth) bool { return slices.Contains(listed, ep.Launcher) })
+		if len(r.Endpoints) > 0 {
+			var kept, dropped []assistantwire.EndpointHealth
+			for _, ep := range r.Endpoints {
+				name := ep.Launcher
+				if name == "" && len(r.Endpoints) == 1 {
+					name = r.Launcher
+				}
+				if name != "" && slices.Contains(listed, name) {
+					kept = append(kept, ep)
+				} else {
+					dropped = append(dropped, ep)
+				}
+			}
+			if len(kept) == 0 {
+				delete(b.Recs, key)
+				delete(b.RecheckAt, key)
+				delete(b.RecheckAt, HealthKey(d.ID, r.Launcher))
+				for _, ep := range dropped {
+					if ep.Launcher != "" {
+						delete(b.RecheckAt, HealthKey(d.ID, ep.Launcher))
+					}
+				}
+				removed = true
+				continue
+			}
+			if len(dropped) > 0 {
+				r.Endpoints = kept
+				if len(r.TransientMisses) > 0 {
+					r.TransientMisses = maps.Clone(r.TransientMisses)
+				}
+				for _, ep := range dropped {
+					if ep.Launcher != "" {
+						delete(b.RecheckAt, HealthKey(d.ID, ep.Launcher))
+						delete(r.TransientMisses, ep.Launcher)
+					}
+				}
+				if len(r.TransientMisses) == 0 {
+					r.TransientMisses = nil
+				}
+				if !slices.ContainsFunc(kept, func(ep assistantwire.EndpointHealth) bool {
+					return ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit)
+				}) {
+					r.ResetsAt, r.LimitModels, r.LimitResets = nil, nil, nil
+				}
+				aggregateEndpoints(r, cmp.Or(kept[0].Launcher, r.Launcher))
+				b.rev++
+				r.Rev = b.rev
+				removed = true
+			}
+			continue
 		}
-		if !keep {
+		if !slices.Contains(listed, r.Launcher) {
 			delete(b.Recs, key)
 			delete(b.RecheckAt, key)
 			delete(b.RecheckAt, HealthKey(d.ID, r.Launcher))
@@ -529,7 +576,7 @@ func (c *Component) probeLauncherWithRetry(ctx context.Context, machine, launche
 // passed first, then one where it was never checked. Optional filters keep candidates that can host the work.
 func (c *Component) HealthyMachine(ctx context.Context, launcher, except string, suitable ...func(assistantwire.Device) bool) (assistantwire.Device, bool) {
 	best, rank := assistantwire.Device{}, 3
-	for _, d := range c.host.Devices(ctx) {
+	for _, d := range c.host.DeviceList(ctx) {
 		if d.ID == except {
 			continue
 		}
@@ -729,7 +776,8 @@ func (c *Component) HealthLines(ctx context.Context, machine string) string {
 // Persona-managed provider's own name replaces (launcher_auto_name).
 type LauncherWithHealth struct {
 	assistantwire.ConfiguredLauncher
-	Health *launcherHealthView `json:"health,omitempty"`
+	Health                *launcherHealthView `json:"health,omitempty"`
+	DefaultPermissionMode string              `json:"default_permission_mode,omitempty"`
 }
 
 type launcherHealthView struct {
@@ -778,9 +826,9 @@ func (c *Component) WithHealth(ctx context.Context, machine string, list []assis
 // a sign-in check found name signed out there (#24277): the first launcher of list (machine's, as the picker or the
 // start reads it) of name's kind of agent that is usable now. "": name is not signed out there, or nothing of its kind
 // is left; the default then stays as it is, and a start of it is refused with the alternatives. The same answer is
-// New Agent's default (the GET /machines/{mid}/launchers route) and that start's launcher (ResolveLaunch), so the form
-// shows what the start runs. Starts no person makes (tasks, the assistant's tools) do not take it: as before #24277,
-// the resolver runs them on a ready channel of the default's runtime.
+// New Agent's default (the GET /machines/{mid}/launchers route) and the launcher of any start that names none
+// (ResolveLaunch: New Agent, tasks, the assistant's agent_start), which says it ran this one instead and why: no
+// launcher is swapped unsaid.
 func (c *Component) SignedInStandIn(ctx context.Context, machine, name string, list []proto.Launcher) string {
 	now := time.Now()
 	if r, ok := c.LauncherHealth(ctx, machine, name); name == "" || !ok || !r.SignedOut(now) {

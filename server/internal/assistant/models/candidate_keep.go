@@ -21,9 +21,10 @@ import (
 // Explicit caller fields still win field by field.
 
 const (
-	keepQuotaWait    = 2 * time.Hour
-	KeepReworkRounds = 2
-	KeepFailStreak   = 3
+	keepQuotaWait            = 2 * time.Hour
+	keepHighWatermarkPercent = 90.0
+	KeepReworkRounds         = 2
+	KeepFailStreak           = 3
 )
 
 // Why a continuation re-picks (dispatch args "rule").
@@ -49,10 +50,15 @@ func keepSwitch(f keepFacts, now time.Time) (string, map[string]any) {
 		return SwitchFailing, map[string]any{"rule": SwitchFailing, "failed_starts": f.FailStreak}
 	}
 	h := f.Headroom
-	if h.Known && h.H <= 0 && (h.RecoversAt == nil || h.RecoversAt.Sub(now) > keepQuotaWait) {
+	highWatermark := h.limit.ok && h.limit.used >= keepHighWatermarkPercent
+	if h.Known && h.H <= 0 && (h.RecoversAt == nil || h.RecoversAt.Sub(now) > keepQuotaWait || highWatermark) {
 		args := map[string]any{"rule": SwitchQuota, "headroom": roundScore(h.Percent)}
 		if h.RecoversAt != nil {
 			args["recovers_at"] = h.RecoversAt.UTC().Format(time.RFC3339)
+		}
+		if highWatermark {
+			args["used_percent"] = roundScore(h.limit.used)
+			args["high_watermark"] = true
 		}
 		return SwitchQuota, args
 	}
@@ -102,7 +108,7 @@ func keepIndex(list []TierCandidate, prev TaskDispatch) int {
 // kept) while it is listed, present and healthy and no §6.2 rule holds, and answers true; when a rule holds it re-picks
 // among the others (reason switched, with the rule) and answers true too. False leaves the pick to the usual choice: no
 // previous dispatch, another tier, the candidate gone from the list or unusable here.
-func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, machine string, keep *TierKeep, pick *TierPick, list []TierCandidate) bool {
+func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avail *launcherAvailability, keep *TierKeep, pick *TierPick, list []TierCandidate) bool {
 	if keep == nil {
 		return false
 	}
@@ -110,30 +116,38 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, mach
 		return false
 	}
 	i := keepIndex(list, keep.Prev)
-	if i < 0 {
+	if i < 0 || !pick.matchesExecution(i) {
 		return false
 	}
 	c := list[i]
-	scope := ""
+	var status launcherAvailabilityResult
 	if len(list) > 1 {
-		status := s.AvailabilityOn(machine).CheckQuota(ctx, c.Launcher)
+		status = avail.CheckQuota(ctx, c.Launcher, c.Model)
 		if !status.Available {
 			return false
 		}
-		scope = status.scope
-		if c.Model != "" {
-			resolved, offered := s.ResolveCandidateModel(ctx, machine, c.Launcher, c.Model)
+		if strings.TrimSpace(c.Model) != "" {
+			resolved, offered := s.ResolveCandidateModel(ctx, avail.machine, c.Launcher, c.Model)
 			if !offered {
 				return false
+			}
+			if !strings.EqualFold(resolved, strings.TrimSpace(c.Model)) {
+				status = avail.CheckQuota(ctx, c.Launcher, resolved)
+				if !status.Available {
+					return false
+				}
 			}
 			c.Model = resolved
 			list[i] = c
 		}
 	}
-	now := time.Now()
+	headroom := avail.headroom(ctx, c, status, pick.Policy)
+	if avail.taskDispatch && headroom.exhaustedUntil.After(avail.now) {
+		return false
+	}
 	facts := keepFacts{ReworkRounds: keep.Rework, FailStreak: keep.Prev.Failed,
-		Headroom: s.DispatchHeadroom(ctx, c, scope, s.UsageAccounts(ctx), machine, now, pick.Policy)}
-	rule, args := keepSwitch(facts, now)
+		Headroom: headroom}
+	rule, args := keepSwitch(facts, avail.now)
 	if rule == "" || len(list) == 1 {
 		pick.Candidate, pick.Reason = i, DispatchKept
 		pick.Args = map[string]any{"from": keep.Prev.Candidate}
@@ -142,7 +156,7 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, mach
 		}
 		return true
 	}
-	if !s.chooseTierCandidate(ctx, machine, pick, list, i) {
+	if !s.chooseTierCandidate(ctx, avail, pick, list, i) {
 		pick.Candidate, pick.Reason = i, DispatchKept
 		pick.Args = args
 		pick.Args["from"] = i

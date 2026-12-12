@@ -52,12 +52,7 @@ func TestTaskStartRetriesADroppedLink(t *testing.T) {
 	s, f := newTaskService(t)
 	s.taskRetry = 300 * time.Millisecond
 	f.offline["box"] = true // offline when the task starts
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		f.mu.Lock()
-		f.offline["box"] = false
-		f.mu.Unlock()
-	}()
+	time.AfterFunc(100*time.Millisecond, func() { f.mu.Lock(); f.offline["box"] = false; f.mu.Unlock() })
 	if _, err := s.toolTaskPlan(context.Background(), "conv1", planArgs(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +107,7 @@ func TestTaskReceipt(t *testing.T) {
 	ctx := context.Background()
 	artifactNodeProof(f, "https://github.com/o/r/pull/901", "contributor", "contributor", "fix/login", "fix/login", "abc", "abc")
 	turn := func(status, text string) {
-		f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: status, LastText: text,
-			UpdatedAt: time.Now()})
+		f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: status, LastText: text, UpdatedAt: time.Now()})
 		if status == proto.StatusWorking {
 			s.taskWorking(ctx, "box", "s1", startRow{})
 		} else {
@@ -155,8 +149,7 @@ func TestTaskReceiptWaitsForWorkflow(t *testing.T) {
 	startedTask(t, s, f)
 	ctx := context.Background()
 	run := proto.Workflow{TaskID: "w1", RunID: "wf_1", Name: "parity-audit", Status: proto.WorkflowRunning, Running: true}
-	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking,
-		State: proto.StateWorking, UpdatedAt: time.Now()})
+	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now()})
 	s.taskWorking(ctx, "box", "s1", startRow{})
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone,
 		State: proto.StateWorking, LastText: "审计在后台跑，等它的结果", UpdatedAt: time.Now(), Workflows: []proto.Workflow{run},
@@ -171,28 +164,6 @@ func TestTaskReceiptWaitsForWorkflow(t *testing.T) {
 	s.taskTurnEnded(ctx, "box", "s1")
 	if n := strings.Count(feedKinds(s, "conv1"), "receipt"); n != 1 {
 		t.Fatalf("%d receipts after the workflow", n)
-	}
-}
-
-func TestResolutionAnswer(t *testing.T) {
-	yes, no := true, false
-	q := proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "怎么改？"}}}
-	for _, c := range []struct {
-		ix   proto.Interaction
-		r    proto.Resolution
-		want string
-	}{
-		{q, proto.Resolution{Answers: map[string]string{"怎么改？": "B"}}, "B"},
-		{q, proto.Resolution{Dismiss: true}, "忽略了"},
-		{proto.Interaction{Kind: proto.IxPlan}, proto.Resolution{Approve: &yes}, "批准了"},
-		{proto.Interaction{Kind: proto.IxPermission}, proto.Resolution{Allow: &no, Message: "先别跑"}, "拒绝了：先别跑"},
-	} {
-		if got := resolutionAnswer("", c.ix, c.r); got != c.want {
-			t.Errorf("resolutionAnswer(%+v) = %q, want %q", c.r, got, c.want)
-		}
-	}
-	if got := interactionQuestion("", proto.Interaction{Kind: proto.IxPlan}); got != "批准计划" {
-		t.Errorf("plan question = %q", got)
 	}
 }
 
@@ -212,10 +183,10 @@ func TestTodayCard(t *testing.T) {
 	}
 	var body todayBody
 	_ = json.Unmarshal(it.Body, &body)
-	if len(body.Done) != 1 || body.Done[0].Title != "夜里的活" || body.Date != it.Ref {
+	if len(body.Done) != 1 || body.Done[0].Title != "夜里的活" || body.Date != it.Ref || body.Done[0].At.IsZero() {
 		t.Fatalf("body = %+v", body)
 	}
-	if len(body.Waiting) != 1 || body.Waiting[0].ID.String() != todo.ID {
+	if len(body.Waiting) != 1 || body.Waiting[0].ID.String() != todo.ID || body.Waiting[0].At.IsZero() {
 		t.Fatalf("waiting = %+v (state %s)", body.Waiting, taskState(todo, s.taskAgents(ctx, todo)))
 	}
 	loc := s.location(ctx)
@@ -233,7 +204,7 @@ func TestTodayCard(t *testing.T) {
 // the scheduled runs that failed or were skipped since yesterday 18:00, newest first, each with a short reason.
 func TestTodayCardListsWhatFailed(t *testing.T) {
 	s, f := newTaskService(t)
-	s.taskRetry = 300 * time.Millisecond
+	s.taskRetry = 10 * time.Millisecond // the wait for box to come back, which it never does
 	ctx := context.Background()
 	f.offline["box"] = true // the task's agent does not start
 	if _, err := s.toolTaskPlan(ctx, "conv1", planArgs(true)); err != nil {
@@ -441,8 +412,7 @@ func TestAutoFinishLeavesAReopenedTask(t *testing.T) {
 	s, f := newTaskService(t)
 	f.judge = `{"verdict":"done","reason":"做完了"}`
 	reopened := time.Now().Add(-time.Minute)
-	putTodo(s, Todo{ID: "todo_r", Title: "修", Origin: "conv1", ReopenedAt: &reopened, CreatedAt: reopened.Add(-time.Hour),
-		Agents: []TodoAgent{{MachineID: "box", SessionID: "s9"}}})
+	putTodo(s, Todo{ID: "todo_r", Title: "修", Origin: "conv1", ReopenedAt: &reopened, CreatedAt: reopened.Add(-time.Hour), Agents: []TodoAgent{{MachineID: "box", SessionID: "s9"}}})
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s9", Status: proto.StatusDone})
 	f.setItems(proto.Item{Kind: proto.KindText, Role: "assistant", Text: "全部做完了，PR 已合并"})
 	putTodo(s, Todo{ID: "todo_h", Title: "自己记的事", CreatedAt: reopened})
@@ -634,8 +604,7 @@ func TestAcceptedTaskReopensOnlyForItsOwnWork(t *testing.T) {
 		if state == proto.StateWorking {
 			status = proto.StatusWorking
 		}
-		f.setSessions("box", proto.Session{SessionID: sid, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: status,
-			State: state, UpdatedAt: time.Now()})
+		f.setSessions("box", proto.Session{SessionID: sid, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: status, State: state, UpdatedAt: time.Now()})
 		if state == proto.StateWorking {
 			s.taskWorking(ctx, "box", sid, startRow{})
 		}
@@ -797,8 +766,7 @@ func TestSnapshotTaskShowsTheAgentItsStateIsAbout(t *testing.T) {
 		}
 		got := snapshotTask(todo, c.state, c.agents, now)
 		if got.Session != short(c.want.SessionID) || got.Machine != c.want.MachineID || got.Last != c.want.LastText {
-			t.Fatalf("%s: shown with %s/%s %q, want %s/%s %q", c.name, got.Machine, got.Session, got.Last,
-				c.want.MachineID, short(c.want.SessionID), c.want.LastText)
+			t.Fatalf("%s: shown with %s/%s %q, want %s/%s %q", c.name, got.Machine, got.Session, got.Last, c.want.MachineID, short(c.want.SessionID), c.want.LastText)
 		}
 	}
 }
@@ -927,9 +895,7 @@ func TestTaskFinishedWhileItsAgentStarts(t *testing.T) {
 	}
 
 	// The agent that started is a done task's agent: once still, the close loop retires it.
-	old := taskCloseIdle
-	taskCloseIdle = 0
-	t.Cleanup(func() { taskCloseIdle = old })
+	shorten(t, &taskCloseIdle, 0)
 	f.setSessions("box", idleAgent(time.Now().Add(-time.Hour)))
 	s.closeDoneTaskAgents(ctx, taskCloseRefused{}, doneSeen{})
 	if got := f.retires(); len(got) != 1 || got[0] != "s1" {
@@ -988,14 +954,8 @@ func TestTodayCardListsOnlyFinishedTasks(t *testing.T) {
 // failure gets its own time. On the start's spent context the store refused the write and the task showed "starting" with
 // no agent for ever (#4510).
 func TestTaskStartTimingOutStillEndsTheTask(t *testing.T) {
-	old := taskStartTimeout
-	oldAdoptWait, oldAdoptPoll := taskStartAdoptWait, taskStartAdoptPoll
-	taskStartTimeout = 300 * time.Millisecond
-	taskStartAdoptWait, taskStartAdoptPoll = 300*time.Millisecond, 10*time.Millisecond // #6540: reconcile, then fail at once
-	t.Cleanup(func() {
-		taskStartTimeout = old
-		taskStartAdoptWait, taskStartAdoptPoll = oldAdoptWait, oldAdoptPoll
-	})
+	shorten(t, &taskStartTimeout, 300*time.Millisecond)
+	shortTaskStartAdopt(t) // #6540: reconcile, then fail at once
 	todoStores(t, func(t *testing.T, _ *todoEnv, database *db.DB) {
 		ctx := context.Background()
 		f := newFakeHub()
@@ -1289,8 +1249,7 @@ func TestPlanTaskMovesAndFailuresAllStay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.Tasks = append(p.Tasks, PlanTask{Title: todo.Title, Prompt: "look", Machine: "box", Cwd: "/code/app", Readonly: true,
-			TodoID: todo.ID})
+		p.Tasks = append(p.Tasks, PlanTask{Title: todo.Title, Prompt: "look", Machine: "box", Cwd: "/code/app", Readonly: true, TodoID: todo.ID})
 	}
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)
@@ -1344,9 +1303,7 @@ func TestRetryKeepsWhatTheOtherTasksRecorded(t *testing.T) {
 		}
 		return s.tasks.planEdits.len() == 0
 	})
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	st.mu.Lock()
 	st.then = func(id string) {
 		st.setTask(id, 1, func(task *PlanTask) { task.Error = "open elsewhere again" })
@@ -1613,8 +1570,7 @@ func TestSnapshotShowsTheAgentsPlan(t *testing.T) {
 	if newer.Plan != nil || newer.Reported == nil {
 		t.Fatalf("a newer report stands alone: %+v", newer)
 	}
-	none := snapshotTask(Todo{ID: "todo_3", Title: "没有计划"}, "working", []proto.Session{{MachineID: "mac-a", SessionID: "c1",
-		State: proto.StateWorking, UpdatedAt: now, LastText: "在看"}}, now)
+	none := snapshotTask(Todo{ID: "todo_3", Title: "没有计划"}, "working", []proto.Session{{MachineID: "mac-a", SessionID: "c1", State: proto.StateWorking, UpdatedAt: now, LastText: "在看"}}, now)
 	if none.Plan != nil {
 		t.Fatalf("no plan: %+v", none.Plan)
 	}

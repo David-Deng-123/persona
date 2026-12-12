@@ -14,9 +14,11 @@ type InboxConnector struct {
 	Label         string                       `json:"label,omitempty"` // the row's tag: "Review requested"
 	URL           string                       `json:"url,omitempty"`   // the thread on the web, opened in the app
 	ThreadState   string                       `json:"thread_state,omitempty"`
-	OpenURL       string                       `json:"open_url,omitempty"` // a link the system opens (sms:…), not the app
-	ReplyTo       string                       `json:"reply_to,omitempty"` // where a reply goes and who sees it
-	CanReply      bool                         `json:"can_reply,omitempty"`
+	// HeadOID is provider facts already fetched by the connector, retained for task-bound evidence observations.
+	HeadOID  connectorwire.ConnectorCommitOID `json:"head_oid,omitempty"`
+	OpenURL  string                           `json:"open_url,omitempty"` // a link the system opens (sms:…), not the app
+	ReplyTo  string                           `json:"reply_to,omitempty"` // where a reply goes and who sees it
+	CanReply bool                             `json:"can_reply,omitempty"`
 	// Avatar is the thread's picture as its connector names it (InboxThing.Avatar: a media ref or an https address),
 	// kept, not listed. AvatarURL is what the apps load it from instead, listed only: the avatars route's path
 	// (extwire.AvatarURL, docs/protocol/protocol.md "Avatars"); without one they draw the initial. Both apart from the
@@ -192,4 +194,11 @@ type InboxTranslation struct {
 type InboxGroup struct {
 	Connector string `json:"connector"`
 	Thread    string `json:"thread"`
+}
+
+// InboxSuggestionLink is one structured clickable artifact or reference link surfaced on an Inbox suggestion card
+// (such as a Feishu sheet/doc, dashboard, or PR), preserved independently of the 600-rune note limit.
+type InboxSuggestionLink struct {
+	Title string `json:"title,omitempty"`
+	URL   string `json:"url"`
 }

@@ -255,6 +255,7 @@ private fun SettingsContent(
         } else page = when {
             page == "mail-add" -> "mail"
             page in setOf("sent", "connectors/sent", "phone", "mail", "feishu", "feishu-bot") || page.startsWith("connector/") -> "connectors"
+            page.startsWith("capability/") -> "integrations"
             else -> "settings"
         }
     }
@@ -541,6 +542,13 @@ private fun SettingsPageContent(
                         connectorManager = dest.manager
                         page = "connector/${dest.connectorId}"
                     }
+                    is IntegrationDestination.Capability -> onNavigate?.invoke(
+                        persona.core.navigation.CapabilityDetailRoute(dest.kind, dest.id, dest.manager),
+                    ) ?: run {
+                        parents = parents + page
+                        connectorManager = dest.manager
+                        page = "capability/${dest.kind}/${dest.id}"
+                    }
                     is IntegrationDestination.Page ->
                         if (dest.page == SettingsPage.PhoneData && onNavigate == null && onPhoneData != null) onPhoneData()
                         else open(dest.page)
@@ -598,13 +606,16 @@ private fun SettingsPageContent(
             ?: ModelConfigurationPage(services.models.takeUnless { services.demo }, back,
                 onPurpose = { id, owner -> onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute(id, owner)) ?: run { purposeManager = owner; purpose = id } },
                 providers = services.providers.takeUnless { services.demo }, onProviders = { open(SettingsPage.Providers) }, machines = machines,
-                execution = services.execution.takeUnless { services.demo })
+                execution = services.execution.takeUnless { services.demo }, assistant = services.assistant,
+                assistantManagement = services.assistantManagement.takeUnless { services.demo }, events = services.connection.events)
         "plugins" -> extension?.let { id -> ExtensionPage(services.extensions.takeUnless { services.demo }, id, onBack = { extension = null },
                 manager = extensionManager,
                 machines = services.sessions.machines,
                 launchers = services.providers.takeUnless { services.demo }?.let { p -> { p.launchers() } },
                 onUpgrade = onNavigate?.let { navigate -> { market, ext -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, ext, manager = extensionManager)) } },
-                trust = services.extensionTrust.takeUnless { services.demo }) }
+                trust = services.extensionTrust.takeUnless { services.demo },
+                models = services.models.takeUnless { services.demo },
+                onModel = onNavigate?.let { navigate -> { id, owner -> navigate(persona.core.navigation.ModelPurposeRoute(id, owner)) } }) }
             ?: ExtensionsPage(mine.extensions.takeUnless { services.demo }, back,
                 onExtension = { id, manager -> onNavigate?.invoke(persona.core.navigation.ExtensionRoute(id, manager = manager)) ?: run { extension = id; extensionManager = manager } },
                 onMarket = onNavigate?.let { navigate -> { navigate(persona.core.navigation.ExtensionMarketRoute) } },
@@ -724,6 +735,19 @@ private fun SettingsPageContent(
         "labs" -> LabsPage(services, assistant, connection, onBack = back, footer = deviceFeedback)
         "style" -> JListPage(title = stringResource(R.string.settings_style_title), onBack = back) {
             item { AppearanceSettings(agentsDisplay = services.agentsDisplay) }
+            services.uiPlacements?.let { editor ->
+                item("conversation-header-placement") { ConversationHeaderPlacementSettings(editor, collapsible = true) }
+                item("message-footer-placement") { MessagePlacementSettings(editor) }
+                item("composer-tools-placement") { ComposerPlacementSettings(editor) }
+            }
+            item("saved-prompt-placement") {
+                SavedPromptPlacementSettings(assistant.roster.assistantDisplayName(assistant.id, LocalPersonaName.current), collapsible = true)
+            }
+            services.uiPlacements?.let { editor ->
+                secondaryPlacementGroups.forEach { group ->
+                    item(key = group.title) { SecondaryPagePlacementSettings(editor, group) }
+                }
+            }
             item { deviceFeedback() }
         }
         "sidebar-pages" -> SidebarPagesSettingsPage(services.sidebarNavigation, services.sidebarOrganizerPages, onBack = back)
@@ -793,6 +817,21 @@ private fun SettingsPageContent(
             MessagesConnectorPage(connectorsService, onBack = back)
         } else if (page.startsWith("connector/")) {
             HubConnectorPage(connectorsService, connectorId = page.removePrefix("connector/"), onBack = back, manager = connectorManager, externalSources = externalSourcesApi, onOpenTodo = openTodo)
+        } else if (page.startsWith("capability/")) {
+            val rest = page.removePrefix("capability/")
+            val capKind = rest.substringBefore('/')
+            val capId = rest.substringAfter('/', "")
+            CapabilityDetailPage(
+                capabilitiesApi = services.capabilitiesCatalog.takeUnless { services.demo },
+                modulesApi = services.assistantModules.takeUnless { services.demo },
+                managersApi = services.managers.takeUnless { services.demo },
+                managerId = connectorManager?.takeIf(String::isNotBlank) ?: assistant.id,
+                kind = capKind,
+                id = capId,
+                onBack = back,
+                onNavigate = onNavigate,
+                onOpenPage = ::open,
+            )
         } else SettingsHomePage(
             services, searchQuery, { searchQuery = it }, extensionsAvailable, inboxSources, extensionSummary, channelsAvailable, channelList,
             knowledgeSelectionAvailable, connection, translationValue, hubUpdateStatus,

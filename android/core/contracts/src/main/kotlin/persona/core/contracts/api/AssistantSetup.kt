@@ -105,6 +105,10 @@ data class AssistantConfig(
      * decisions only) or `off`; null from a hub before it.
      */
     @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /** Opt-in routine supervision digest (#24025); null from a hub before it. */
+    @SerialName("supervision_digest_enabled") val supervisionDigestEnabled: Boolean? = null,
+    @SerialName("supervision_todo_interval_minutes") val supervisionTodoIntervalMinutes: Int? = null,
+    @SerialName("supervision_dedup_window_minutes") val supervisionDedupWindowMinutes: Int? = null,
     /**
      * How many bytes of a memory extension's standing memory every chat carries (#17862): 4096 (4 KB, default),
      * 8192 (8 KB) or 16384 (16 KB); null from a hub before it.
@@ -115,23 +119,40 @@ data class AssistantConfig(
      * off by default (or follows manager.json); null from a hub before it.
      */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
-    /**
-     * Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766):
-     * `guided` (default) or `model_led`; null from a hub before it.
+    /** Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766):
+     * `guided` (default) or `autonomous` (full autonomy opt-in); null from a hub before it.
      */
     @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
     /**
-     * Unified Integrations & Extensions (`integrations_v2` on `GET` / `PUT /api/v1/assistant`, #14802 / #17954):
-     * modern hubs report `true` by default (or `false` when opted out); null from an older hub that omits it.
+     * One-time notice from the hub (`orchestration_policy_notice`): `model_led_retired` after it moved a stored `model_led`
+     * to `guided`, or after this client wrote `model_led`; null otherwise.
      */
-    @Serializable(with = StrictOptionalBooleanSerializer::class)
-    @SerialName("integrations_v2") val integrationsV2: Boolean? = null,
+    @SerialName("orchestration_policy_notice") val orchestrationPolicyNotice: String? = null,
+    /**
+     * Prompt slimming switches (`prompt_runtime_slim`: slim main-chat runtime instructions, `prompt_context_dedup`: context and
+     * recovery deduplication, `prompt_worker_slim`: slim first instruction for worker Agents). Under `autonomous` the hub
+     * reports them on whatever is stored; null from an older hub.
+     */
+    @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
+    @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
+    @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
+    /** Supervisor scope for ordinary Agents' cards (`agent_card_supervision` on `GET` / `PUT /api/v1/assistant`). */
+    @SerialName("agent_card_supervision") val agentCardSupervision: String? = null,
+    /** Automatic learning of task lessons from accepted tasks (`task_lessons` on `GET` / `PUT /api/v1/assistant`). */
+    @SerialName("task_lessons") val taskLessons: Boolean? = null,
+    /** Opt-in idle direction autopull under autonomous (`autopull_idle_directions` on `GET` / `PUT /api/v1/assistant`). */
+    @SerialName("autopull_idle_directions") val autopullIdleDirections: Boolean? = null,
+    /** Routine supervision batching interval in minutes (`supervision_batch_minutes` on `GET` / `PUT /api/v1/assistant`). */
+    @SerialName("supervision_batch_minutes") val supervisionBatchMinutes: Int? = null,
     /**
      * Unified To-dos & Tasks workflow (`todos_v2` on `GET` / `PUT /api/v1/assistant`, #14538):
      * modern hubs report `true` by default (or `false` when opted out); null from an older hub that omits it.
      */
     @Serializable(with = StrictOptionalBooleanSerializer::class)
     @SerialName("todos_v2") val todosV2: Boolean? = null,
+    /** Effective Task Kernel preference. Supporting assistants report the default as true. */
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("tasks_kernel") val tasksKernel: Boolean? = null,
     /**
      * Experimental chat timeline highlights (`timeline_highlights` on `GET` / `PUT /api/v1/assistant`, #18813):
      * modern hubs report `false` by default (or `true` when opted in); null from an older hub that omits it.
@@ -144,6 +165,8 @@ data class AssistantConfig(
      */
     @Serializable(with = StrictOptionalBooleanSerializer::class)
     @SerialName("agents_highlights") val agentsHighlights: Boolean? = null,
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("collaboration_roles") val collaborationRoles: Boolean? = null,
     /**
      * Visual answers density preference (`visual_answers_density` on `GET` / `PUT /api/v1/assistant`):
      * `auto` (default), `compact` (collapse complex visuals behind an expand control), or `text_only` (plain-text fallback).
@@ -175,9 +198,36 @@ data class AssistantConfig(
     @SerialName("todos_v2_digest_window_minutes") val todosV2DigestWindowMinutes: Int? = null,
     /** Follow-up behavior while replying (`interject_background`, #3278, #23266): false = queue (default), true = send immediately; null on older hubs. */
     @SerialName("interject_background") val interjectBackground: Boolean? = null,
+    // High-frequency governance settings (all nullable: omitted by older hubs, hidden when null).
+    /** Opt-in: non-forbidden command watches need no approval card; null on older hubs. */
+    @SerialName("park_watch_auto_approve") val parkWatchAutoApprove: Boolean? = null,
+    @SerialName("readonly_mode") val readonlyMode: String? = null,
+    @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
+    @SerialName("delivery_gate") val deliveryGate: String? = null,
+    @SerialName("done_needs_delivery") val doneNeedsDelivery: Boolean? = null,
+    @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
+    @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
+    @SerialName("agent_auto_naming_interval_hours") val agentAutoNamingIntervalHours: Int? = null,
+    @SerialName("cache_keepalive") val cacheKeepalive: Boolean? = null,
+    @SerialName("cache_keepalive_minutes") val cacheKeepaliveMinutes: Int? = null,
+    @SerialName("cache_keepalive_max") val cacheKeepaliveMax: Int? = null,
+    @SerialName("task_workspace_preference") val taskWorkspacePreference: String? = null,
+    @SerialName("fold_routine_relay_replies") val foldRoutineRelayReplies: Boolean? = null,
+    @SerialName("agent_tasks") val agentTasks: Boolean? = null,
+    @SerialName("inbox_signals") val inboxSignals: Boolean? = null,
+    @SerialName("inbox_todo_forward") val inboxTodoForward: Boolean? = null,
+    @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
+    @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
+    @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
+    /** Opt-in Agent-owned durable waits (`wait_until`); null on an older hub that omits it. */
+    @SerialName("wait_until") val waitUntil: Boolean? = null,
 ) {
     /** Whether the main conversation folds its background rounds: on unless turned off, also on a hub that omits it. */
     val backgroundFolded: Boolean get() = mainBackgroundFolded ?: true
+
+    /** Delivery gate ("off", "merged", "live"), falling back to legacy `done_needs_delivery` when present. */
+    val effectiveDeliveryGate: String?
+        get() = deliveryGate?.takeIf(String::isNotBlank) ?: doneNeedsDelivery?.let { if (it) "live" else "off" }
 
     /** Whether background knowledge-point topic curation is enabled: on unless turned off, also when omitted. */
     val topicsCurationEnabled: Boolean get() = kbTopics ?: true
@@ -198,11 +248,11 @@ data class AssistantConfig(
     val effectiveOrchestrationPolicy: OrchestrationPolicy?
         get() = orchestrationPolicy?.takeUnless { it.wire.isBlank() }
 
-    /** Whether unified Integrations & Extensions is active; safely degrades to false when omitted by an older hub. */
-    val unifiedIntegrationsEnabled: Boolean get() = integrationsV2 == true
-
     /** Whether unified To-dos & Tasks is active; safely degrades to false when omitted by an older hub. */
     val todosV2Enabled: Boolean get() = todosV2 == true
+
+    /** An assistant that omits the setting still uses the legacy To-dos routes. */
+    val tasksKernelEnabled: Boolean get() = tasksKernel == true
 
     /** Whether chat timeline highlights are active; safely degrades to false when omitted by an older hub. */
     val timelineHighlightsEnabled: Boolean get() = timelineHighlights == true
@@ -279,20 +329,31 @@ data class AssistantConfigUpdate(
     @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
     /** Three-state supervision mode (`all` / `outcomes` / `off`, #16475). */
     @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /** Routine supervision digest switch and minute windows (#24025); null leaves each unchanged. */
+    @SerialName("supervision_digest_enabled") val supervisionDigestEnabled: Boolean? = null,
+    @SerialName("supervision_batch_minutes") val supervisionBatchMinutes: Int? = null,
+    @SerialName("supervision_todo_interval_minutes") val supervisionTodoIntervalMinutes: Int? = null,
+    @SerialName("supervision_dedup_window_minutes") val supervisionDedupWindowMinutes: Int? = null,
     /** Standing memory budget in bytes (4096 / 8192 / 16384, #17862). */
     @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
     /** Consolidate durable preferences into memory (#18472). */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
-    /** Task orchestration policy (`guided` / `model_led`, #18766). */
+    /** Task orchestration policy (`guided` / `autonomous`, #18766). */
     @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
-    /** Unified Integrations & Extensions toggle (`integrations_v2`, #14802); null leaves the setting unchanged. */
-    @SerialName("integrations_v2") val integrationsV2: Boolean? = null,
-    /** Optimistic-lock expected current value for `integrations_v2`; serialized only when non-null. */
-    @SerialName("expected_integrations_v2") val expectedIntegrationsV2: Boolean? = null,
+    /** Prompt slimming switches; each one is written on its own, never together with `orchestration_policy`. */
+    @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
+    @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
+    @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
+    /** Explicit owner confirmation flag required by the hub when escalating `orchestration_policy` to `autonomous`. */
+    @SerialName("confirm_autonomous") val confirmAutonomous: Boolean? = null,
     /** Unified To-dos & Tasks toggle (`todos_v2`, #14538); null leaves the setting unchanged. */
     @SerialName("todos_v2") val todosV2: Boolean? = null,
     /** Optimistic-lock expected current value for `todos_v2`; serialized only when non-null. */
     @SerialName("expected_todos_v2") val expectedTodosV2: Boolean? = null,
+    /** Clear restores the server default. Omit the field to leave the preference unchanged. */
+    @SerialName("tasks_kernel") val tasksKernel: FieldUpdate<Boolean>? = null,
+    /** Expected effective value for assistants that enforce the Tasks Kernel precondition. */
+    @SerialName("expected_tasks_kernel") val expectedTasksKernel: Boolean? = null,
     /** Chat timeline highlights toggle (`timeline_highlights`, #18813); null leaves the setting unchanged. */
     @SerialName("timeline_highlights") val timelineHighlights: Boolean? = null,
     /** Optimistic-lock expected current value for `timeline_highlights`; serialized only when non-null. */
@@ -301,6 +362,8 @@ data class AssistantConfigUpdate(
     @SerialName("agents_highlights") val agentsHighlights: Boolean? = null,
     /** Optimistic-lock expected current value for `agents_highlights`; serialized only when non-null. */
     @SerialName("expected_agents_highlights") val expectedAgentsHighlights: Boolean? = null,
+    @SerialName("collaboration_roles") val collaborationRoles: Boolean? = null,
+    @SerialName("expected_collaboration_roles") val expectedCollaborationRoles: Boolean? = null,
     /** Visual answers density (`auto` / `compact` / `text_only`); null leaves the setting unchanged. */
     @SerialName("visual_answers_density") val visualAnswersDensity: String? = null,
     /** Optimistic-lock expected current value for `visual_answers_density`. */
@@ -325,6 +388,28 @@ data class AssistantConfigUpdate(
     @SerialName("todos_v2_digest_window_minutes") val todosV2DigestWindowMinutes: Int? = null,
     /** Follow-up behavior while replying (`interject_background`, #3278, #23266); null leaves unchanged. */
     @SerialName("interject_background") val interjectBackground: Boolean? = null,
+    /** Opt-in: non-forbidden command watches need no approval card; null on older hubs. */
+    @SerialName("park_watch_auto_approve") val parkWatchAutoApprove: Boolean? = null,
+    @SerialName("readonly_mode") val readonlyMode: String? = null,
+    @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
+    @SerialName("delivery_gate") val deliveryGate: String? = null,
+    @SerialName("task_lessons") val taskLessons: Boolean? = null,
+    @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
+    @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
+    @SerialName("agent_auto_naming_interval_hours") val agentAutoNamingIntervalHours: Int? = null,
+    @SerialName("cache_keepalive") val cacheKeepalive: Boolean? = null,
+    @SerialName("cache_keepalive_minutes") val cacheKeepaliveMinutes: Int? = null,
+    @SerialName("cache_keepalive_max") val cacheKeepaliveMax: Int? = null,
+    @SerialName("task_workspace_preference") val taskWorkspacePreference: String? = null,
+    @SerialName("fold_routine_relay_replies") val foldRoutineRelayReplies: Boolean? = null,
+    @SerialName("agent_tasks") val agentTasks: Boolean? = null,
+    @SerialName("inbox_signals") val inboxSignals: Boolean? = null,
+    @SerialName("inbox_todo_forward") val inboxTodoForward: Boolean? = null,
+    @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
+    @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
+    @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
+    /** Opt-in Agent-owned durable waits (`wait_until` on `GET` / `PUT /api/v1/assistant`); null on an older hub. */
+    @SerialName("wait_until") val waitUntil: Boolean? = null,
 ) {
     companion object {
         const val CLEAR_MAIN = "-"
@@ -459,15 +544,20 @@ sealed interface OrchestrationPolicy {
     val wire: String
 
     data object Guided : OrchestrationPolicy { override val wire: String = "guided" }
+    /** The retired balanced tier: parsed so an older hub's value still reads, never offered or written. Hubs now store `guided`. */
+    @Deprecated("model_led was retired; a hub treats it as guided")
     data object ModelLed : OrchestrationPolicy { override val wire: String = "model_led" }
+    data object Autonomous : OrchestrationPolicy { override val wire: String = "autonomous" }
     data class Unknown(override val wire: String) : OrchestrationPolicy
 
     companion object {
-        val OPTIONS: List<OrchestrationPolicy> = listOf(Guided, ModelLed)
+        val OPTIONS: List<OrchestrationPolicy> = listOf(Guided, Autonomous)
 
+        @Suppress("DEPRECATION")
         fun fromWire(value: String): OrchestrationPolicy = when (value) {
             Guided.wire -> Guided
             ModelLed.wire -> ModelLed
+            Autonomous.wire -> Autonomous
             else -> Unknown(value)
         }
     }
