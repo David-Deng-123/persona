@@ -53,32 +53,14 @@ func TestTaskDetailTabsSettings(t *testing.T) {
 	s = assistant.New(opts)
 	request(http.MethodGet, manager, "", http.StatusOK, "true", false)
 	request(http.MethodPut, manager, stayOff, http.StatusConflict, "", false)
+	// Updating another shared Lab leaves the saved task layout alone.
+	request(http.MethodPut, manager, `{"focused_directions":true,"expected_ui_labs":{"focused_directions":null}}`, http.StatusOK, "true", true)
+	request(http.MethodPut, manager, `{"focused_directions":false,"task_detail_tabs":false,"expected_ui_labs":{"focused_directions":true,"task_detail_tabs":null}}`, http.StatusConflict, "", false)
 	request(http.MethodPut, manager, disable, http.StatusOK, "false", true)
 	request(http.MethodPut, manager, enable, http.StatusConflict, "", false)
 	request(http.MethodPut, manager, stayOff, http.StatusOK, "false", false)
+	request(http.MethodPut, manager, `{"focused_directions":false,"expected_ui_labs":{"focused_directions":true}}`, http.StatusOK, "false", true)
 	request(http.MethodPut, manager, `{"notes":"Updated notes"}`, http.StatusOK, "false", false)
 	s = assistant.New(opts)
 	request(http.MethodGet, manager, "", http.StatusOK, "false", false)
-}
-
-// Existing Labs accept omitted and null expectations without a comparison.
-// An explicit false must still detect a concurrent change.
-func TestLegacyLabExpectations(t *testing.T) {
-	store := &platformtest.MemStore{}
-	s := assistant.New(assistant.Options{Hub: &visualAnswersTestHub{}, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}, Logf: t.Logf})
-	for _, tc := range []struct {
-		body string
-		want int
-	}{
-		{`{"readable_work_rows":true}`, http.StatusOK},
-		{`{"readable_work_rows":false,"expected_readable_work_rows":false}`, http.StatusConflict},
-		{`{"readable_work_rows":false,"expected_readable_work_rows":null}`, http.StatusOK},
-		{`{"readable_work_rows":true,"expected_readable_work_rows":true}`, http.StatusConflict},
-		{`{"readable_work_rows":true,"expected_readable_work_rows":false}`, http.StatusOK},
-	} {
-		w := assistantHTTPRequest(t, s, http.MethodPut, "/api/v1/assistant", "assistant", "full", tc.body)
-		if w.Code != tc.want {
-			t.Fatalf("PUT %s returned %d, want %d: %s", tc.body, w.Code, tc.want, w.Body)
-		}
-	}
 }

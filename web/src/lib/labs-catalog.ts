@@ -1,8 +1,7 @@
 import type { AssistantInfo } from "./types";
 
 export const ASSISTANT_LABS = ["timeline_highlights", "collaboration_roles", "agents_highlights"] as const;
-export const TASK_DETAIL_TABS_ID = "task_detail_tabs";
-export const UI_LABS = [TASK_DETAIL_TABS_ID] as const;
+export const UI_LABS = ["focused_directions", "task_detail_tabs"] as const;
 export type UILabId = (typeof UI_LABS)[number];
 export const TERMINAL_LABS_ID = "terminal";
 export const TERMINAL_LOCAL_OUTPUT_LABS_ID = "terminal-local-output";
@@ -15,7 +14,7 @@ export interface TerminalLabsSettings {
 }
 
 function isAvailable(id: LabId, settings: LabSettings): boolean {
-  return id === TERMINAL_LABS_ID || id === TERMINAL_LOCAL_OUTPUT_LABS_ID || typeof settings[id] === "boolean" || settings[id] === null;
+  return id === TERMINAL_LABS_ID || id === TERMINAL_LOCAL_OUTPUT_LABS_ID || settings[id] !== undefined;
 }
 
 export function visibleLabs(settings: LabSettings): LabId[] {

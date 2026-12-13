@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 const (
@@ -89,22 +87,21 @@ func ValidateVisualAnswers(densityRaw json.RawMessage, expectedDensity, outDensi
 
 // boolLock is one optional boolean setting's write/expected/current values for optimistic-lock checking (BoolLock).
 type boolLock struct {
-	name     string
-	written  *bool
-	expected assistantwire.LabChoice
-	current  bool
+	name              string
+	written, expected *bool
+	current           bool
 }
 
-// BoolLock compares a legacy Lab's effective value only when both a write and an
-// explicit boolean expectation are present. A null expectation skips that check.
-func BoolLock(name string, written *bool, expected assistantwire.LabChoice, current bool) boolLock {
+// BoolLock is one optional boolean setting for CheckLabsConflicts: its name, the written and expected values (nil:
+// not sent) and the value now in force.
+func BoolLock(name string, written, expected *bool, current bool) boolLock {
 	return boolLock{name: name, written: written, expected: expected, current: current}
 }
 
 // CheckLabsConflicts checks optimistic-lock expectations across boolean Labs settings and visual_answers_density.
 func CheckLabsConflicts(densityRaw json.RawMessage, expectedDensity *string, currentDensity string, bools ...boolLock) error {
 	for _, b := range bools {
-		if b.written != nil && b.expected != assistantwire.LabUnset && (b.expected == assistantwire.LabOn) != b.current {
+		if b.written != nil && b.expected != nil && *b.expected != b.current {
 			return fmt.Errorf("%w: %s setting changed", ErrLabsConflict, b.name)
 		}
 	}

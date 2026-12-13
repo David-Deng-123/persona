@@ -37,18 +37,28 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var in struct {
 		Settings
-		assistantwire.BoolLabExpectations
+		ExpectedUILabs               map[string]*bool                  `json:"expected_ui_labs"`
 		CacheKeepaliveCloudCode      *assistantwire.CloudCodeKeepalive `json:"cache_keepalive_cloud_code"`
 		AutoFreshSegmentPatch        json.RawMessage                   `json:"auto_fresh_segment"`
 		ConversationTagFilters       json.RawMessage                   `json:"conversation_tag_filters"`
 		LeaderOrder                  *[]string                         `json:"leader_order"`
+		ExpectedWorkGuide            *bool                             `json:"expected_work_guide"`
 		ExpectedTodosV2              *bool                             `json:"expected_todos_v2"`
 		TasksKernel                  *bool                             `json:"tasks_kernel"`
 		ExpectedTasksKernel          *bool                             `json:"expected_tasks_kernel"`
 		ExpectedIntegrationsV2       *bool                             `json:"expected_integrations_v2"`
+		ExpectedAgentsHighlights     *bool                             `json:"expected_agents_highlights"`
+		ExpectedTimelineHighlights   *bool                             `json:"expected_timeline_highlights"`
+		ExpectedReadableWorkRows     *bool                             `json:"expected_readable_work_rows"`
+		ExpectedCollaborationRoles   *bool                             `json:"expected_collaboration_roles"`
 		ExpectedVisualAnswersDensity *string                           `json:"expected_visual_answers_density"`
+		ExpectedIntelligentUIV1      *bool                             `json:"expected_intelligent_ui_v1"`
+		ExpectedVisualAnswersLane2B  *bool                             `json:"expected_visual_answers_lane2b"`
 		WorktreeBuildCache           *bool                             `json:"worktree_build_cache"`
+		ExpectedWorktreeBuildCache   *bool                             `json:"expected_worktree_build_cache"`
+		ExpectedHealthStrengthAtlas  *bool                             `json:"expected_health_strength_atlas"`
 		SidebarDerivedNav            *bool                             `json:"sidebar_derived_nav"`
+		ExpectedSidebarDerivedNav    *bool                             `json:"expected_sidebar_derived_nav"`
 		VisualAnswersDensityRaw      json.RawMessage                   `json:"visual_answers_density"`
 		WorkspaceRulesPatch          json.RawMessage                   `json:"workspace_rules"`
 		WorkspaceCleanupRetention    taskworkspace.Retention           `json:"workspace_cleanup_retention"`
@@ -118,8 +128,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
-		in.UILabs != (assistantwire.UILabs{}) ||
-		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.ReadableWorkRows != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
+		in.IntegrationsV2 != nil || in.UILabs != (assistantwire.UILabs{}) || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.ReadableWorkRows != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
 		settings.VisualAnswersTouched(in.VisualAnswersDensityRaw, in.IntelligentUIV1, in.VisualAnswersLane2B) ||
 		in.WorktreeBuildCache != nil || in.HealthStrengthAtlas != nil || in.SidebarDerivedNav != nil ||
 		in.MemoryDreaming != nil || in.OutboundVoiceGate != nil || in.MemoryEntityNonMain != nil || in.MemoryApplicability != nil || in.MemoryHandoffStanding != nil || in.ApprovalPlainExplain != nil || in.PromptWorkerSlim != nil || in.WaitUntil != nil) && !s.explicitSettingsTarget(w, r) {
@@ -554,6 +563,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 		beforeTodoSettings = *v
+		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs); err != nil {
+			return err
+		}
 		if in.OwnerWordsTriagePatch != nil {
 			v.OwnerWordsTriageEnabled = in.OwnerWordsTriageEnabled
 		}
@@ -563,9 +575,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		labsSeenChanged = len(seen) > len(v.LabsSeen)
 		v.LabsSeen = seen
-		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs); err != nil {
-			return err
-		}
 		if err := settings.CheckLabsConflicts(in.VisualAnswersDensityRaw, in.ExpectedVisualAnswersDensity, v.VisualAnswersDensity,
 			settings.BoolLock("work guide", in.WorkGuide, in.ExpectedWorkGuide, v.workGuideOn()),
 			settings.BoolLock("agents_highlights", in.AgentsHighlights, in.ExpectedAgentsHighlights, v.agentsHighlightsOn()),
@@ -1010,9 +1019,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if strengthAtlasChanged || retentionTouched || todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
+		settings.UILabsChanged(beforeTodoSettings.UILabs, saved.UILabs) ||
 		saved.agentsHighlightsOn() != beforeTodoSettings.agentsHighlightsOn() ||
 		saved.timelineHighlightsOn() != beforeTodoSettings.timelineHighlightsOn() ||
-		beforeTodoSettings.UILabs != saved.UILabs ||
 		saved.collaborationRolesOn() != beforeTodoSettings.collaborationRolesOn() ||
 		settings.VisualAnswersChanged(beforeTodoSettings.VisualAnswersDensity, saved.VisualAnswersDensity, beforeTodoSettings.IntelligentUIV1, saved.IntelligentUIV1, beforeTodoSettings.VisualAnswersLane2B, saved.VisualAnswersLane2B) ||
 		settings.BoolOn(saved.WorktreeBuildCache) != settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) ||

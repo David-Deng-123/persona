@@ -59,7 +59,7 @@ function storeTerminalRenderer(raw: "0" | "1" | null): LabWrite {
   return storePreference(TERMINAL_RENDERER_KEY, raw, listeners) ? { ok: true } : { ok: false, reason: "storage" };
 }
 
-export function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
+function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
   try {
     if (raw === null) localStorage.removeItem(key);
     else localStorage.setItem(key, raw);
@@ -76,7 +76,7 @@ export function subscribeTerminalRenderer(listener: () => void): () => void {
   return subscribePreference(TERMINAL_RENDERER_KEY, listeners, listener);
 }
 
-export function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
+function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
   subscribers.add(listener);
   const storage = (e: StorageEvent) => {
     if (e.key === null || e.key === key) listener(e);

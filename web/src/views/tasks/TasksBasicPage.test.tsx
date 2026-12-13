@@ -1282,10 +1282,12 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
     act(() => root.render(<TaskDetailView taskId={detail.task.id} manager={manager} />));
     const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const tab = (name: string) => host.querySelector<HTMLButtonElement>(`[data-tab="${name}"]`)!;
-    await vi.waitFor(async () => {
-      await flush();
-      expect(tab("progress")?.textContent).toContain("2");
-    });
+    // The task fetch mounts the lazy timeline wrapper, which loads the activity view in turn.
+    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(tab("progress")?.textContent).toContain("2");
     expect(host.querySelectorAll('[role="tablist"] > [role="tab"]')).toHaveLength(4);
     expect(host.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
     expect(byId("task-notes-section")!.compareDocumentPosition(tab("overview")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

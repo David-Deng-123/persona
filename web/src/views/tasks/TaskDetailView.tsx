@@ -15,8 +15,8 @@ import { ago, safeWebURL } from "../../lib/format";
 import { openFromPage } from "../../lib/handoff";
 import { lazyPage } from "../../lib/lazy-page";
 import { TaskDetailSections, type DetailTab } from "./TaskDetailSections";
-import { localTaskDetailTabs, subscribeTaskDetailTabs } from "../../lib/ui-lab-preferences";
-import { defaultManager, sameManager, useShownManager } from "../../lib/manager-choice";
+import { useUILab } from "../../lib/ui-lab-preferences";
+import { defaultManager } from "../../lib/manager-choice";
 import { multiManager, useRoster } from "../../lib/managers";
 import {
   deleteExternalBinding,
@@ -537,10 +537,7 @@ export function TaskDetailView({
   const roster = useRoster();
   const agentLookup = useTodoLookup();
   const effectiveManager = requestedManager?.trim() || defaultManager();
-  const shown = useShownManager();
-  const sharedTabs = useStore(({ assistant }) => sameManager(assistant?.manager, shown) ? assistant?.task_detail_tabs : undefined);
-  const localTabs = useSyncExternalStore(subscribeTaskDetailTabs, localTaskDetailTabs, () => false);
-  const tabbed = sharedTabs ?? localTabs;
+  const tabbed = useUILab("task_detail_tabs", effectiveManager);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [progress, setProgress] = useState<{ count: number; latest: string }>();
   const cached = getCachedTaskDetail(effectiveManager, taskId);

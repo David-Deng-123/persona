@@ -8,8 +8,7 @@ import { t } from "../../i18n";
 import type { ConfigurationDocument, ConfigurationGroup, ConfigurationSource } from "../../lib/configuration/contract";
 import { ConfigurationController } from "../../lib/configuration/controller";
 import type { ConfigurationGuidance } from "../../lib/configuration/guidance";
-import { taskDetailTabsLabsSource } from "../../lib/ui-lab-source";
-import { ASSISTANT_LABS, TASK_DETAIL_TABS_ID, TERMINAL_LABS_ID, TERMINAL_LOCAL_OUTPUT_LABS_ID, unseenLabs, visibleLabs, type LabId } from "../../lib/labs-catalog";
+import { ASSISTANT_LABS, TERMINAL_LABS_ID, TERMINAL_LOCAL_OUTPUT_LABS_ID, unseenLabs, visibleLabs, type LabId } from "../../lib/labs-catalog";
 import { labsProfileMatches, useLabsInputs } from "../../lib/labs-seen";
 import { markLabsSeen } from "../../lib/labs-seen-write";
 import { agentsHighlightsLabsSource } from "../../lib/labs-agents-highlights";
@@ -19,6 +18,7 @@ import { SIDEBAR_KEEP_PLACE_ID, sidebarKeepPlaceLabsSource } from "../../lib/lab
 import { CODE_PROJECTS_LABS_ID, codeProjectsLabsSource } from "../../lib/labs-code-projects";
 import { SIDEBAR_DERIVED_NAV_ID, sidebarDerivedNavLabsSource } from "../../lib/labs-sidebar-derived-nav";
 import { VERIFY_DRAWER_LABS_ID, verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
+import { uiLabSource } from "../../lib/ui-lab-source";
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
 import { reviewReportLabsSource } from "../../lib/labs-review-report";
 import { sessionInsightsLabsSource } from "../../lib/labs-session-insights";
@@ -31,6 +31,7 @@ import { worktreeBuildCacheLabsSource } from "../../lib/labs-worktree-build-cach
 import { useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
+import { Icon } from "../../ui/icons";
 import { Dialog, Loading } from "../../ui/atoms";
 import { ConfigurationForm, ConfigurationFormView } from "./configuration/ConfigurationForm";
 import { VisualCardStylePreview, VisualDensityPreview } from "./VisualAnswerPreviews";
@@ -115,6 +116,50 @@ function GraphNarrowLab() {
   );
 }
 
+function FocusedDirectionsLab({ manager, fresh }: { manager: string; fresh: boolean }) {
+  const [controller, setController] = useState<ConfigurationController | null>(null);
+  useEffect(() => {
+    const ctl = new ConfigurationController(uiLabSource(manager, "focused_directions"));
+    setController(ctl);
+    ctl.start();
+    return () => ctl.dispose();
+  }, [manager]);
+  if (!controller) return <Loading />;
+  return (
+    <ConfigurationFormView
+      ctl={controller}
+      tocTitle={labTocTitle}
+      fieldBadge={fresh ? { id: "focused_directions", content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> } : undefined}
+      fieldExtra={(field, _, state) => {
+        const on = (state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true;
+        const active = t("settings-labs.focused_directions_sample");
+        const loose = t("settings-labs.focused_directions_uncategorized");
+        const past = t("settings-labs.focused_directions_past");
+        return (
+          <div className="mt-2 grid grid-cols-2 gap-2 text-submeta text-ink-2" data-settings-preview={field.id}>
+            {[false, true].map((after) => (
+              <div key={String(after)} aria-current={on === after} className="min-w-0 rounded-control bg-inset p-2 aria-current:ring-1 aria-current:ring-accent">
+                <div className="mb-1 font-medium text-ink">{t(after ? "settings-labs.graph_preview_after" : "settings-labs.graph_preview_before")}</div>
+                {(after ? [active, loose, past] : [loose, past, active]).map((name) => (
+                  <div className="flex items-center gap-1" key={name}>
+                    <Icon name={after && name !== active ? "chevronRight" : "chevron"} size={10} />
+                    <span className="truncate">{name}</span>
+                  </div>
+                ))}
+                <div className="mt-1 flex items-center gap-1 overflow-hidden whitespace-nowrap border-t border-line pt-1">
+                  {t("settings-labs.focused_directions_overview")}
+                  {after ? <span className="ml-auto truncate">{t("settings-labs.focused_directions_more")}</span>
+                    : (["checklist", "warning", "merge", "sliders"] as const).map((name) => <Icon name={name} key={name} size={11} />)}
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      }}
+    />
+  );
+}
+
 function TaskTabsPreview({ on }: { on: boolean }) {
   const notes = t("tasks-core.section_notes");
   const progress = t("tasks-core.tab_progress");
@@ -157,9 +202,12 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
       {manager ? (
         <>
           {ASSISTANT_LABS.map((id) => card(id, assistantSources[id](manager)))}
+          <div key={`labs:focused-directions:${manager}`} className="mb-6">
+            <FocusedDirectionsLab manager={manager} fresh={newIds.includes("focused_directions")} />
+          </div>
           <div data-settings-group="task-detail-tabs-lab" className="mb-6">
-            <ConfigurationForm source={taskDetailTabsLabsSource(manager)} tocTitle={labTocTitle}
-              fieldBadge={newIds.includes(TASK_DETAIL_TABS_ID) ? { id: TASK_DETAIL_TABS_ID, content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> } : undefined}
+            <ConfigurationForm source={uiLabSource(manager, "task_detail_tabs")} tocTitle={labTocTitle}
+              fieldBadge={newIds.includes("task_detail_tabs") ? { id: "task_detail_tabs", content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> } : undefined}
               fieldExtra={(field, _ctl, state) => <TaskTabsPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />}
             />
           </div>

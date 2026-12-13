@@ -42,23 +42,20 @@ func (c *LabChoice) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UILabs advertises support with null until the user chooses a value. Unset is off.
-type UILabs struct {
-	TaskDetailTabs LabChoice `json:"task_detail_tabs"`
+// LabChoiceOf converts a nullable expected_ui_labs entry to its stored value.
+func LabChoiceOf(v *bool) LabChoice {
+	if v == nil {
+		return LabUnset
+	}
+	if *v {
+		return LabOn
+	}
+	return LabOff
 }
 
-// BoolLabExpectations carries the last values read by a client updating Labs switches.
-// The UI Labs map distinguishes a missing expectation from an explicit null.
-type BoolLabExpectations struct {
-	ExpectedUILabs              map[string]LabChoice `json:"expected_ui_labs"`
-	ExpectedWorkGuide           LabChoice            `json:"expected_work_guide"`
-	ExpectedAgentsHighlights    LabChoice            `json:"expected_agents_highlights"`
-	ExpectedTimelineHighlights  LabChoice            `json:"expected_timeline_highlights"`
-	ExpectedReadableWorkRows    LabChoice            `json:"expected_readable_work_rows"`
-	ExpectedCollaborationRoles  LabChoice            `json:"expected_collaboration_roles"`
-	ExpectedIntelligentUIV1     LabChoice            `json:"expected_intelligent_ui_v1"`
-	ExpectedVisualAnswersLane2B LabChoice            `json:"expected_visual_answers_lane2b"`
-	ExpectedWorktreeBuildCache  LabChoice            `json:"expected_worktree_build_cache"`
-	ExpectedHealthStrengthAtlas LabChoice            `json:"expected_health_strength_atlas"`
-	ExpectedSidebarDerivedNav   LabChoice            `json:"expected_sidebar_derived_nav"`
+// UILabs advertises support with null until a device saves an explicit choice.
+// Older managers omit the field, so clients can keep using browser preferences.
+type UILabs struct {
+	FocusedDirections *bool     `json:"focused_directions"`
+	TaskDetailTabs    LabChoice `json:"task_detail_tabs"`
 }

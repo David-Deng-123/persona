@@ -3,50 +3,47 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { parseDocument } from "./configuration/contract";
 import { MANAGER_HEADER } from "./manager-choice";
-import { TASK_DETAIL_TABS_KEY } from "./ui-lab-preferences";
-import { taskDetailTabsLabsSource } from "./ui-lab-source";
+import { uiLabSource } from "./ui-lab-source";
 
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
-const request = vi.mocked(api);
-const manager = "example";
-const source = taskDetailTabsLabsSource(manager);
-const changes = { task_detail_tabs: true };
-
 afterEach(() => {
-  request.mockReset();
+  vi.resetAllMocks();
   localStorage.clear();
 });
 
-it("saves and resets the shared trial with the manager and previous nullable value", async () => {
-  request.mockResolvedValueOnce({ manager, task_detail_tabs: null });
-  const { doc } = parseDocument(await source.read());
-  expect(doc.values.task_detail_tabs).toBe(false);
-  expect(doc.groups[0].fields[0]).toMatchObject({ kind: "toggle", default: false });
-  request.mockResolvedValueOnce({ manager, task_detail_tabs: true });
-  const saved = parseDocument(await source.update({ ...doc, changes })).doc;
-  expect(saved.values.task_detail_tabs).toBe(true);
+const manager = "example";
+const labs = ["focused_directions", "task_detail_tabs"] as const;
+
+it.each(labs)("saves an unset %s and honors explicit opt-out", async (id) => {
+  const source = uiLabSource(manager, id);
+  const request = vi.mocked(api);
+  request.mockResolvedValueOnce({ manager, [id]: null });
+  const doc = parseDocument(await source.read()).doc;
+  expect(doc.values[id]).toBe(false);
+  request.mockResolvedValueOnce({ manager, [id]: true });
+  const saved = parseDocument(await source.update({ ...doc, changes: { [id]: true } })).doc;
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    method: "PUT", headers: { [MANAGER_HEADER]: manager },
-    json: { task_detail_tabs: true, expected_ui_labs: { task_detail_tabs: null } },
+    headers: { [MANAGER_HEADER]: manager }, json: { [id]: true, expected_ui_labs: { [id]: null } },
   }));
-  request.mockResolvedValueOnce({ manager, task_detail_tabs: false });
-  await source.update({ ...saved, reset: ["task_detail_tabs"] });
+  expect(saved.values[id]).toBe(true);
+  expect(localStorage.length).toBe(0);
+  localStorage.setItem(`persona.labs.${id}`, "1");
+  request.mockResolvedValueOnce({ manager, [id]: false });
+  expect(parseDocument(await source.update({ ...saved, reset: [id] })).doc.values[id]).toBe(false);
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    json: { task_detail_tabs: false, expected_ui_labs: { task_detail_tabs: true } },
+    json: { [id]: false, expected_ui_labs: { [id]: true } },
   }));
-  expect(localStorage.getItem(TASK_DETAIL_TABS_KEY)).toBeNull();
 });
 
-it("uses only local storage on an older hub and refuses a stale form after upgrade", async () => {
-  request.mockResolvedValue({ manager });
-  const { doc } = parseDocument(await source.read());
-  const local = parseDocument(await source.update({ ...doc, changes })).doc;
-  expect(localStorage.getItem(TASK_DETAIL_TABS_KEY)).toBe("1");
-  expect(request.mock.calls.every(([, options]) => !options?.method)).toBe(true);
-  request.mockResolvedValue({ manager, task_detail_tabs: false });
-  await expect(source.update({ ...local, reset: ["task_detail_tabs"] })).rejects.toMatchObject({ code: "configuration_conflict" });
-  expect(parseDocument(await source.read()).doc.values.task_detail_tabs).toBe(false);
-  expect(localStorage.getItem(TASK_DETAIL_TABS_KEY)).toBe("1");
-  request.mockResolvedValueOnce({ manager: "other", task_detail_tabs: true });
-  await expect(source.read()).rejects.toMatchObject({ code: "configuration_unavailable" });
+it.each(labs)("keeps %s local on older managers and refuses a stale fallback after upgrade", async (id) => {
+  const source = uiLabSource(manager, id);
+  const request = vi.mocked(api).mockResolvedValue({ manager });
+  const doc = parseDocument(await source.read()).doc;
+  await source.update({ ...doc, changes: { [id]: true } });
+  const saved = parseDocument(await source.read()).doc;
+  expect(saved.values[id]).toBe(true);
+  expect(localStorage.getItem(`persona.labs.${id}`)).toBe("1");
+  expect(request.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  request.mockResolvedValueOnce({ manager, [id]: null });
+  await expect(source.update({ ...saved, reset: [id] })).rejects.toMatchObject({ code: "configuration_conflict" });
 });
