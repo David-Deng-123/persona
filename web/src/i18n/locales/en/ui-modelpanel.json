@@ -72,6 +72,7 @@
   "axis_auto_route": "Auto: {route}",
   "axis_saved": "Recent & favorites",
   "quota_exhausted": "Quota exhausted",
+  "quota_reset_pending": "Estimated quota reset passed. Awaiting confirmation.",
   "quota_reset_estimate": "Estimated: {reset}",
   "quota_check_now": "Check quota now",
   "quota_checking": "Checking…",

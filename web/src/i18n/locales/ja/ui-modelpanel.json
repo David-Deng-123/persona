@@ -72,6 +72,7 @@
   "axis_auto_route": "自動選択：{route}",
   "axis_saved": "最近とお気に入り",
   "quota_exhausted": "利用枠を使い切りました",
+  "quota_reset_pending": "リセット予定時刻を過ぎました。回復は未確認です。",
   "quota_reset_estimate": "予定：{reset}",
   "quota_check_now": "今すぐ利用枠を確認",
   "quota_checking": "確認中…",

@@ -7,7 +7,12 @@ export function modelQuotaReason(limits: Record<string, string | null> | undefin
   if (!limits || !Object.prototype.hasOwnProperty.call(limits, id)) return undefined;
   const reset = limits[id];
   const exhausted = t("ui-modelpanel.quota_exhausted");
-  return reset ? `${exhausted} · ${t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(reset) })}` : exhausted;
+  if (!reset) return exhausted;
+  const at = Date.parse(reset);
+  if (!Number.isFinite(at)) return exhausted;
+  const now = Date.now();
+  if (at <= now) return t("ui-modelpanel.quota_reset_pending");
+  return `${exhausted} · ${t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(reset, now) })}`;
 }
 
 export interface QuotaWindow {
