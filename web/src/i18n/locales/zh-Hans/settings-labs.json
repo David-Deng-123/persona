@@ -1,6 +1,6 @@
 {
   "task_tabs_title": "任务详情分标签显示",
-  "task_tabs_hint": "任务说明固定在内容顶部，下方可切换概览、进展时间轴、关系与编排、交付与来源。",
+  "task_tabs_hint": "任务说明置顶，下方可切换概览和进展时间轴。概览会按任务内容展示子任务、验收标准、执行 Agent 和交付物。",
   "task_tabs_scope": "此助手的所有网页端。",
   "task_tabs_activation": "立即生效，已打开的任务也会更新。",
   "task_tabs_rollback": "关闭后恢复纵向排列。任务和编辑内容都会保留。",

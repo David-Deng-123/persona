@@ -106,7 +106,7 @@ import {
   type TaskDetailBreadcrumbData,
   type TaskDetailHeaderBridge,
 } from "./TaskDetailHeaderContext";
-import { BlockerTarget, TaskBlockedBySection, TaskBlocksSection } from "./TaskBlockers";
+import { BlockerTarget, TaskBlockedBySection, TaskBlocksSection, TaskTitleLink } from "./TaskBlockers";
 import { TaskStartFailureCard } from "./TaskStartFailureCard";
 import { TasksRailToggle, TasksSessionToggle } from "./TasksRailToggle";
 import { agentRefOf, paneAgentOf, paneDotState, primaryActiveAgent as primaryOf, splitLinkedAgents } from "./task-linked-agents";
@@ -620,8 +620,10 @@ export function TaskDetailView({
   const [extSummary, setExtSummary] = useState("");
   const [extUrl, setExtUrl] = useState("");
 
+  const [tools, setTools] = useState<MenuItem[]>([]);
   const headerBridge = useMemo<TaskDetailHeaderBridge>(
     () => ({
+      setTools: tabbed ? setTools : undefined,
       setBreadcrumb: (next) => {
         setBreadcrumb((prev) => {
           if (prev === next) return prev;
@@ -660,7 +662,7 @@ export function TaskDetailView({
         });
       },
     }),
-    [],
+    [tabbed],
   );
 
   // Reset per-task transient state when switching to a different (owner, manager, taskId).
@@ -817,7 +819,8 @@ export function TaskDetailView({
     const measure = () => {
       const sh = el.scrollHeight;
       if (sh > 0) {
-        setNotesOverflow(sh > NOTES_COLLAPSE_MAX_PX + NOTES_COLLAPSE_HYSTERESIS_PX);
+        setNotesOverflow(tabbed ? sh > 2 * parseFloat(getComputedStyle(el.querySelector(".prose-j") ?? el).lineHeight) + 4
+          : sh > NOTES_COLLAPSE_MAX_PX + NOTES_COLLAPSE_HYSTERESIS_PX);
       } else {
         setNotesOverflow(isLongNotesFallback(notesBody));
       }
@@ -1440,7 +1443,30 @@ export function TaskDetailView({
 
   // Overflow menu items driven by `core/tasks.detail-toolbar` placement order & visibility.
   const moreMenuItems = useMemo<MenuItem[]>(() => {
-    const items: MenuItem[] = [];
+    const items: MenuItem[] = tabbed ? [...tools] : [];
+    if (tabbed && canWrite && task) {
+      if (!taskTerminal) {
+        items.push(
+          // ui-placement-ok: same inline prerequisite action as the original quick-add row
+          { key: "add-gate", label: t("tasks-core.add_prerequisite"), icon: "link",
+            onSelect: () => { setDetailTab("overview"); setGateFormOpen(true); } },
+        );
+      }
+      if (!detail?.decisions?.length) {
+        items.push(
+          // ui-placement-ok: same inline decision editor as the original quick-add row
+          { key: "add-decision", label: t("tasks-core.decision_add"), icon: "plus",
+            onSelect: () => { setDetailTab("overview"); setDecisionFormOpen(true); } },
+        );
+      }
+      if (!task.external_run) {
+        items.push(
+          // ui-placement-ok: same inline external work editor as the original quick-add row
+          { key: "external-run", label: t("tasks-core.external_run_edit"), icon: "external",
+            onSelect: () => { setDetailTab("overview"); openExternalRunEditor(); } },
+        );
+      }
+    }
     for (const entryId of detailPlacement.moreHeader) {
       if (entryId === TASKS_DONE_CHECK && canWrite && task) {
         items.push(
@@ -1501,7 +1527,7 @@ export function TaskDetailView({
       }
     }
     return items;
-  }, [detailPlacement.moreHeader, canWrite, task, canHandOffInHeader, busyAction, runDoneCheck, toggleQuiet, reload]);
+  }, [tabbed, tools, taskTerminal, detail?.decisions, detailPlacement.moreHeader, canWrite, task, canHandOffInHeader, busyAction, runDoneCheck, toggleQuiet, reload]);
 
   const renderLinkedAgentRow = (
     ag: TodoAgent,
@@ -1514,6 +1540,20 @@ export function TaskDetailView({
       data-agent-active={active ? "true" : "false"}
       data-shown={paneOn && panes?.session && paneAgentRef === agentRefOf(ag) ? "true" : undefined}
     >
+      {tabbed ? (
+        // ui-placement-ok: same linked session navigation as the two controls below
+        <button className="task-agent-open" type="button"
+          data-testid={paneOn ? "task-agent-show-here" : "task-agent-open"}
+          title={t(paneOn ? "tasks-core.agent_show_here" : "tasks-core.agent_open")}
+          onClick={() => paneOn ? showAgentHere(ag) : openAgentSession(ag)}>
+          <Icon name={active ? "clock" : "check"} size={16} className={active ? "text-accent-ink" : "text-green"} />
+          <span>
+            {ag.title?.trim() || agentLookup(ag.machine_id, ag.session_id)?.title || t("todo-timeline.agent")}
+            <span className="block text-meta text-ink-2">{[pillLabel, ag.machine_id].filter(Boolean).join(" · ")}</span>
+          </span>
+          <Icon name="chevronRight" size={15} className="text-ink-3" />
+        </button>
+      ) : (
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
         <Icon name="agent" size={14} className={cx("shrink-0", active ? "text-ink-2" : "text-ink-3")} />
         <span className={cx("truncate text-meta font-medium", active ? "text-ink" : "text-ink-2")}>
@@ -1526,8 +1566,9 @@ export function TaskDetailView({
           {[ag.machine_id, ag.agent, ago(ag.linked_at)].filter(Boolean).join(" · ")}
         </span>
       </div>
+      )}
       <div className="flex shrink-0 items-center gap-1.5">
-        {paneOn ? (
+        {!tabbed && (paneOn ? (
           // ui-placement-ok: shows a linked Agent session in the Tasks page's session pane (#30043)
           <Button
             tone={active ? "secondary" : "quiet"}
@@ -1549,12 +1590,13 @@ export function TaskDetailView({
           >
             {t("tasks-core.agent_open")}
           </Button>
-        )}
+        ))}
         {canWrite && (
           // ui-placement-ok: unlinks an Agent session inside core/tasks.detail-content
           <Button
             tone="quiet"
             size="sm"
+            title={tabbed ? t("tasks-core.agent_unbind") : undefined}
             busy={busyAction === `ub:${ag.machine_id}/${ag.session_id}`}
             onClick={() =>
               void runAction(`ub:${ag.machine_id}/${ag.session_id}`, async () => {
@@ -1565,7 +1607,7 @@ export function TaskDetailView({
               })
             }
           >
-            {t("tasks-core.agent_unbind")}
+            {tabbed ? <><Icon name="x" size={13} /><span className="sr-only">{t("tasks-core.agent_unbind")}</span></> : t("tasks-core.agent_unbind")}
           </Button>
         )}
       </div>
@@ -1765,10 +1807,6 @@ export function TaskDetailView({
   const links = detail.links ?? [];
   const hasExternalSources =
     externalSources.repoGroups.length > 0 || externalSources.otherItems.length > 0 || linkFormOpen;
-  const deliveries = tabbed ? [...externalSources.repoGroups.flatMap((group) => group.items), ...externalSources.otherItems]
-    .filter((item) => item.link.role === "delivery") : [];
-  const pull = deliveries.find((item): item is RepoSourceItem =>
-    "itemKind" in item && item.itemKind !== "issue" && !!item.safeUrl);
   const repeatedWait = tabbed && showProgressTimeline && progress?.latest.trim() === waitReasonText;
   const decisions = detail.decisions ?? [];
   const criteria = detail.criteria ?? [];
@@ -1781,11 +1819,19 @@ export function TaskDetailView({
       outOfBounds.length > 0 ||
       criteria.length > 0 ||
       rounds.length > 0 ||
-      task.brief?.expect_minutes,
+      (!tabbed && task.brief?.expect_minutes),
   );
   const criteriaMetCount = criteria.filter((c) => c.state === "met").length;
   const criteriaActiveTotal = criteria.filter((c) => c.state !== "dropped").length || criteria.length;
 
+  const notesToggle = notesOverflow && !editingNotes && (
+    // ui-placement-ok: expands or collapses long markdown task notes
+    <button type="button" data-testid="task-notes-toggle" aria-expanded={notesExpanded}
+      aria-controls={notesContentId} onClick={() => setNotesExpanded((v) => !v)} className="task-detail-notes-toggle">
+      <Icon name="chevron" size={12} stroke={2.2} className={cx("task-detail-notes-chevron", notesExpanded && "rotate-180")} />
+      <span>{notesExpanded ? t("tasks-core.notes_collapse") : t(tabbed ? "tasks-core.expand_full" : "tasks-core.notes_expand")}</span>
+    </button>
+  );
   const stageBar = showStageBar && (
     <div className="task-detail-stage-wrap" data-testid="task-detail-stage-bar">
       <TodoStageBar stage={task.stage} stageKind={task.stage_kind} done={terminal} />
@@ -1808,7 +1854,7 @@ export function TaskDetailView({
         data-rail-collapsed={showRailToggle ? (railCollapsed ? "true" : "false") : undefined}
       >
         {/* Sticky v2-aligned top action bar: rail toggle + clean breadcrumb on left, primary CTA + ⋯ menu on right */}
-        <header className="tasks-core-detail-bar" data-testid="task-detail-sticky-bar">
+        <header className={cx("tasks-core-detail-bar", tabbed && "task-tabbed-bar")} data-testid="task-detail-sticky-bar">
           <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden text-label text-ink-2">
             {showRailToggle && onToggleRail && (
               <TasksRailToggle
@@ -1828,7 +1874,7 @@ export function TaskDetailView({
               </Button>
             )}
 
-            {breadcrumb && (breadcrumb.direction || breadcrumb.parent || breadcrumb.childProgress) && (
+            {breadcrumb && (breadcrumb.direction || breadcrumb.parent || (!tabbed && breadcrumb.childProgress)) && (
               <nav
                 aria-label={t("tasks-core.detail_breadcrumb_label")}
                 data-testid="task-detail-breadcrumb"
@@ -1874,7 +1920,7 @@ export function TaskDetailView({
                     <span className="truncate">{breadcrumb.parent.title}</span>
                   </button>
                 )}
-                {breadcrumb.childProgress && breadcrumb.childProgress.total > 0 && (
+                {!tabbed && breadcrumb.childProgress && breadcrumb.childProgress.total > 0 && (
                   <>
                     {(breadcrumb.direction || breadcrumb.parent) && (
                       <span className="text-ink-3" aria-hidden="true">·</span>
@@ -1902,14 +1948,14 @@ export function TaskDetailView({
             {!terminal && primaryActiveAgent ? (
               <>
                 {/* beside the session pane its toggle stands for this (#30043) */}
-                {!paneOn && (
+                {(!paneOn || (tabbed && !panes?.session)) && (
                   // ui-placement-ok: host-protected primary action opening the task's active Agent
                   <Button
                     tone="primary"
                     size="sm"
                     icon="terminal"
                     testId="task-open-active-agent"
-                    onClick={() => openAgentSession(primaryActiveAgent)}
+                    onClick={() => paneOn ? showAgentHere(primaryActiveAgent) : openAgentSession(primaryActiveAgent)}
                     className="whitespace-nowrap"
                   >
                     {t("tasks-core.agent_open")}
@@ -2068,21 +2114,8 @@ export function TaskDetailView({
             tab={tabbed ? detailTab : undefined}
             onTab={setDetailTab}
             progressCount={(showProgressTimeline && progress?.count) || events.length}
-            sourceCount={totalExternalSourceCount}
-            deliveries={deliveries.length > 0 && (
-              <section className="flex min-w-0 flex-col gap-2">
-                <h3 className="tasks-core-section-heading">{t("tasks-core.deliverables")}</h3>
-                {deliveries.slice(0, 3).map((item) => (
-                  // ui-placement-ok: opens the existing source details for this delivery
-                  <button key={item.link.id} type="button" className="tasks-core-item-row text-left text-meta text-ink hover:bg-hover pointer-coarse:min-h-11"
-                    onClick={() => setDetailTab("sources")}>
-                    <Icon name={"itemKind" in item ? codeItemIcon(item.itemKind) : otherSourceIcon(item.sourceKind)} size={14} />
-                    <span className="min-w-0 flex-1 truncate">{item.title || item.link.external_ref}</span>
-                    {"numberTag" in item && <span className="text-ink-2">{item.numberTag}</span>}
-                  </button>
-                ))}
-              </section>
-            )}
+            parent={!!breadcrumb?.childProgress?.total}
+            decisionCount={decisions.length}
             header={<>
             {/* Transient refresh error notice when cached detail is still on screen */}
             {Boolean(error) && (
@@ -2211,6 +2244,7 @@ export function TaskDetailView({
                   </>
                 )}
 
+                {!tabbed && <>
                 {activeAgents.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -2238,14 +2272,7 @@ export function TaskDetailView({
                 <span className="tabular-nums">
                   {t("tasks-core.meta_created", { time: formatDate(task.created_at) })}
                 </span>
-                {pull && (
-                  <a className="tasks-core-pr-link ml-auto min-w-0 max-w-full" href={pull.safeUrl} target="_blank" rel="noopener noreferrer">
-                    <Icon name={codeItemIcon(pull.itemKind)} size={14} />
-                    <span className="truncate">{pull.link.external_ref || pull.title}</span>
-                    {repoItemStateLabel(pull) && <span className="tasks-core-pill" data-tone={pull.stateTone}>{repoItemStateLabel(pull)}</span>}
-                    <Icon name="external" size={12} />
-                  </a>
-                )}
+                </>}
               </div>
 
               {!tabbed && stageBar}
@@ -2407,7 +2434,8 @@ export function TaskDetailView({
             stage={tabbed && stageBar}
             progress={showProgressTimeline && (
               <Suspense fallback={null}>
-                <TodoProgressTimeline todoId={task.id} manager={targetManager} updatedAt={task.updated_at} onProgress={tabbed ? setProgress : undefined} />
+                <TodoProgressTimeline todoId={task.id} manager={targetManager} updatedAt={task.updated_at} agents={tabbed ? task.agents : undefined}
+                  sessionTitle={(machine, session) => agentLookup(machine, session)?.title} onProgress={tabbed ? setProgress : undefined} />
               </Suspense>
             )}
             wait={waitReasonText && (!repeatedWait || task.wait?.until) && !(waitKey === "dependency" && activeGates.length > 0) && (
@@ -2432,8 +2460,19 @@ export function TaskDetailView({
                 )}
               </div>
             )}
-            blockers={
+            blockers={<>
+              {tabbed && !activeGates.length && waitKey === "dependency" && (
+                <div className="task-hint">
+                  {task.wait?.blocked_by?.length ? <>
+                    {t("tasks-core.section_active_gates")}
+                    {task.wait.blocked_by.map(item => (
+                      <TaskTitleLink key={item.id} id={item.id} title={item.title} manager={targetManager} onOpen={handleSlotOpenTask} />
+                    ))}
+                  </> : waitReasonText}
+                </div>
+              )}
               <TaskBlockedBySection
+                compact={tabbed}
                 taskId={task.id}
                 manager={targetManager}
                 gates={activeGates}
@@ -2447,15 +2486,15 @@ export function TaskDetailView({
                 onRemove={(id) => finishGate(id, false)}
                 onOpen={(id) => handleSlotOpenTask(id)}
               />
-            }
+            </>}
             blocks={<TaskBlocksSection blocks={detail.blocks ?? []} manager={targetManager} onOpen={(id) => handleSlotOpenTask(id)} />}
-            communication={<AgentCommunicationScopes key={`${owner}:${task.manager || effectiveManager}:${task.id}`} manager={task.manager || effectiveManager} todoId={task.id} />}
-            sources={hasExternalSources && (
+            communication={<AgentCommunicationScopes compact={tabbed} key={`${owner}:${task.manager || effectiveManager}:${task.id}`} manager={task.manager || effectiveManager} todoId={task.id} />}
+            sources={(hasExternalSources || (tabbed && canWrite && !breadcrumb?.childProgress?.total)) && (
               <section className="tasks-core-section flex flex-col gap-2.5" data-testid="task-links-section">
                 <div className="tasks-core-section-heading">
                   <span className="inline-flex items-center gap-1.5">
-                    <span>{t("tasks-core.section_sources")}</span>
-                    {totalExternalSourceCount > 0 && (
+                    <span>{t(tabbed ? "tasks-core.sources_title" : "tasks-core.section_sources")}</span>
+                    {!tabbed && totalExternalSourceCount > 0 && (
                       <span className="font-normal text-ink-3 tabular-nums">{totalExternalSourceCount}</span>
                     )}
                   </span>
@@ -2468,7 +2507,7 @@ export function TaskDetailView({
                       testId="task-links-add-trigger"
                       onClick={() => setLinkFormOpen((v) => !v)}
                     >
-                      {t("tasks-core.link_add_source")}
+                      {t(tabbed ? "tasks-core.attach" : "tasks-core.link_add_source")}
                     </Button>
                   )}
                 </div>
@@ -2483,7 +2522,7 @@ export function TaskDetailView({
                         data-testid="task-links-repo-group"
                         data-repo-provider={group.provider}
                       >
-                        <div className="task-detail-repo-head">
+                        {(!tabbed || !group.items.length) && <div className="task-detail-repo-head">
                           {group.provider === "github" || group.provider === "gitlab" || group.provider.startsWith("ext:") || group.provider.startsWith("node:") ? (
                             <RepositoryMark provider={group.provider} size={14} />
                           ) : (
@@ -2528,13 +2567,13 @@ export function TaskDetailView({
                               </span>
                             )}
                           </div>
-                        </div>
+                        </div>}
 
                         {group.items.length > 0 && (
                           <ul className="task-detail-repo-items">
                             {group.items.map((item) => {
                               const stateLabel = repoItemStateLabel(item);
-                              const itemLabel = item.title || codeItemKindLabel(item.itemKind);
+                              const itemLabel = (tabbed && item.numberTag ? group.address : item.title) || codeItemKindLabel(item.itemKind);
                               return (
                                 <li
                                   key={item.link.id}
@@ -2575,6 +2614,7 @@ export function TaskDetailView({
                                     </span>
                                   )}
                                   <div className="flex shrink-0 items-center gap-1.5">
+                                    {tabbed && <span className="text-meta text-ink-2">{codeItemKindLabel(item.itemKind)}{stateLabel ? "" : ` · ${linkRoleLabel(item.link.role)}`}</span>}
                                     {stateLabel && (
                                       <span className="tasks-core-pill" data-tone={item.stateTone}>
                                         {stateLabel}
@@ -2681,7 +2721,7 @@ export function TaskDetailView({
                       </div>
                     ))}
 
-                    {canWrite && (
+                    {canWrite && !tabbed && (
                       <form
                         noValidate
                         onSubmit={submitQuickRepoLink}
@@ -2997,35 +3037,36 @@ export function TaskDetailView({
             )}
             brief={hasBriefSection && (
               <section className="tasks-core-section flex flex-col gap-3" data-testid="task-brief-section">
-                <div className="tasks-core-section-heading">
-                  <span className="inline-flex items-center gap-2">
-                    <span>{t(tabbed ? "tasks-core.brief_criteria" : "tasks-core.section_brief")}</span>
-                    {criteria.length > 0 && (
-                      <span
-                        className="tasks-core-pill tabular-nums"
-                        data-tone={criteriaMetCount === criteriaActiveTotal ? "green" : "muted"}
-                        data-testid="task-criteria-progress"
-                      >
-                        {t("tasks-core.criteria_progress", { met: criteriaMetCount, total: criteriaActiveTotal })}
-                      </span>
-                    )}
-                  </span>
-                  {task.brief?.expect_minutes ? (
-                    <span className="font-normal text-ink-3">
-                      {t("tasks-core.brief_expect")}: {t("tasks-core.brief_expect_minutes", { minutes: task.brief.expect_minutes })}
+                {!tabbed && (
+                  <div className="tasks-core-section-heading">
+                    <span className="inline-flex items-center gap-2">
+                      <span>{t("tasks-core.section_brief")}</span>
+                      {criteria.length > 0 && (
+                        <span
+                          className="tasks-core-pill tabular-nums"
+                          data-tone={criteriaMetCount === criteriaActiveTotal ? "green" : "muted"}
+                          data-testid="task-criteria-progress"
+                        >
+                          {t("tasks-core.criteria_progress", { met: criteriaMetCount, total: criteriaActiveTotal })}
+                        </span>
+                      )}
                     </span>
-                  ) : null}
-                </div>
-
+                    {task.brief?.expect_minutes ? (
+                      <span className="font-normal text-ink-3">
+                        {t("tasks-core.brief_expect")}: {t("tasks-core.brief_expect_minutes", { minutes: task.brief.expect_minutes })}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
                 {showBriefGoal && task.brief?.goal && (
                   <div className="flex flex-col gap-0.5" data-testid="task-brief-goal">
-                    <span className="text-submeta font-medium text-ink-3">{t("tasks-core.brief_goal")}</span>
+                    <span className={tabbed ? "tasks-core-section-heading" : "text-submeta font-medium text-ink-3"}>{t("tasks-core.brief_goal")}</span>
                     <p className="text-meta text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{task.brief.goal}</p>
                   </div>
                 )}
 
                 {outOfBounds.length > 0 && (
-                  <div className={cx("flex flex-col gap-0.5", tabbed && "order-1")}>
+                  <div className={cx("flex flex-col gap-0.5", tabbed && "order-1 text-ink-2")}>
                     <span className="text-submeta font-medium text-ink-3">{t("tasks-core.brief_out_of_bounds")}</span>
                     <ul className="list-disc pl-4 text-tree-row text-ink-2">
                       {outOfBounds.map((item, idx) => (
@@ -3037,12 +3078,12 @@ export function TaskDetailView({
 
                 {criteria.length > 0 && (
                   <div className="flex flex-col gap-1.5">
-                    {!tabbed && <span className="text-submeta font-medium text-ink-3">{t("tasks-core.brief_criteria")}</span>}
+                    <span className={tabbed ? "tasks-core-section-heading" : "text-submeta font-medium text-ink-3"}>{t("tasks-core.brief_criteria")}</span>
                     <ul className="tasks-core-criteria-list" data-testid="task-criteria-list">
                       {criteria.map((c, idx) => (
                         <li key={idx} className="tasks-core-criteria-item">
                           <div className="tasks-core-criteria-head">
-                            {tabbed && c.state === "met" && <Icon name="check" size={14} className="mt-1 shrink-0 text-green" />}
+                            {tabbed && <span className="task-criterion-number">{String(idx + 1).padStart(2, "0")}</span>}
                             <span className="min-w-0 flex-1 text-meta text-ink [overflow-wrap:anywhere]">{c.criterion}</span>
                             <span className="tasks-core-pill" data-tone={criterionStateTone(c.state)}>
                               {criterionStateLabel(c.state)}
@@ -3084,10 +3125,10 @@ export function TaskDetailView({
             agents={task.agents.length > 0 && (
               <section className="tasks-core-section flex flex-col gap-2" data-testid="task-agents-section">
                 <div className="tasks-core-section-heading">
-                  <span>{t("tasks-core.section_agents")}</span>
-                  <span className="font-normal text-ink-3 tabular-nums">
+                  <span>{t(tabbed ? "tasks-core.execution_agents" : "tasks-core.section_agents")}</span>
+                  {!tabbed && <span className="font-normal text-ink-3 tabular-nums">
                     {t("tasks-core.agent_count", { count: task.agents.length })}
-                  </span>
+                  </span>}
                 </div>
 
                 {activeAgents.length > 0 && (
@@ -3265,7 +3306,7 @@ export function TaskDetailView({
             decisions={(decisions.length > 0 || decisionFormOpen) && (
               <section className="tasks-core-section flex flex-col gap-2" data-testid="task-decisions-section">
                 <div className="tasks-core-section-heading">
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className={tabbed && decisions.length ? "sr-only" : "inline-flex items-center gap-1.5"}>
                     <span>{t("tasks-core.section_decisions")}</span>
                     {decisions.length > 0 && (
                       <span className="font-normal text-ink-3 tabular-nums" data-testid="task-decisions-count">
@@ -3420,6 +3461,7 @@ export function TaskDetailView({
                 <div className="tasks-core-section-heading">
                   <span className="inline-flex items-center gap-2">
                     <span>{t("tasks-core.section_notes")}</span>
+                    {tabbed && notesToggle}
                     {(savingNotes || notesSaved) && (
                       <span
                         data-testid="task-notes-status"
@@ -3514,31 +3556,11 @@ export function TaskDetailView({
                       data-collapsed={notesOverflow && !notesExpanded ? "true" : "false"}
                     >
                       <Markdown text={task.notes ?? ""} small lineBreaks />
-                      {notesOverflow && !notesExpanded && (
+                      {!tabbed && notesOverflow && !notesExpanded && (
                         <div className="task-detail-notes-fade" aria-hidden="true" />
                       )}
                     </div>
-                    {notesOverflow && (
-                      // ui-placement-ok: expands or collapses long markdown task notes
-                      <button
-                        type="button"
-                        data-testid="task-notes-toggle"
-                        aria-expanded={notesExpanded}
-                        aria-controls={notesContentId}
-                        onClick={() => setNotesExpanded((v) => !v)}
-                        className="task-detail-notes-toggle"
-                      >
-                        <Icon
-                          name="chevron"
-                          size={12}
-                          stroke={2.2}
-                          className={cx("task-detail-notes-chevron", notesExpanded && "rotate-180")}
-                        />
-                        <span>
-                          {notesExpanded ? t("tasks-core.notes_collapse") : t("tasks-core.notes_expand")}
-                        </span>
-                      </button>
-                    )}
+                    {!tabbed && notesToggle}
                   </div>
                 ) : canWrite ? (
                   // ui-placement-ok: empty-state click-to-edit trigger for task notes
@@ -3579,27 +3601,27 @@ export function TaskDetailView({
                 owner={owner}
               />
             )}
-            quickAdd={hasQuickAddRow && (
-              <div className={cx("flex flex-wrap items-center gap-1.5 pt-1", tabbed && "empty:hidden")} data-testid="task-detail-quick-add">
-                {(!tabbed || detailTab === "sources") && links.length === 0 && boundRepositories.length === 0 && !linkFormOpen && (
+            quickAdd={!tabbed && hasQuickAddRow && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="task-detail-quick-add">
+                {links.length === 0 && boundRepositories.length === 0 && !linkFormOpen && (
                   // ui-placement-ok: progressive-disclosure quick-add trigger for external sources
                   <Button tone="quiet" size="sm" icon="plus" onClick={() => setLinkFormOpen(true)}>
                     {t("tasks-core.link_add_source")}
                   </Button>
                 )}
-                {(!tabbed || detailTab === "overview") && decisions.length === 0 && !decisionFormOpen && (
+                {decisions.length === 0 && !decisionFormOpen && (
                   // ui-placement-ok: progressive-disclosure quick-add trigger for decisions
                   <Button tone="quiet" size="sm" icon="plus" onClick={() => setDecisionFormOpen(true)}>
                     {t("tasks-core.decision_add")}
                   </Button>
                 )}
-                {(!tabbed || detailTab === "relations") && activeGates.length === 0 && !gateFormOpen && !terminal && (
+                {activeGates.length === 0 && !gateFormOpen && !terminal && (
                   // ui-placement-ok: progressive-disclosure quick-add trigger for blocking gates
                   <Button tone="quiet" size="sm" icon="plus" onClick={() => setGateFormOpen(true)}>
                     {t("tasks-core.gate_add")}
                   </Button>
                 )}
-                {(!tabbed || detailTab === "sources") && !task.external_run && !extRunFormOpen && (
+                {!task.external_run && !extRunFormOpen && (
                   // ui-placement-ok: progressive-disclosure quick-add trigger for external run
                   <Button tone="quiet" size="sm" icon="plus" onClick={openExternalRunEditor}>
                     {t("tasks-core.external_run_edit")}
@@ -3634,7 +3656,7 @@ export function TaskDetailView({
                 </ul>
               </DisclosureSection>
             )}
-            events={events.length > 0 && (
+            events={(!tabbed || !showProgressTimeline || progress?.count === 0) && events.length > 0 && (
               <section className="tasks-core-section flex flex-col gap-1.5" data-testid="task-timeline-section">
                 <div className="tasks-core-section-heading">
                   <span>{t("tasks-core.section_timeline")}</span>

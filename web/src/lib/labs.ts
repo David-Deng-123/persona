@@ -125,28 +125,11 @@ export function sidebarKeepPlace(): boolean {
 }
 
 export function writeSidebarKeepPlace(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(SIDEBAR_KEEP_PLACE_KEY);
-    else localStorage.setItem(SIDEBAR_KEEP_PLACE_KEY, raw);
-    if (localStorage.getItem(SIDEBAR_KEEP_PLACE_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  sidebarKeepPlaceListeners.forEach((l) => l());
-  return true;
+  return storePreference(SIDEBAR_KEEP_PLACE_KEY, on ? "1" : null, sidebarKeepPlaceListeners);
 }
 
-export function subscribeSidebarKeepPlace(l: () => void): () => void {
-  sidebarKeepPlaceListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === SIDEBAR_KEEP_PLACE_KEY) l();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    sidebarKeepPlaceListeners.delete(l);
-    window.removeEventListener("storage", storage);
-  };
+export function subscribeSidebarKeepPlace(listener: () => void): () => void {
+  return subscribePreference(SIDEBAR_KEEP_PLACE_KEY, sidebarKeepPlaceListeners, () => listener());
 }
 
 export const VERIFY_DRAWER_KEY = "persona.labs.verify_drawer";
@@ -198,28 +181,11 @@ export function reviewReportLab(): boolean {
 }
 
 export function writeReviewReportLab(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(REVIEW_REPORT_KEY);
-    else localStorage.setItem(REVIEW_REPORT_KEY, raw);
-    if (localStorage.getItem(REVIEW_REPORT_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  reviewReportListeners.forEach((l) => l());
-  return true;
+  return storePreference(REVIEW_REPORT_KEY, on ? "1" : null, reviewReportListeners);
 }
 
-export function subscribeReviewReportLab(l: () => void): () => void {
-  reviewReportListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === REVIEW_REPORT_KEY) l();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    reviewReportListeners.delete(l);
-    window.removeEventListener("storage", storage);
-  };
+export function subscribeReviewReportLab(listener: () => void): () => void {
+  return subscribePreference(REVIEW_REPORT_KEY, reviewReportListeners, () => listener());
 }
 
 export const TODO_DETAIL_LAYOUT_KEY = "persona.labs.todo_detail_layout";
@@ -290,28 +256,11 @@ export function graphNarrowLab(): boolean {
 }
 
 export function writeGraphNarrowLab(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(GRAPH_NARROW_KEY);
-    else localStorage.setItem(GRAPH_NARROW_KEY, raw);
-    if (localStorage.getItem(GRAPH_NARROW_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  graphNarrowListeners.forEach((l) => l());
-  return true;
+  return storePreference(GRAPH_NARROW_KEY, on ? "1" : null, graphNarrowListeners);
 }
 
-export function subscribeGraphNarrowLab(l: () => void): () => void {
-  graphNarrowListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === GRAPH_NARROW_KEY) l();
-  };
-  if (typeof window !== "undefined") window.addEventListener("storage", storage);
-  return () => {
-    graphNarrowListeners.delete(l);
-    if (typeof window !== "undefined") window.removeEventListener("storage", storage);
-  };
+export function subscribeGraphNarrowLab(listener: () => void): () => void {
+  return subscribePreference(GRAPH_NARROW_KEY, graphNarrowListeners, () => listener());
 }
 
 /** The lab's value for drawing, subscribing so a toggle redraws open graphs: `useGraphNarrowLab`. */

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
+import { parseCommentBlock } from "../../lib/comments";
 import { fetchTodoTimeline } from "../../lib/todo-timeline";
 import { onTodoReadsChanged } from "../../lib/todo-read-changes";
 import type { TodoRound, TodoTimelineEntry } from "../../lib/todo-view-wire";
@@ -106,7 +107,48 @@ type TimelineState =
   | { kind: "error" }
   | { kind: "ok"; rounds: TodoRound[] };
 
-export function TodoTimelineSection({ todoId, manager, updatedAt, onProgress }: TodoTimelineProps) {
+// A timeline can contain either the quoted composer block or an older flattened projection.
+// Require both a selection and a note so ordinary blockquotes keep their original wording.
+function selectionComment(text: string) {
+  const block = text.trim().replace(/\r\n/g, "\n");
+  const flat = /^>?\s*Comment \d+\s*>\s*Selected text:\s*>\s*>\s*(.+?)\s+>\s*>\s*(.+)$/i.exec(block);
+  if (flat) return { body: flat[2], quote: flat[1] };
+  const raw = /^> ?Comment \d+\n/.test(block) ? block.replace(/^> ?/gm, "") : block;
+  if (!/^Comment \d+\nSelected text:\n/.test(raw)) return null;
+  const parsed = parseCommentBlock(raw);
+  return parsed?.comment?.body && parsed.text ? { body: parsed.comment.body, quote: parsed.text } : null;
+}
+
+function ProgressEntry({ entry, text, detail, agents, sessionTitle }: Pick<TodoTimelineProps, "agents" | "sessionTitle"> & {
+  entry: TodoTimelineEntry; text: string; detail?: string;
+}) {
+  const run = entry.actor.run ?? entry.run;
+  const linked = run && agents?.find(agent => agent.machine_id === run.machine_id && agent.session_id === run.session_id);
+  const name = run?.title?.trim() || entry.run?.title?.trim() || (run && sessionTitle?.(run.machine_id, run.session_id)?.trim()) ||
+    linked?.title?.trim() || entry.line?.args?.run;
+  const runLine = !entry.text && RUN_LINES.has(entry.line?.key ?? entry.type);
+  const actor = entry.actor.kind === "run" || runLine ? name || t("todo-timeline.agent") : actorText(entry);
+  const comment = selectionComment(text);
+  const action = runLine ? t(`todo-timeline.action_${entry.line?.key ?? entry.type}`) :
+    entry.type === "run" && !comment && !detail && text.length <= 32 && !text.includes("\n") ? text : null;
+  return (
+    <li data-testid="todo-timeline-entry" data-entry-type={entry.type} className="task-progress-row">
+      <span className="task-progress-dot" data-tone={entryIcon(entry)} aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="task-progress-head">
+          <strong data-testid="todo-timeline-actor">{actor}</strong>
+          {action && <span className="text-ink-2">{action}</span>}
+          <time dateTime={entry.at} title={formattedTime(entry.at, true)}>{formattedTime(entry.at)}</time>
+        </div>
+        {!action && <p>{comment?.body ?? text}</p>}
+        {comment && <blockquote>{comment.quote}</blockquote>}
+        {detail && <div className="mt-1 whitespace-pre-wrap text-meta text-ink-2">{detail}</div>}
+      </div>
+    </li>
+  );
+}
+
+export function TodoTimelineSection({ todoId, manager, updatedAt, onProgress, agents, sessionTitle }: TodoTimelineProps) {
   const [state, setState] = useState<TimelineState>({ kind: "loading" });
   const [expanded, setExpanded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -200,18 +242,19 @@ export function TodoTimelineSection({ todoId, manager, updatedAt, onProgress }: 
             const text = entryText(entry);
             const actor = shownActor(entry);
             const detail = [entry.question, entry.reason, entry.line?.args?.error].find((value) => value && value !== text);
+            if (vertical) return <ProgressEntry key={entry.id} entry={entry} text={text} detail={detail} agents={agents} sessionTitle={sessionTitle} />;
             return (
               <li
                 key={entry.id}
                 data-testid="todo-timeline-entry"
                 data-entry-type={entry.type}
-                className={vertical ? "task-progress-row flex min-w-0 items-start gap-3 py-2.5" : "flex min-w-0 items-start gap-3 border-t border-line/60 py-2.5 first:border-t-0"}
+                className="flex min-w-0 items-start gap-3 border-t border-line/60 py-2.5 first:border-t-0"
               >
-                {vertical ? <span className="task-progress-dot" data-tone={entryIcon(entry)} aria-hidden /> : <Icon
+                <Icon
                   name={entryIcon(entry)}
                   size={12}
                   className={cx("mt-1 shrink-0", entry.type === "run_failed" || entry.type === "interrupted" ? "text-orange" : "text-ink-3")}
-                />}
+                />
                 <div className="min-w-0 flex-1 break-words">
                   {/* The text keeps 12rem before it wraps under the actor, and a long actor truncates on its own line, so a
                       narrow detail pane never squeezes the text into a sliver beside the actor (#30201). */}

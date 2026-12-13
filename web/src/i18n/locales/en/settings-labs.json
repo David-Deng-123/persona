@@ -1,6 +1,6 @@
 {
   "task_tabs_title": "Tabs in task details",
-  "task_tabs_hint": "Keep the description at the top. Switch between the overview, progress, relationships and deliverables below it.",
+  "task_tabs_hint": "Keep the description at the top. Switch between an overview of the work and a progress timeline.",
   "task_tabs_scope": "This assistant on all your web browsers.",
   "task_tabs_activation": "Applies immediately to open tasks.",
   "task_tabs_rollback": "Turn it off to stack sections as before. Tasks and edits are kept.",

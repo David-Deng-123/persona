@@ -1,3 +1,4 @@
+import type { TodoAgent } from "../../lib/todos";
 import { onDemand } from "../../lib/on-demand";
 
 const todoTimeline = onDemand(() => import("./TodoTimeline"));
@@ -6,6 +7,8 @@ export interface TodoTimelineProps {
   todoId: string;
   manager?: string;
   updatedAt?: string;
+  agents?: readonly TodoAgent[];
+  sessionTitle?: (machine: string, session: string) => string | undefined;
   /** The task progress tab draws a vertical feed and shares its latest line with the wait notice. */
   onProgress?: (summary: { count: number; latest: string }) => void;
 }

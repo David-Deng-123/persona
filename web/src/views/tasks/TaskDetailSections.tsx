@@ -1,14 +1,16 @@
 import { useId, type ReactNode } from "react";
 import { t } from "../../i18n";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { TabPanel, Tabs } from "../../ui/Tabs";
 
-export type DetailTab = "overview" | "progress" | "relations" | "sources";
+export type DetailTab = "overview" | "progress";
 
 interface Sections {
   tab?: DetailTab;
   onTab: (tab: DetailTab) => void;
   progressCount: number;
-  sourceCount: number;
+  parent: boolean;
+  decisionCount: number;
   header: ReactNode;
   stage: ReactNode;
   progress: ReactNode;
@@ -19,7 +21,6 @@ interface Sections {
   sources: ReactNode;
   brief: ReactNode;
   agents: ReactNode;
-  deliveries: ReactNode;
   externalRun: ReactNode;
   decisions: ReactNode;
   notes: ReactNode;
@@ -41,6 +42,22 @@ export function TaskDetailSections(s: Sections) {
       {s.quickAdd}{s.relations}{s.history}{s.events}
     </div>
   );
+  const definition = (s.brief || s.decisions) && (
+    <div className="task-overview-panel task-definition">
+      {s.brief}
+      {s.decisionCount ? (
+        <DisclosureSection header={t("tasks-core.section_decisions") + " · " + s.decisionCount}
+          headerClassName="inline-flex items-center gap-2 text-meta text-ink-2">
+          {s.decisions}
+        </DisclosureSection>
+      ) : s.decisions}
+    </div>
+  );
+  const work = (s.agents || s.sources || s.externalRun) && <>
+    {s.agents}
+    {s.sources}
+    {s.externalRun}
+  </>;
   return (
     <div className="tasks-core-detail-body task-detail-tabs">
       {s.header}
@@ -49,16 +66,22 @@ export function TaskDetailSections(s: Sections) {
         items={[
           { id: "overview", label: t("tasks-core.tab_overview") },
           { id: "progress", label: t("tasks-core.tab_progress"), count: s.progressCount },
-          { id: "relations", label: t("tasks-core.tab_relations") },
-          { id: "sources", label: t("tasks-core.tab_sources"), count: s.sourceCount },
         ]}
       />
       <TabPanel idBase={idBase} id="overview" hidden={s.tab !== "overview"}>
-        <div className="task-detail-columns">
-          {s.brief || <p className="text-meta text-ink-3">{t("tasks-core.no_criteria")}</p>}
-          {(s.agents || s.deliveries) && <div className="flex min-w-0 flex-col gap-4">{s.agents}{s.deliveries}</div>}
+        <div className="task-overview-hints">
+          {s.blockers}
+          {s.communication}
         </div>
-        {s.decisions}
+        <div className="task-detail-columns">
+          {s.relations}
+          {!s.parent && definition}
+          {(work || (s.parent && definition)) && <div className="task-overview-side">
+            {s.parent && definition}
+            {work}
+          </div>}
+        </div>
+        {s.blocks}
         {s.images}
       </TabPanel>
       <TabPanel idBase={idBase} id="progress" hidden={s.tab !== "progress"}>
@@ -69,17 +92,6 @@ export function TaskDetailSections(s: Sections) {
         {s.history}
         {!s.stage && !s.wait && !s.events && !s.history && <p className="task-progress-empty text-meta text-ink-3">{t("tasks-core.no_progress")}</p>}
       </TabPanel>
-      <TabPanel idBase={idBase} id="relations" hidden={s.tab !== "relations"}>
-        {s.blockers}
-        {s.blocks}
-        {s.relations}
-        {s.communication}
-      </TabPanel>
-      <TabPanel idBase={idBase} id="sources" hidden={s.tab !== "sources"}>
-        {s.sources || <p className="text-meta text-ink-3">{t("tasks-core.no_sources")}</p>}
-        {s.externalRun}
-      </TabPanel>
-      {s.quickAdd}
     </div>
   );
 }

@@ -63,4 +63,10 @@ func TestTaskDetailTabsSettings(t *testing.T) {
 	request(http.MethodPut, manager, `{"notes":"Updated notes"}`, http.StatusOK, "false", false)
 	s = assistant.New(opts)
 	request(http.MethodGet, manager, "", http.StatusOK, "false", false)
+	const reset = `{"task_detail_tabs":null,"expected_ui_labs":{"task_detail_tabs":false}}`
+	request(http.MethodPut, manager, `{"task_detail_tabs":null}`, http.StatusOK, "false", false)
+	request(http.MethodPut, manager, `{"expected_ui_labs":{"task_detail_tabs":false}}`, http.StatusOK, "false", false)
+	request(http.MethodPut, "", reset, http.StatusBadRequest, "", false)
+	request(http.MethodPut, manager, reset, http.StatusOK, "null", true)
+	request(http.MethodPut, manager, reset, http.StatusConflict, "", false)
 }

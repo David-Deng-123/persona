@@ -3762,13 +3762,14 @@ task's conversation side by side, so reading and answering the Agent needs no tr
   `nav-preview` radius and shadow, no `title` attribute): the primary Agent's state chip, three lines of its latest
   words and computer · Agent · time. A row of a task no Agent worked on shows none.
 
-**Tabs in task details** (Web Labs, #31161) lets people check what they asked for and who is doing it without
-scrolling past the activity log. The trial starts off. When enabled, pending decisions stay above a framed, editable
-description. The shared Tabs row switches the space below it. Overview puts acceptance criteria beside linked Agents
-and up to three deliverables, stacking them in a narrow pane. Progress lists the latest activity first and omits a
-matching wait message while keeping the wake time. Its badge counts activity entries, falling back to lifecycle
-events when there is no activity. Relations keeps the existing task tools and communication disclosure. Deliverables
-and sources uses the existing grouped source count. Switching back restores the stacked layout and keeps edits.
+**Tabs in task details** (Web Labs, #31161) helps people follow a task without scrolling past its activity log.
+The trial starts off. Pending decisions and a framed, editable description remain above Overview and Progress.
+On Overview, a task with children leads with the subtask list and its completion segments. A leaf leads with
+its goal and numbered criteria. Agents and sources stay in separate panels, stacked on narrow panes. The
+breadcrumb leads back to the parent. More opens individual orchestration tools. Only active blockers and
+communication grants get hints. Progress lists recent activity first, with the author above longer text and
+selected passages below comments. A matching wait reason appears once. Its badge counts activity entries,
+falling back to lifecycle events when activity is absent. Switching off restores the original layout and keeps edits.
 
 ### Smart Categories on Web To-dos
 

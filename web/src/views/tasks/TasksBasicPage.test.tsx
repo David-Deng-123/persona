@@ -1277,7 +1277,7 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
         { id: "first", type: "instruction", at, actor: { kind: "owner" }, text: "Plan the release" },
         { id: "latest", type: "report", at, actor: { kind: "persona" }, text: match ? reason : "Tests passed" },
       ] }] });
-      return url.pathname.endsWith("/timeline") ? json({ events: [] }) : json(detail);
+      return url.pathname.endsWith("/timeline") ? json({ events: [{kind:"created",at}] }) : json(detail);
     }));
     act(() => root.render(<TaskDetailView taskId={detail.task.id} manager={manager} />));
     const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -1288,12 +1288,16 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
     await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     expect(tab("progress")?.textContent).toContain("2");
-    expect(host.querySelectorAll('[role="tablist"] > [role="tab"]')).toHaveLength(4);
+    expect(host.querySelectorAll('[role="tablist"] > [role="tab"]')).toHaveLength(2);
     expect(host.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
     expect(byId("task-notes-section")!.compareDocumentPosition(tab("overview")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(byId("task-ask-card")!.closest('[role="tabpanel"]')).toBeNull();
-    expect(byId("task-detail-meta")!.querySelector("a")?.href).toBe(detail.links[0].url);
-    expect(byId("task-brief-section")!.parentElement?.contains(byId("task-agents-section"))).toBe(true);
+    expect(byId("task-links-section")!.querySelector<HTMLAnchorElement>("a[data-task-link-anchor]")?.href).toBe(detail.links[0].url);
+    expect(byId("task-brief-section")!.closest(".task-detail-columns")?.contains(byId("task-agents-section"))).toBe(true);
+    expect(byId("task-criteria-list")!.querySelector(".task-criterion-number")?.textContent).toBe("01");
+    expect(host.querySelector("[data-agent-communication-scopes]")).toBeNull();
+    expect(byId("task-timeline-section")).toBeNull();
+    expect(host.querySelector(".task-hint")).not.toBeNull();
     act(() => byId("task-notes-toggle")!.click());
     act(() => tab("progress").click());
     expect(byId("task-notes-toggle")?.getAttribute("aria-expanded")).toBe("true");
@@ -1301,9 +1305,7 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
     expect(byId("task-detail-wait-banner")).toBeNull();
     expect(byId("todo-timeline-entry")!.querySelector("svg")).toBeNull();
     expect(byId("todo-timeline-entry")!.textContent).toContain(match ? reason : "Tests passed");
-    act(() => tab("relations").click());
-    expect(byId("task-gates-section")!.closest('[role="tabpanel"]')?.hasAttribute("hidden")).toBe(false);
-    act(() => tab("sources").click());
+    act(() => tab("overview").click());
     expect(byId("task-links-section")!.closest('[role="tabpanel"]')?.hasAttribute("hidden")).toBe(false);
     expect(byId("task-ask-card")!.querySelector("button")).not.toBeNull();
     act(() => byId("task-notes-edit-btn")!.click());
