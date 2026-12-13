@@ -32,16 +32,15 @@ func protected(key string) bool {
 	return sensitive(key)
 }
 
-// Older hubs expose nullable UI overrides alongside the effective boolean Labs.
-// Only offer a key if it was present in the profile we actually read.
+// Only classify Labs advertised by the assistant profile. Browser preferences stay local.
 func labGroup(key string) string {
 	switch key {
-	case "code_projects", "review_report", "sidebar_keep_place", "sidebar_main_tasks", "todo_detail_layout", "verify_drawer", "rpg_role_icons":
+	case "focused_directions":
 		return "UI"
 	case "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b":
 		return "Visual answers"
 	case "work_guide", "agents_highlights", "timeline_highlights", "readable_work_rows", "collaboration_roles",
-		"worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav", "main_context_menu":
+		"worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav":
 		return "Assistant"
 	case "tasks_kernel", "settings_v2", "todos_v2", "integrations_v2":
 		return "Graduated"

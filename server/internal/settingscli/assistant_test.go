@@ -68,7 +68,7 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 		if r.Method != "GET" {
 			t.Error("unexpected write")
 		}
-		io.WriteString(w, `{"code_projects":null,"work_guide":true,"visual_answers_density":"auto","notes":"hello","minutes_days":7,"readonly_mode":"off","api_key":"fixture","nested":{"secret":"fixture"}}`)
+		io.WriteString(w, `{"focused_directions":null,"work_guide":true,"visual_answers_density":"auto","notes":"hello","minutes_days":7,"readonly_mode":"off","api_key":"fixture","nested":{"secret":"fixture"}}`)
 	})
 	for _, tc := range []struct{ args, want string }{
 		{"remote ls work --labs --bool-only --json", `"key":"work_guide"`},
@@ -77,9 +77,9 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 		{"get api_key", "[redacted]"}, {"get nested --json", "[redacted]"},
 		{"set minutes_days 15", "7 -> 15"},
 		{"set notes --json -- --apply", `"after":"--apply"`}, {"set notes hello --json", `"applied":false`},
-		{"enable code_projects --json", `"expected_ui_labs":{"code_projects":null}`},
+		{"enable focused_directions --json", `"expected_ui_labs":{"focused_directions":null}`},
 		{"disable assistant.work_guide --json", `"expected_work_guide":true`},
-		{"unset code_projects --json", `"after":null`},
+		{"unset focused_directions --json", `"after":null`},
 		{"set labs.visual_answers_density compact", `"expected_visual_answers_density":"auto"`},
 	} {
 		got, err := run(strings.Fields(tc.args)...)
@@ -87,7 +87,7 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 			t.Errorf("%s: %q %v", tc.args, got, err)
 		}
 	}
-	for _, args := range []string{"enable missing", "disable notes", "set minutes_days bad", "unset work_guide", "set work_guide maybe", "set visual_answers_density wrong", "set nested true", "ls"} {
+	for _, args := range []string{"enable missing", "enable labs.code_projects", "enable main_context_menu", "disable notes", "set minutes_days bad", "unset work_guide", "set work_guide maybe", "set visual_answers_density wrong", "set nested true", "ls"} {
 		if _, err := run(append(strings.Fields(args), "--apply")...); err == nil {
 			t.Errorf("accepted %s", args)
 		}
@@ -97,8 +97,9 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 func TestSettingsApply(t *testing.T) {
 	for _, tc := range []struct{ args, initial, patch, saved, wantError string }{
 		{"enable labs.work_guide", `"work_guide":false`, `{"expected_work_guide":false,"work_guide":true}`, `{"work_guide":true}`, ""},
-		{"unset review_report", `"review_report":true`, `{"expected_ui_labs":{"review_report":true},"review_report":null}`, `{"review_report":null}`, ""},
-		{"unset review_report", `"review_report":true`, `{"expected_ui_labs":{"review_report":true},"review_report":null}`, `{}`, "mismatch"},
+		{"enable labs.focused_directions", `"focused_directions":null`, `{"expected_ui_labs":{"focused_directions":null},"focused_directions":true}`, `{"focused_directions":true}`, ""},
+		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{"focused_directions":null}`, ""},
+		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{}`, "mismatch"},
 		{"disable work_guide", `"work_guide":true`, `{"expected_work_guide":true,"work_guide":false}`, `{"work_guide":true}`, "mismatch"},
 		{"set work_guide true", `"work_guide":false`, `{"expected_work_guide":false,"work_guide":true}`, "", "409"},
 	} {
