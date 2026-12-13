@@ -1,4 +1,9 @@
 {
+  "task_tabs_title": "任务详情分标签显示",
+  "task_tabs_hint": "任务说明固定在内容顶部，下方可切换概览、进展时间轴、关系与编排、交付与来源。",
+  "task_tabs_scope": "此助手的所有网页端。",
+  "task_tabs_activation": "立即生效，已打开的任务也会更新。",
+  "task_tabs_rollback": "关闭后恢复纵向排列。任务和编辑内容都会保留。",
   "todo_detail_area": "待办",
   "todo_detail_title": "新版待办详情",
   "todo_detail_hint": "在顶部查看日期和优先级，快速打开 Agent 对话和任务指令。",

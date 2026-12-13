@@ -6,7 +6,7 @@ const defaults = { webgl: true, localOutput: false };
 describe("the Labs catalog", () => {
   it("offers supported experiments and ignores retired flags even when false", () => {
     expect(visibleLabs({})).toEqual(["terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID]);
-    const profile = { todos_v2: false, tasks_kernel: false, integrations_v2: false, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, settings_v2: false };
+    const profile = { todos_v2: false, tasks_kernel: false, integrations_v2: false, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, task_detail_tabs: null, settings_v2: false };
     expect(visibleLabs(profile)).toEqual(LABS_CATALOG);
     expect(visibleLabs(profile)).not.toContain("todos_v2");
     expect(visibleLabs(profile)).not.toContain("tasks_kernel");

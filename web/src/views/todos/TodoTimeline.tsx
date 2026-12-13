@@ -5,6 +5,7 @@ import { onTodoReadsChanged } from "../../lib/todo-read-changes";
 import type { TodoRound, TodoTimelineEntry } from "../../lib/todo-view-wire";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import type { TodoTimelineProps } from "./TodoTimelineLazy";
 
 const RECENT_COUNT = 4;
 const KNOWN_TYPES: readonly TodoTimelineEntry["type"][] = [
@@ -105,7 +106,7 @@ type TimelineState =
   | { kind: "error" }
   | { kind: "ok"; rounds: TodoRound[] };
 
-export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: string; manager?: string; updatedAt?: string }) {
+export function TodoTimelineSection({ todoId, manager, updatedAt, onProgress }: TodoTimelineProps) {
   const [state, setState] = useState<TimelineState>({ kind: "loading" });
   const [expanded, setExpanded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -148,16 +149,24 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
   }, [todoId, manager, updatedAt, retryCount, readRevision, selectionKey]);
 
   const entries = useMemo(() => state.kind === "ok" ? state.rounds.flatMap(roundEntries) : [], [state]);
-  const hasMore = entries.length > RECENT_COUNT;
-  const shown = expanded ? entries : entries.slice(-RECENT_COUNT);
+  const vertical = !!onProgress;
+  const latest = vertical ? entries.at(-1) : undefined;
+  const latestText = latest ? entryText(latest) : "";
+  useEffect(() => {
+    if (state.kind !== "loading") onProgress?.({ count: entries.length, latest: latestText });
+  }, [onProgress, entries.length, latestText, state.kind]);
+  const limit = vertical ? 10 : RECENT_COUNT;
+  const hasMore = entries.length > limit;
+  const recent = expanded ? entries : entries.slice(-limit);
+  const shown = vertical ? [...recent].reverse() : recent;
 
   if (state.kind === "loading" || state.kind === "unsupported" || (state.kind === "ok" && entries.length === 0)) return null;
 
   return (
-    <section data-testid="todo-timeline" aria-label={t("todo-timeline.title")} className="mt-6 rounded-control border border-line bg-canvas">
-      <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2">
+    <section data-testid="todo-timeline" aria-label={t("todo-timeline.title")} className={vertical ? "task-progress" : "mt-6 rounded-control border border-line bg-canvas"}>
+      {(!vertical || hasMore) && <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2">
         <h2 className="flex min-w-0 items-center gap-2 text-label font-medium text-ink-2">
-          <Icon name="activity" size={12} className="shrink-0 text-ink-3" />
+          {!vertical && <Icon name="activity" size={12} className="shrink-0 text-ink-3" />}
           <span>{t("todo-timeline.title")}</span>
         </h2>
         {hasMore && (
@@ -172,7 +181,7 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
             {t(expanded ? "todo-timeline.show_less" : "todo-timeline.show_more")}
           </button>
         )}
-      </div>
+      </div>}
       {state.kind === "error" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-meta text-ink-2">
           <span role="status">{t("todo-timeline.load_failed")}</span>
@@ -186,7 +195,7 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
           </button>
         </div>
       ) : (
-        <ol id="todo-timeline-list" className="border-t border-line px-3">
+        <ol id="todo-timeline-list" className={vertical ? "px-1" : "border-t border-line px-3"}>
           {shown.map((entry) => {
             const text = entryText(entry);
             const actor = shownActor(entry);
@@ -196,13 +205,13 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
                 key={entry.id}
                 data-testid="todo-timeline-entry"
                 data-entry-type={entry.type}
-                className="flex min-w-0 items-start gap-3 border-t border-line/60 py-2.5 first:border-t-0"
+                className={vertical ? "task-progress-row flex min-w-0 items-start gap-3 py-2.5" : "flex min-w-0 items-start gap-3 border-t border-line/60 py-2.5 first:border-t-0"}
               >
-                <Icon
+                {vertical ? <span className="task-progress-dot" data-tone={entryIcon(entry)} aria-hidden /> : <Icon
                   name={entryIcon(entry)}
                   size={12}
                   className={cx("mt-1 shrink-0", entry.type === "run_failed" || entry.type === "interrupted" ? "text-orange" : "text-ink-3")}
-                />
+                />}
                 <div className="min-w-0 flex-1 break-words">
                   {/* The text keeps 12rem before it wraps under the actor, and a long actor truncates on its own line, so a
                       narrow detail pane never squeezes the text into a sliver beside the actor (#30201). */}

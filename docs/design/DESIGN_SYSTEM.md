@@ -3762,6 +3762,14 @@ task's conversation side by side, so reading and answering the Agent needs no tr
   `nav-preview` radius and shadow, no `title` attribute): the primary Agent's state chip, three lines of its latest
   words and computer · Agent · time. A row of a task no Agent worked on shows none.
 
+**Tabs in task details** (Web Labs, #31161) lets people check what they asked for and who is doing it without
+scrolling past the activity log. The trial starts off. When enabled, pending decisions stay above a framed, editable
+description. The shared Tabs row switches the space below it. Overview puts acceptance criteria beside linked Agents
+and up to three deliverables, stacking them in a narrow pane. Progress lists the latest activity first and omits a
+matching wait message while keeping the wake time. Its badge counts activity entries, falling back to lifecycle
+events when there is no activity. Relations keeps the existing task tools and communication disclosure. Deliverables
+and sources uses the existing grouped source count. Switching back restores the stacked layout and keeps edits.
+
 ### Smart Categories on Web To-dos
 
 Smart Categories (#21001) serve people organizing to-dos that span several areas of their life. An empty category list

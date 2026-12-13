@@ -1,4 +1,9 @@
 {
+  "task_tabs_title": "タスクの詳細をタブで表示",
+  "task_tabs_hint": "説明を先頭に表示し、その下で概要、進捗、関連タスク、成果物を切り替えられます。",
+  "task_tabs_scope": "このアシスタントを使うすべてのブラウザ。",
+  "task_tabs_activation": "開いているタスクにもすぐに反映されます。",
+  "task_tabs_rollback": "オフにすると元の縦並びに戻ります。タスクと編集内容は保持されます。",
   "todo_detail_area": "やること",
   "todo_detail_title": "新しい詳細画面",
   "todo_detail_hint": "期日と優先度を上部で確認し、エージェントとの会話や作業の指示をすぐに開けます。",

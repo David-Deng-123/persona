@@ -925,3 +925,100 @@
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
+
+/* Opt-in task tabs. The pane can shrink independently of the browser when chat opens. */
+.tasks-core-detail-body.task-detail-tabs {
+  max-width: 68rem;
+  gap: 16px;
+}
+
+.task-detail-tabs .task-detail-spec {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.task-detail-spec .task-detail-notes-content[data-collapsed="true"] {
+  max-height: calc(6rem * var(--text-scale, 1));
+}
+
+.task-detail-spec .task-detail-notes-fade {
+  background: linear-gradient(transparent, var(--surface));
+}
+
+.task-detail-tabs > [role="tabpanel"]:not([hidden]),
+.task-detail-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.task-detail-tabs .tasks-core-section-heading {
+  color: var(--ink-2);
+  font-size: var(--text-label);
+}
+
+.task-detail-columns .tasks-core-section,
+.task-detail-tabs > [role="tabpanel"] > .tasks-core-section:first-child {
+  border: 0;
+  padding-top: 0;
+}
+
+.task-detail-columns .task-detail-agent-row > div:first-child,
+.task-detail-columns .task-detail-agent-row > div:first-child > :last-child {
+  flex-basis: 100%;
+}
+
+.task-detail-tabs .task-progress ~ .task-progress-empty {
+  display: none;
+}
+
+@container (min-width: 42rem) {
+  .task-detail-columns:has(> :nth-child(2)) {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 3fr);
+  }
+}
+
+@container (max-width: 25rem) {
+  .task-detail-tabs > [data-tabs] [role="tablist"] {
+    gap: 8px;
+  }
+}
+
+.task-progress-dot {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-self: stretch;
+  flex-shrink: 0;
+  width: var(--mark-dot-sm);
+  color: var(--ink-3);
+}
+
+.task-progress-dot::before {
+  content: "";
+  position: absolute;
+  top: -0.625rem;
+  bottom: -0.625rem;
+  width: 1px;
+  background: var(--line);
+}
+
+.task-progress-row:first-child .task-progress-dot::before { top: 0.65em; }
+.task-progress-row:last-child .task-progress-dot::before { bottom: calc(100% - 0.65em); }
+.task-progress-row:first-child .task-progress-dot { color: var(--accent); }
+.task-progress-dot[data-tone="check"] { color: var(--green); }
+.task-progress-dot[data-tone="warning"] { color: var(--orange); }
+
+.task-progress-dot::after {
+  content: "";
+  position: relative;
+  width: var(--mark-dot-sm);
+  height: var(--mark-dot-sm);
+  margin-top: calc(0.65em - var(--mark-dot-sm) / 2);
+  background: currentColor;
+  border-radius: 50%;
+}

@@ -1,4 +1,13 @@
 {
+  "detail_tabs": "Task details",
+  "tab_overview": "Overview",
+  "tab_progress": "Progress timeline",
+  "tab_relations": "Relations & orchestration",
+  "tab_sources": "Deliverables & sources",
+  "deliverables": "Deliverables",
+  "no_progress": "No progress yet.",
+  "no_sources": "No deliverables or sources yet.",
+  "no_criteria": "No acceptance criteria yet.",
   "title": "Tasks",
   "filter_label": "Task filter",
   "filter_active": "Active",

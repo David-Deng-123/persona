@@ -56,10 +56,10 @@ export function resetTerminalRenderer(): LabWrite {
 }
 
 function storeTerminalRenderer(raw: "0" | "1" | null): LabWrite {
-  return storeTerminalPreference(TERMINAL_RENDERER_KEY, raw, listeners) ? { ok: true } : { ok: false, reason: "storage" };
+  return storePreference(TERMINAL_RENDERER_KEY, raw, listeners) ? { ok: true } : { ok: false, reason: "storage" };
 }
 
-function storeTerminalPreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
+export function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
   try {
     if (raw === null) localStorage.removeItem(key);
     else localStorage.setItem(key, raw);
@@ -73,10 +73,10 @@ function storeTerminalPreference(key: string, raw: string | null, subscribers: R
 
 /** Called when the choice may have changed: a write here, or another tab of this browser. */
 export function subscribeTerminalRenderer(listener: () => void): () => void {
-  return subscribeTerminalPreference(TERMINAL_RENDERER_KEY, listeners, listener);
+  return subscribePreference(TERMINAL_RENDERER_KEY, listeners, listener);
 }
 
-function subscribeTerminalPreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
+export function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
   subscribers.add(listener);
   const storage = (e: StorageEvent) => {
     if (e.key === null || e.key === key) listener(e);
@@ -101,11 +101,11 @@ export function terminalLocalOutputEnabled(): boolean {
 }
 
 export function writeTerminalLocalOutput(enabled: boolean): boolean {
-  return storeTerminalPreference(TERMINAL_LOCAL_OUTPUT_KEY, enabled ? "1" : null, terminalLocalOutputListeners);
+  return storePreference(TERMINAL_LOCAL_OUTPUT_KEY, enabled ? "1" : null, terminalLocalOutputListeners);
 }
 
 export function subscribeTerminalLocalOutput(listener: (enabled: boolean) => void): () => void {
-  return subscribeTerminalPreference(TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputListeners, (event) => {
+  return subscribePreference(TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputListeners, (event) => {
     // Storage events carry the historical change even if the tab sees both an off and an on after the fact.
     listener(event ? event.newValue === "1" : terminalLocalOutputEnabled());
   });
@@ -235,28 +235,11 @@ export function todoDetailLayout(): boolean {
 }
 
 export function writeTodoDetailLayout(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(TODO_DETAIL_LAYOUT_KEY);
-    else localStorage.setItem(TODO_DETAIL_LAYOUT_KEY, raw);
-    if (localStorage.getItem(TODO_DETAIL_LAYOUT_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  todoDetailLayoutListeners.forEach((listener) => listener());
-  return true;
+  return storePreference(TODO_DETAIL_LAYOUT_KEY, on ? "1" : null, todoDetailLayoutListeners);
 }
 
 export function subscribeTodoDetailLayout(listener: () => void): () => void {
-  todoDetailLayoutListeners.add(listener);
-  const storage = (event: StorageEvent) => {
-    if (event.key === null || event.key === TODO_DETAIL_LAYOUT_KEY) listener();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    todoDetailLayoutListeners.delete(listener);
-    window.removeEventListener("storage", storage);
-  };
+  return subscribePreference(TODO_DETAIL_LAYOUT_KEY, todoDetailLayoutListeners, () => listener());
 }
 
 export const SIDEBAR_DERIVED_NAV_KEY = "persona.labs.sidebar_derived_nav";
@@ -273,28 +256,11 @@ export function sidebarDerivedNav(): boolean {
 }
 
 export function writeSidebarDerivedNav(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(SIDEBAR_DERIVED_NAV_KEY);
-    else localStorage.setItem(SIDEBAR_DERIVED_NAV_KEY, raw);
-    if (localStorage.getItem(SIDEBAR_DERIVED_NAV_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  sidebarDerivedNavListeners.forEach((l) => l());
-  return true;
+  return storePreference(SIDEBAR_DERIVED_NAV_KEY, on ? "1" : null, sidebarDerivedNavListeners);
 }
 
-export function subscribeSidebarDerivedNav(l: () => void): () => void {
-  sidebarDerivedNavListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === SIDEBAR_DERIVED_NAV_KEY) l();
-  };
-  if (typeof window !== "undefined") window.addEventListener("storage", storage);
-  return () => {
-    sidebarDerivedNavListeners.delete(l);
-    if (typeof window !== "undefined") window.removeEventListener("storage", storage);
-  };
+export function subscribeSidebarDerivedNav(listener: () => void): () => void {
+  return subscribePreference(SIDEBAR_DERIVED_NAV_KEY, sidebarDerivedNavListeners, () => listener());
 }
 
 /** Whether the 3-tab Assistant sidebar & derived work navigation lab is enabled (#25221): follows the assistant when supported, or this browser otherwise. */
