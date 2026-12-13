@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/recordingcli"
 	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/settingscli"
+	"github.com/nwverse/persona/server/internal/todocli"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
@@ -91,6 +92,7 @@ func usageText() string {
                            also personad ext …, and personad plugin … as before)
 ` + nodecmd.SysmonUsage + `
 ` + outboxcli.Usage + `
+` + todocli.Usage + `
 ` + chatexport.Usage + `
 ` + recordingcli.Usage + `
 ` + agentsend.Usage + `
@@ -172,6 +174,8 @@ func main() {
 			break
 		}
 		err = usageError(versionUsage)
+	case "todo":
+		err = todocli.Run(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "outbox":
 		err = outboxcli.Run(ctx, os.Args[2:], os.Stdout)
 	case "agent":
