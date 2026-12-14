@@ -435,16 +435,16 @@ describe("the settings search's index", () => {
   it("lands every entry on something a page draws, and lists each once", { timeout: 20_000 }, () => {
     const { SEARCH_INDEX } = english;
     const literals = new Set(Array.from(sources.matchAll(/\b(?:anchor|data-settings-row|data-settings-group|id)="([^"]*)"/g), (match) => match[1]));
-    const labGroups = new Set(Array.from(read("./Labs.tsx").matchAll(/\bcard\([^,\n]+,[^,\n]+,[^,\n]+,\s*"([^"]+)"\)/g), (match) => match[1]));
     // anchors a page writes from a value: each one's source, and the values it takes
     const made: [RegExp, string, (rest: string) => boolean][] = [
-      [/^(.+-lab)$/, "data-settings-group={group}", (group) => labGroups.has(group)],
       [/^shortcut-(.+)$/, "anchor={`shortcut-${s.id}`}", (id) => [...SHORTCUTS, ...LOCAL_SHORTCUTS].some((s) => s.id === id)],
       [/^knowledge-(.+)$/, "anchor={`knowledge-${kind}`}", (kind) => kind === "messages" || kind === "docs"],
       [/^settings-(.+)$/, "tab: (id: AgentTab) => `settings-${id}`", (id) => ["claude", "codex", "agy", "omp", "grok"].includes(id)],
       [/^stale-todo-(after|brief-after|owner-after)-minutes$/, 'anchor={field.replaceAll("_", "-")}', () => true],
       [/^(.+)$/, "<PromptSlimRows", (anchor) => slimDrawn.has(anchor)],
       [/^triage-(.+)$/, 'anchor={`triage-${field.replaceAll("_", "-")}`}', (name) => triageFields.some((f) => f.replaceAll("_", "-") === name)],
+      // Labs' card(id, source, field, group) draws its last argument as the card's data-settings-group (#24346)
+      [/^(.+-lab)$/, "data-settings-group={group}", (group) => new RegExp(String.raw`\bcard\(.*, "${group}"\)\}`).test(sources)],
       [/^configuration-(.+)$/, "data-settings-row={`configuration-${doc.id}-${field.id}`}", (id) => id === `${TERMINAL_LABS_ID}-renderer` || `configuration-${id}` === terminalLocalOutputAnchor || id === "sidebar-derived-nav-derived_nav" || /^channel-routing-feishu-thread_(mode|idle_hours)$/.test(id) || id === "assistant-main-context-menu-main_context_menu" || id === "assistant-timeline-highlights-timeline_highlights" || id === "assistant-collaboration-roles-collaboration_roles" || id === "assistant-agents-highlights-agents_highlights" || id === "kb-topic-tree-topic_tree" || id === "assistant-worktree-build-cache-worktree_build_cache" || id === "assistant-health-strength-atlas-health_strength_atlas"],
     ];
     const drawn = (anchor: string) =>
