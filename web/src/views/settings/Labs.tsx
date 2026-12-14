@@ -236,7 +236,9 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
             <ConfigurationForm source={worktreeBuildCacheLabsSource(manager)} tocTitle={labTocTitle} />
           </div>
           <div key={`labs:assistant-main-context-menu:${manager}`} data-settings-group="main-context-menu-lab" className="mb-6">
-            <ConfigurationForm source={mainContextMenuLabsSource(manager)} tocTitle={labTocTitle} />
+            <ConfigurationForm source={mainContextMenuLabsSource(manager)} tocTitle={labTocTitle}
+              fieldBadge={newIds.includes("main_context_menu") ? { id: "main_context_menu", content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> } : undefined}
+            />
           </div>
           <div key={`labs:assistant-readable-work-rows:${manager}`} data-settings-group="readable-work-rows-lab" className="mb-6">
             <ConfigurationForm source={readableWorkRowsLabsSource(manager)} tocTitle={labTocTitle} />
