@@ -23,7 +23,8 @@ import { NARROW, useMedia } from "../lib/viewport";
 import { Dialog, Loading, Menu, type MenuItem, type ToastAction } from "../ui/atoms";
 import type { MenuAt } from "../ui/menu-model";
 import { t } from "../i18n";
-import { conversationMenuDeps, groupMainSidebarMenu, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
+import { groupMainSidebarMenu } from "./agent-menu-layout";
+import { conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
 import { ConversationDeleteConfirmation, conversationMenuItems } from "./ConversationMenuItems";
 import {
   applySidebarConversationMenuPlacements,
