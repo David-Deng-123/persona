@@ -59,6 +59,19 @@ func IsClaudeCmd(argv []string) bool {
 	return false
 }
 
+// AgentProgram identifies a terminal Agent by executable alone. A wrapper's arguments
+// and parent directories can name the very Agent it starts.
+func AgentProgram(name string) string {
+	name = strings.TrimSuffix(strings.ToLower(filepath.Base(name)), ".exe")
+	switch name {
+	case "agy":
+		return "agy"
+	case "trae-cli", "trae_cli":
+		return "traex"
+	}
+	return AgentOfCmd([]string{name})
+}
+
 // AgentOfCmd identifies the agent running from its command line argv, or "" when unrecognized.
 func AgentOfCmd(argv []string) string {
 	if IsClaudeCmd(argv) {

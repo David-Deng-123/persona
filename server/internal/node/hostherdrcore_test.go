@@ -885,3 +885,21 @@ func TestHerdrCoreCloseUnknown(t *testing.T) {
 		t.Errorf("herdr-core called: %v", tr)
 	}
 }
+
+func TestHerdrCorePaneProcessesBehindWrapper(t *testing.T) {
+	_, _, hc, _ := hcNode(t)
+	term := hcTerminal("t15", "", "", 11, "bwrap", hcCwd, "", "", "")
+	term["foreground"] = map[string]any{"pid": 11, "name": "bwrap", "argv": []string{"bwrap"}}
+	hc.setTerminals(term)
+	for _, cmd := range []string{"agy", "codex", "traex", "omp", "claude", "2.1.330"} {
+		h := &herdrCoreHost{c: &herdrcore.Client{Socket: hc.sock},
+			listProcs: func(context.Context) (map[int]proc, error) {
+				return map[int]proc{10: {cmd: "bash"}, 11: {ppid: 10, cmd: "bwrap"},
+					12: {ppid: 11, cmd: cmd}, 13: {ppid: 12, cmd: "node"}}, nil
+			}}
+		got, err := h.PaneProcesses(context.Background(), host.PaneRef{Kind: host.HerdrCore, ID: "t15"})
+		if err != nil || len(got) != 2 || got[0] != 12 || got[1] != 10 {
+			t.Errorf("%s: PaneProcesses = %v, %v, want [12 10]", cmd, got, err)
+		}
+	}
+}

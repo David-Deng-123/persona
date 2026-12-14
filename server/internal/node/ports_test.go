@@ -763,3 +763,31 @@ func TestScanPortsDropsAChangedCachedProcess(t *testing.T) {
 		t.Fatalf("the host was asked %d times, want 1 (the first process never changed)", got)
 	}
 }
+
+// Use the test process's real HTTP socket first as the Agent's, then as its dev server's.
+func TestScanListenersWrapperOnly(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses /proc to list sockets")
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	port := portOf(t, srv.URL)
+	const wrapper = 1 << 30
+	for _, cmd := range []string{"agy", "codex", "traex", "omp", "claude", "2.1.330"} {
+		for _, child := range []bool{false, true} {
+			agent, server := os.Getpid(), wrapper+1
+			if child {
+				agent, server = server, agent
+			}
+			procs := map[int]proc{
+				wrapper: {cmd: "bwrap"},
+				agent:   {ppid: wrapper, cmd: cmd},
+				server:  {ppid: agent, cmd: "node"},
+			}
+			found, err := scanListeners(context.Background(), procs, map[string][]int{"pane": {wrapper}}, nil, nil)
+			if err != nil || slices.ContainsFunc(found["pane"], func(l listener) bool { return l.port == port }) != child {
+				t.Errorf("%s child=%t: listeners = %v, %v", cmd, child, found, err)
+			}
+		}
+	}
+}
