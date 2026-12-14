@@ -564,6 +564,7 @@ MOVED = {
     "assistant_archived_mock": ("#25970", ()),  # MOCK_ASSISTANT_ARCHIVED: its help line stays out of mock_hub.py
     "screen_held_mock": ("#25941", ("_held_screen", "_held_after", "_held_card")),  # MOCK_SCREEN_HELD
     "quiet_run_mock": ("#21047", ()),  # MOCK_QUIET_RUN: its help line stays out of mock_hub.py
+    "schedule_outcomes_mock": ("#32067", ()),  # MOCK_SCHEDULE_OUTCOMES: the env read; apply_schedule_outcomes_mode stays in mock_hub.py
     "health_intake_mock": ("#13176", ("HEALTH_INTAKE_ENABLED", "HEALTH_INTAKE_LOCK", "HEALTH_INTAKE_ENTRIES",
                                       "health_intake_seed", "health_intake_snapshot", "health_intake_route")),
     "desktops_mock": ("#11053", ("DESKTOPS", "DESKTOP_LOG", "DESKTOP_LOCK", "desktop_registration", "desktops_state",
@@ -612,6 +613,8 @@ MOVED = {
     "usage_models_mock": ("#23284", ("MOCK_USAGE_MODELS",)),  # the env read; USAGE_MODELS stays in mock_hub.py
     "usage_today_mock": ("#23628", ("MOCK_PACE", "MOCK_USAGE_HOUR")),  # the env reads; USAGE_PACE / USAGE_HOUR stay in mock_hub.py
     "answered_via_mock": ("#22663", ()),  # MOCK_ANSWERED_VIA: its records and help line stay out of mock_hub.py
+    "model_roles_mock": ("#31065", ("MODEL_ROLES_FIXTURE", "model_roles_catalog")),  # MOCK_MODEL_ROLES
+    "sent_ledger_mock": ("#31065", ()),  # MOCK_AUTO_ALLOW card; the MOCK_SENT ledger routes stay in this module too
 }
 
 

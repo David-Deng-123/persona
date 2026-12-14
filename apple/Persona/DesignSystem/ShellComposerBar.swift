@@ -40,6 +40,9 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     /// What the voice button says to VoiceOver: what its tap does here (#9887 one button, `VoiceEntry.iconLabel`); nil,
     /// Voice Chat.
     var voiceLabel: String? = nil
+    /// The page holds the composer (a new conversation's start under way, #31254): dictation's ↑ keeps the words in the
+    /// draft and sends nothing (`sendDictated`).
+    var sendPaused = false
     /// What the model button says, ChatGPT's "6.1 Sol Medium": the model, then the effort (`SessionModes.composerTitle`);
     /// nil: no button. Its menu says what needs saying about the permission mode (Allow Everything), not the button (#1117).
     var modesTitle: SessionModes.ComposerTitle?
@@ -513,10 +516,11 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                            onFailure: focusOnFailure ? { focused.wrappedValue = true } : nil)
     }
 
-    /// ↑ on the bar, once the words are in the draft: sent as the card's send would, unless there is nothing to send
-    /// or the main conversation cannot take it yet (the draft waits, `gate`).
-    private func sendDictated() -> Bool {
-        guard gate == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments else { return false }
+    /// ↑ on the bar, once the words are in the draft: sent as the card's send would, unless there is nothing to send,
+    /// the page holds the composer (`sendPaused`) or the main conversation cannot take it yet (`gate`); the draft waits.
+    /// Not private: the page-hold tests call it on a bar (`StarterCallTests`).
+    func sendDictated() -> Bool {
+        guard DictationSend.sends(paused: sendPaused, gated: gate != nil, text: text, attachments: hasAttachments) else { return false }
         send()
         return true
     }
@@ -823,13 +827,16 @@ private struct ComposerModesSlot<Modes: View & Equatable>: View {
     let title: SessionModes.ComposerTitle
     let disclosure: Bool
     let modes: () -> Modes
+    #if os(iOS)
+    @Environment(\.composerPlacement) private var placement
+    #endif
 
     var body: some View {
-        let menu = ComposerModesMenu(title: title, disclosure: disclosure, items: modes())
         #if os(iOS)
-        MenuIsland(content: menu)
+        let compact = ComposerModelVariant(in: placement) == .compact
+        MenuIsland(content: ComposerModesMenu(title: title, disclosure: disclosure, items: modes(), compact: compact))
         #else
-        menu
+        ComposerModesMenu(title: title, disclosure: disclosure, items: modes())
         #endif
     }
 }
@@ -846,20 +853,40 @@ struct ComposerModesMenu<Items: View & Equatable>: View, Equatable {
     /// The button shows that the model itself can be changed here (`ShellComposerBar.modesDisclosure`).
     let disclosure: Bool
     let items: Items
-    @Environment(\.buiTheme) private var theme
+    var compact = false
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        guard a.title == b.title, a.disclosure == b.disclosure else { return false }
+        guard a.title == b.title, a.disclosure == b.disclosure, a.compact == b.compact else { return false }
         return a.items == b.items
     }
 
     var body: some View {
-        Menu { items } label: { label }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .accessibilityLabel("Model and thinking effort")
-            .accessibilityValue(title.spoken)
-            .accessibilityIdentifier("shell-composer-modes")
+        Menu { items } label: {
+            ComposerModelLabel(title: title, disclosure: disclosure, compact: compact)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model and thinking effort")
+        .accessibilityValue(title.spoken)
+        .accessibilityIdentifier("shell-composer-modes")
+    }
+}
+
+struct ComposerModelLabel: View {
+    let title: SessionModes.ComposerTitle
+    let disclosure: Bool
+    let compact: Bool
+    @Environment(\.buiTheme) private var theme
+
+    var body: some View {
+        if compact {
+            ThemedIcon(Theme.Icon.model)
+                .font(Theme.Font.bodyStrong)
+                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .contentShape(.circle)
+        } else {
+            label
+        }
     }
 
     /// The model button's face, ChatGPT's: the model in the text's ink, a little bold, then the effort in the quieter
@@ -901,6 +928,15 @@ struct ComposerModesMenu<Items: View & Equatable>: View, Equatable {
         .padding(.trailing, Theme.Space.xs)
         .scaledFrame(minHeight: Theme.Size.tapTarget)
         .contentShape(.capsule)
+    }
+}
+
+/// Whether ↑ on the dictation bar sends (`ShellComposerBar`'s): not while the page holds the composer (`sendPaused`, a new
+/// conversation's start under way, #31254) or the main conversation cannot answer yet (`gate`), and only with something
+/// to send. Not the bar's `canSend`: that was read before the words reached the draft. Not sent, the words stay there.
+nonisolated enum DictationSend {
+    static func sends(paused: Bool, gated: Bool, text: String, attachments: Bool) -> Bool {
+        !paused && !gated && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachments)
     }
 }
 

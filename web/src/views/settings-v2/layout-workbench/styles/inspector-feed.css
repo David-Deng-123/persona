@@ -709,6 +709,62 @@
   font-variant-numeric: tabular-nums;
 }
 
+.uil-indent-val {
+  min-width: 66px;
+}
+
+/* Scoped List Indentation Group (Editor & Inspector) */
+.uil-indent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.uil-indent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.uil-indent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.uil-indent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-height: 28px;
+}
+
+.uil-indent-row-label {
+  font-size: var(--text-label);
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.uil-indent-anchor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.uil-indent-hint {
+  margin: 0;
+  font-size: var(--text-submeta);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
 /* Linear 40px Flat Reorderable List */
 .uil-list-section {
   display: flex;
@@ -795,6 +851,96 @@
 
 .uil-inspector-side .uil-seg-compact .uil-seg-btn {
   padding: 0 5px;
+}
+
+.uil-linear-row-rich {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  min-height: 40px;
+  padding: 7px 14px 8px 8px;
+}
+
+.uil-inspector-side .uil-linear-row-rich {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  padding: 7px 8px 8px 4px;
+}
+
+.uil-feed-card .uil-linear-row-rich {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  height: auto;
+}
+
+.uil-linear-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.uil-linear-rich-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.uil-entry-reset-btn {
+  height: 22px;
+  padding: 0 6px;
+}
+
+.uil-entry-pres-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding-left: 26px;
+}
+
+.uil-inspector-side .uil-entry-pres-bar {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding-left: 20px;
+}
+
+.uil-entry-pres-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.uil-entry-pres-label {
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.uil-seg-wrap {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+@media (max-width: 40rem) {
+  .uil-entry-pres-bar {
+    padding-left: 20px;
+    gap: 5px 10px;
+  }
 }
 
 .uil-linear-row:last-child {

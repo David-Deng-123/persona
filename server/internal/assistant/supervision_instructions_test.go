@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestGoldenSupervisionInstructions(t *testing.T) {
@@ -424,9 +425,9 @@ func TestSupervisionPolicySizeBudget(t *testing.T) {
 	if pieces["supervision_instructions"] != len(prompts.RenderSupervisionInstructions()) {
 		t.Fatal("the new static fragment is not covered by the size ratchet")
 	}
-	verdict := decidePromptSizeUpdate(baseline, pieces)
-	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.baselineTotal, verdict.currentTotal)
-	if !verdict.accept {
+	verdict := testkit.DecidePromptSizeUpdate(baseline, pieces)
+	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.BaselineTotal, verdict.CurrentTotal)
+	if !verdict.Accept {
 		t.Fatal("moving the policy raised the total instruction budget")
 	}
 }
@@ -481,11 +482,8 @@ func TestLeaderStuckTargetHasItsPolicy(t *testing.T) {
 	s.todos.mu.Unlock()
 	cfg := s.settings(context.Background())
 	to := s.digestTo(context.Background(), cfg, superviseSignal{Todo: todo.ID, Kind: sigLeaderStuck})
-	if to != "lead1" {
-		t.Fatalf("digestTo(leader_stuck) = %q, want lead1", to)
-	}
-	if !strings.Contains(supervisionPolicy(supervisionrole.RoleLeader()), "- `leader_stuck`:") {
-		t.Fatalf("leader_stuck goes to %q (a leader), whose policy has no leader_stuck rule", to)
+	if to != cfg.Main || !strings.Contains(supervisionPolicy(supervisionrole.RoleMain()), "- `leader_stuck`:") {
+		t.Fatalf("leader_stuck must reach main with a matching policy, got %q", to)
 	}
 }
 

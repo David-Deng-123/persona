@@ -1,6 +1,7 @@
 package uiplacementsadapt_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -35,6 +36,7 @@ func TestPresentationBatchAdoptsOnlyConfirmedLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	current.EntryPresentation = true
 	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: "core/actions", ID: "core/item"}
 	adopt := func(revision assistantwire.UIPlacementRevision, leaf assistantwire.UIPlacementLeaf) assistantwire.UIPlacementOp {
 		return assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: revision, RecommendationDigest: rec.Digest,
@@ -68,7 +70,7 @@ func TestPresentationBatchAdoptsOnlyConfirmedLeaves(t *testing.T) {
 
 func TestClearPresentationPreservesUnknownFieldsByID(t *testing.T) {
 	rec := presentationCatalog()
-	current := uiplacementsadapt.Record{Stored: json.RawMessage(`{
+	current := uiplacementsadapt.Record{EntryPresentation: true, Stored: json.RawMessage(`{
 		"owner":{"kind":"hub_public","hub_scope":"example-hub","manager_id":"layout-manager"},"revision":"first",
 		"baseline":[{"scope":"global","region_id":"core/actions","entries":[{"id":"core/item","binding":{"hosts":["web"],"future":1},"visibility":"pinned","slot":"bottom","variant":"bar"}]}],
 		"overrides":[{"scope":"web:regular","region_id":"core/actions","variant":"dense","entries":[
@@ -96,6 +98,7 @@ func TestClearPresentationPreservesUnknownFieldsByID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plain.EntryPresentation = true
 	reset := patchLayout(t, plain, rec, "second",
 		assistantwire.UIPlacementOp{Op: "set_slot", Target: &target, Slot: "inline"},
 		assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: "more"}, clearSlot,
@@ -219,6 +222,50 @@ func patchLayout(t *testing.T, current uiplacementsadapt.Record, rec assistantwi
 	return updated
 }
 
+func TestIndentInheritsAcrossSheetsAndClearsOnlyTheLocalGrid(t *testing.T) {
+	const region = "core/actions"
+	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: region}
+	rec := assistantwire.UIPlacementRecommendation{
+		Digest: "preview", Baseline: []assistantwire.UIPlacementBucket{{Scope: "global", RegionID: region}},
+		IndentChoices: []assistantwire.UIPlacementIndentChoices{{
+			Scope: target.Scope, RegionID: region, MaxHeadingUnits: 4, DefaultHeadingUnits: 3,
+			MaxRowUnits: 8, DefaultRowUnits: 6, Anchors: []assistantwire.UIPlacementIndentAnchor{"disclosure", "dot"}, DefaultAnchor: "disclosure",
+		}},
+	}
+	current, err := uiplacementsadapt.Initialize(uiplacementsadapt.Record{}, presentationOwner(), "initial", []assistantwire.UIPlacementBucket{
+		{Scope: "global", RegionID: region, Indent: &assistantwire.UIPlacementIndent{HeadingUnits: new(1), RowUnits: new(2), Anchor: "disclosure"}},
+		{Scope: "regular", RegionID: region, Indent: &assistantwire.UIPlacementIndent{RowUnits: new(5)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.EntryPresentation = true
+	set := func(indent assistantwire.UIPlacementIndent) assistantwire.UIPlacementOp {
+		return assistantwire.UIPlacementOp{Op: "set_indent", Target: &target, Indent: &indent}
+	}
+	updated := patchLayout(t, current, rec, "edited", set(assistantwire.UIPlacementIndent{HeadingUnits: new(0)}), set(assistantwire.UIPlacementIndent{Anchor: "dot"}))
+	if got := updated.Receipt.Layout.Overrides[0].Indent; got == nil || got.RowUnits != nil {
+		t.Fatalf("materialized inherited row units: %+v", got)
+	}
+	check := func(record uiplacementsadapt.Record, scope assistantwire.UIPlacementScope, heading, row int, anchor assistantwire.UIPlacementIndentAnchor) {
+		t.Helper()
+		projectionFixture{Scope: scope, Projection: []assistantwire.UIPlacementBucket{{Scope: scope, RegionID: region,
+			Indent: &assistantwire.UIPlacementIndent{HeadingUnits: &heading, RowUnits: &row, Anchor: anchor},
+		}}}.check(t, record, rec)
+	}
+	check(updated, "web:regular", 0, 5, "dot")
+	check(updated, "web:compact", 1, 2, "disclosure")
+	updated.Stored = bytes.Replace(updated.Stored, []byte(`"anchor":"dot"`), []byte(`"anchor":"dot","future":true`), 1)
+	reset := patchLayout(t, updated, rec, "reset", assistantwire.UIPlacementOp{Op: "clear_override", Target: &target, Leaf: "indent"})
+	if !bytes.Contains(reset.Stored, []byte(`"future":true`)) || reset.Receipt.Layout.Overrides[0].Indent != nil {
+		t.Fatalf("lost a newer field or leaked an empty grid: %s", reset.Stored)
+	}
+	check(reset, "web:regular", 1, 5, "disclosure")
+	adopted := patchLayout(t, reset, rec, "adopted", assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: "reset", RecommendationDigest: rec.Digest,
+		Confirmed: []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "indent"}}})
+	check(adopted, "web:regular", 3, 6, "disclosure")
+}
+
 func TestEntryPresentationInheritsEachLeafAcrossSheets(t *testing.T) {
 	rec := presentationCatalog()
 	baseline := append(rec.Baseline, assistantwire.UIPlacementBucket{
@@ -244,6 +291,10 @@ func TestEntryPresentationInheritsEachLeafAcrossSheets(t *testing.T) {
 	}
 	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: "core/actions", ID: "core/item"}
 	updated := patchLayout(t, current, rec, "second", assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: "more"})
+	if entry := updated.Receipt.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "" || entry.Visibility != "more" {
+		t.Fatalf("legacy receipt exposed a presentation leaf: %+v", entry)
+	}
+	updated.EntryPresentation = true
 	for _, sample := range []struct {
 		scope      assistantwire.UIPlacementScope
 		slot       assistantwire.UIPlacementSlotID
@@ -260,7 +311,11 @@ func TestEntryPresentationInheritsEachLeafAcrossSheets(t *testing.T) {
 			Scope: sample.scope, RegionID: target.RegionID, Variant: "dense", Entries: []assistantwire.UIPlacementEntry{want},
 		}}}.check(t, updated, rec)
 	}
-	if entry := updated.Receipt.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "inline" {
+	state, err := uiplacementsadapt.Read(updated, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := state.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "inline" {
 		t.Fatalf("old write materialized or erased a leaf: %+v", entry)
 	}
 }
