@@ -9,6 +9,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/supervision"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -19,7 +20,6 @@ const (
 	supervisionDefer = "defer"
 )
 
-const supervisionTriageTimeout = 8 * time.Second
 const supervisionTriageSettingKey = "assistant.supervision_triage"
 
 func (v Settings) supervisionTriageOn() bool {
@@ -50,58 +50,6 @@ func supervisionTriageEligible(g superviseSignal) bool {
 	default:
 		return false
 	}
-}
-
-type supervisionTriageItem struct {
-	Number  int    `json:"number"`
-	Signal  string `json:"signal"`
-	Title   string `json:"title"`
-	Detail  string `json:"detail,omitempty"`
-	Minutes int    `json:"minutes,omitempty"`
-	Orphan  string `json:"orphan,omitempty"`
-}
-
-type supervisionTriageVerdict struct {
-	Number   int    `json:"number"`
-	Decision string `json:"decision"`
-	Reason   string `json:"reason"`
-}
-
-func triageSupervisionWith(ctx context.Context, m jsonModel, lang i18n.Lang, items []supervisionTriageItem) []supervisionTriageVerdict {
-	var reply struct {
-		Verdicts []supervisionTriageVerdict `json:"verdicts"`
-	}
-	input, _ := json.Marshal(items)
-	err := m.JSON(ctx, prompts.RenderSupervisionTriage(answerLanguage(string(lang))), string(input), &reply)
-	fallback := "assistant-briefing.supervision_triage_invalid"
-	if err != nil {
-		fallback = "assistant-briefing.supervision_triage_unavailable"
-	}
-	result := make([]supervisionTriageVerdict, len(items))
-	seen := make([]bool, len(items))
-	if err == nil {
-		for _, v := range reply.Verdicts {
-			i := v.Number - 1
-			if i < 0 || i >= len(items) {
-				continue
-			}
-			if seen[i] {
-				result[i] = supervisionTriageVerdict{}
-				continue
-			}
-			seen[i] = true
-			v.Reason = clip(oneLine(v.Reason), 180)
-			if (v.Decision == supervisionWake || v.Decision == supervisionDefer) && v.Reason != "" {
-				result[i] = v
-			}
-		}
-	}
-	for i := range result {
-		if result[i].Decision == "" {
-			result[i] = supervisionTriageVerdict{i + 1, supervisionDefer, i18n.T(lang, fallback)}
-		}
-	}
-	return result
 }
 
 func supervisionTriageID(g superviseSignal) string {
@@ -195,7 +143,7 @@ func (s *Service) supervisionVerdicts(ctx context.Context, recipient string, ent
 	if err != nil {
 		return nil, err
 	}
-	var items []supervisionTriageItem
+	var items supervision.TriageBatch
 	var rows []db.SupervisionTriageRow
 	for i, e := range entries {
 		id, eligible := index[i]
@@ -208,7 +156,7 @@ func (s *Service) supervisionVerdicts(ctx context.Context, recipient string, ent
 			kind = g.Report
 		}
 		title, detail := clip(oneLine(e.Title), 120), clip(oneLine(e.Detail), 240)
-		items = append(items, supervisionTriageItem{len(items) + 1, kind, title, detail, e.Minutes, e.Orphan})
+		items.Add(kind, title, detail, e.Minutes, e.Orphan)
 		rows = append(rows, db.SupervisionTriageRow{
 			ID: id, TodoID: g.Todo, Recipient: recipient, Signal: kind, SignalKey: g.Key, Title: title, Detail: detail,
 		})
@@ -217,9 +165,7 @@ func (s *Service) supervisionVerdicts(ctx context.Context, recipient string, ent
 		return verdicts, nil
 	}
 	lang := i18n.Resolve(s.hello(ctx).Locale)
-	modelCtx, cancel := context.WithTimeout(ctx, supervisionTriageTimeout)
-	decisions := triageSupervisionWith(modelCtx, s.models().PurposeModelFor("inbox.triage", "supervision_triage"), lang, items)
-	cancel()
+	decisions := items.Decide(ctx, s.models().PurposeModelFor("inbox.triage", "supervision_triage"), lang)
 	at := time.Now().UTC()
 	for i, v := range decisions {
 		rows[i].Decision, rows[i].Reason, rows[i].At = v.Decision, v.Reason, at

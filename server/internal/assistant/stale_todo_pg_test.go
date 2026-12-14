@@ -91,49 +91,30 @@ func TestStaleTodoPostgresDigestAndDedup(t *testing.T) {
 }
 
 func TestStaleTodoPostgresTriage(t *testing.T) {
-	ctx := t.Context()
-	database := todoTestDB(t)
+	ctx, database := t.Context(), todoTestDB(t)
 	s, f := newQuietServiceOn(t, database)
 	stopSupervisionTimers(s)
-	setSettings(t, s, func(v *Settings) {
-		v.Main = "conv1"
-		v.SupervisionTriage = new(true)
-	})
-	old := time.Now().UTC().Add(-30 * time.Hour)
-	const id = "todo_stale_triage"
-	if err := database.CreateTodo(ctx, db.TodoRow{ID: id, Title: "Check shipment", Origin: "conv1", CreatedAt: old, UpdatedAt: old}); err != nil {
-		t.Fatal(err)
-	}
-	reloadTodos(t, s)
+	setSettings(t, s, func(v *Settings) { v.Main, v.SupervisionTriage = "conv1", new(true) })
+	old := time.Now().Add(-30 * time.Hour)
+	task := Todo{ID: "todo_stale_triage", Title: "Check shipment", Origin: "conv1", CreatedAt: old, UpdatedAt: old}
+	installStaleTestTodo(s, task)
 	s.sweepStaleTodos(ctx, time.Now())
-	g := queuedStaleSignal(t, s, id)
-	// A fresh model request with no usable verdict must leave the item in the briefing.
+	g := queuedStaleSignal(t, s, task.ID)
 	dispatchSupervisionNow(t, s, g)
-	verdicts, err := database.SupervisionTriage(ctx, []string{supervisionTriageID(g)})
-	if err != nil || verdicts[supervisionTriageID(g)] != supervisionDefer {
-		t.Fatalf("missing durable deferral: %v, %v", verdicts, err)
+	dispatchSupervisionNow(t, s, g)
+	rows, err := database.DeferredSupervision(ctx, old, time.Now().Add(time.Second))
+	if err != nil || len(rows) != 1 || rows[0].TodoID != task.ID || rows[0].Signal != sigStaleTodo || rows[0].Decision != supervisionDefer {
+		t.Fatalf("expected one saved deferral after retry: %+v, %v", rows, err)
 	}
-	dispatchSupervisionNow(t, s, g)
 	if got := f.noticesTo("conv1"); len(got) != 0 {
 		t.Fatalf("deferred stale check woke main: %v", got)
 	}
-	rows, err := database.DeferredSupervision(ctx, old, time.Now().Add(time.Second))
-	if err != nil || len(rows) != 1 || rows[0].TodoID != id || rows[0].Signal != sigStaleTodo {
-		t.Fatalf("expected one briefing entry: %+v, %v", rows, err)
-	}
-}
 
-func TestStaleTodoPostgresTriageRechecksWake(t *testing.T) {
-	ctx := t.Context()
-	database := todoTestDB(t)
-	s, _ := newQuietServiceOn(t, database)
-	stopSupervisionTimers(s)
-	setSettings(t, s, func(v *Settings) { v.SupervisionTriage = new(true) })
-	at := time.Now().Add(-30 * time.Hour)
-	task := Todo{ID: "todo_triage_recheck", Title: "Review due today", CreatedAt: at, UpdatedAt: at}
+	// A saved wake for another to-do must yield to a newly scheduled reminder.
+	task.ID = "todo_triage_recheck"
 	installStaleTestTodo(s, task)
 	key, _, _ := staleTodoCandidate(task, time.Now(), defaultStaleTodoAfter)
-	g := superviseSignal{Todo: task.ID, Kind: sigStaleTodo, Key: key}
+	g = superviseSignal{Todo: task.ID, Kind: sigStaleTodo, Key: key}
 	row := db.SupervisionTriageRow{ID: supervisionTriageID(g), TodoID: task.ID, Signal: g.Kind, SignalKey: g.Key,
 		Recipient: "conv1", Decision: supervisionWake, Reason: "Time sensitive", At: time.Now()}
 	if _, err := database.SaveSupervisionTriage(ctx, []db.SupervisionTriageRow{row}); err != nil {
