@@ -507,7 +507,7 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 		agent := pids[0]
 		// A cached foreground group may contain only the wrapper. Resolve its
 		// nearest Agent each scan, without searching unrelated processes on the tty.
-		if lead, ok := procs[agent]; ok && host.AgentProgram(lead.cmd) == "" && !claudeVersionName(lead.cmd) {
+		if lead, ok := procs[agent]; ok && host.AgentProgram(lead.cmd) == "" && !host.ClaudeVersionName(lead.cmd) {
 			if children == nil {
 				children = procChildren(procs)
 			}

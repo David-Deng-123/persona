@@ -599,7 +599,7 @@ func (c *Client) PaneProcesses(ctx context.Context, pane string) ([]int, error) 
 // Prefer Claude Code's version name even over a wrapper named claude. Exact
 // executable matches outrank the older fuzzy Claude match.
 func agentRank(p Process) int {
-	if versionName(p.Name) {
+	if host.ClaudeVersionName(p.Name) {
 		return 0
 	}
 	started := p.Argv0
@@ -613,20 +613,6 @@ func agentRank(p Process) int {
 		return 2
 	}
 	return 3
-}
-
-// versionName: name is a version number, three or more dot-separated runs of digits ("2.1.312").
-func versionName(name string) bool {
-	parts := strings.Split(name, ".")
-	if len(parts) < 3 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" || strings.Trim(part, "0123456789") != "" {
-			return false
-		}
-	}
-	return true
 }
 
 func (a Agent) SessionID() string {

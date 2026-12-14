@@ -133,7 +133,7 @@ func agentBelow(procs map[int]proc, children map[int][]int, pid int) int {
 		if strings.EqualFold(strings.TrimSuffix(filepath.Base(cmd), ".exe"), "herdr") {
 			continue
 		}
-		if host.AgentProgram(cmd) != "" || claudeVersionName(cmd) {
+		if host.AgentProgram(cmd) != "" || host.ClaudeVersionName(cmd) {
 			return p
 		}
 		queue = append(queue, children[p]...)
