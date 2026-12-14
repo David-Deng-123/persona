@@ -1,65 +1,126 @@
 package settings
 
-import "github.com/nwverse/persona/server/internal/assistantwire"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+type uiLabField struct {
+	id    string
+	field func(*assistantwire.UILabs) *assistantwire.LabChoice
+}
+
+// Only these preferences are exposed through persona_settings.
+var toolLabs = []uiLabField{
+	{"todo_detail_layout", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TodoDetailLayout }},
+	{"verify_drawer", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.VerifyDrawer }},
+	{"review_report", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.ReviewReport }},
+	{"sidebar_keep_place", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SidebarKeepPlace }},
+	{"code_projects", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.CodeProjects }},
+}
+
+var uiLabFields = append(toolLabs,
+	uiLabField{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
+	uiLabField{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
+	uiLabField{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
+	uiLabField{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }},
+)
+
+// UILabResets distinguishes an explicit null with an expectation from an omitted field.
+func UILabResets(raw json.RawMessage, patch assistantwire.UILabs, expected map[string]*bool) map[string]bool {
+	var resets map[string]bool
+	for _, lab := range uiLabFields {
+		if _, ok := expected[lab.id]; ok && *lab.field(&patch) == assistantwire.LabUnset && HasPatchKey(raw, lab.id) {
+			if resets == nil {
+				resets = make(map[string]bool)
+			}
+			resets[lab.id] = true
+		}
+	}
+	return resets
+}
+
+// PatchUILabs checks the device's last read inside the settings transaction.
+func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool, resets map[string]bool) error {
+	updated := *current
+	for _, lab := range uiLabFields {
+		next := *lab.field(&patch)
+		if next == assistantwire.LabUnset && !resets[lab.id] {
+			continue
+		}
+		field := lab.field(&updated)
+		if want, ok := expected[lab.id]; ok && *field != assistantwire.LabChoiceOf(want) {
+			return fmt.Errorf("%w: %s setting changed", ErrLabsConflict, lab.id)
+		}
+		*field = next
+	}
+	*current = updated
+	return nil
+}
 
 // UILabsChanged distinguishes an explicit opt-out from an unset preference.
 func UILabsChanged(before, after assistantwire.UILabs) bool {
 	return before != after
 }
 
-type LabResets struct {
-	focus, tabs, icons, mainContext bool
+// HasPatchKey reports whether top-level JSON object raw contains key, using case-insensitive
+// matching to stay consistent with Go's encoding/json struct-field decoding.
+func HasPatchKey(raw json.RawMessage, key string) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		k, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(k, key) {
+			return true
+		}
+		if err := skipJSONValue(dec); err != nil {
+			return false
+		}
+	}
+	return false
 }
 
-// UILabResets recognizes explicit nulls only when the client supplied its last observed value.
-func UILabResets(patch assistantwire.UILabs, expected map[string]*bool, present func(string) bool) LabResets {
-	reset := func(key string, value assistantwire.LabChoice) bool {
-		_, ok := expected[key]
-		return ok && value == assistantwire.LabUnset && present(key)
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
 	}
-	return LabResets{
-		focus:       reset("focused_directions", patch.FocusedDirections),
-		tabs:        reset("task_detail_tabs", patch.TaskDetailTabs),
-		icons:       reset("rpg_role_icons", patch.RPGRoleIcons),
-		mainContext: reset("main_context_menu", patch.MainContextMenu),
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
 	}
-}
-
-// PatchUILabs checks the device's last read inside the settings transaction.
-func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool, resets LabResets) error {
-	// Only an explicit null accompanied by its last observed value requests a reset.
-	writeFocus := patch.FocusedDirections != assistantwire.LabUnset || resets.focus
-	writeTabs := patch.TaskDetailTabs != assistantwire.LabUnset || resets.tabs
-	writeIcons := patch.RPGRoleIcons != assistantwire.LabUnset || resets.icons
-	writeContext := patch.MainContextMenu != assistantwire.LabUnset || resets.mainContext
-	// Check all requested fields before applying any part of the patch.
-	if want, ok := expected["focused_directions"]; ok && writeFocus &&
-		current.FocusedDirections != assistantwire.LabChoiceOf(want) {
-		return ErrLabsConflict
-	}
-	if want, ok := expected["task_detail_tabs"]; ok && writeTabs &&
-		current.TaskDetailTabs != assistantwire.LabChoiceOf(want) {
-		return ErrLabsConflict
-	}
-	if want, ok := expected["rpg_role_icons"]; ok && writeIcons &&
-		current.RPGRoleIcons != assistantwire.LabChoiceOf(want) {
-		return ErrLabsConflict
-	}
-	if want, ok := expected["main_context_menu"]; ok && writeContext &&
-		current.MainContextMenu != assistantwire.LabChoiceOf(want) {
-		return ErrLabsConflict
-	}
-	if writeContext {
-		current.MainContextMenu = patch.MainContextMenu
-	}
-	if writeFocus {
-		current.FocusedDirections = patch.FocusedDirections
-	}
-	if writeTabs {
-		current.TaskDetailTabs = patch.TaskDetailTabs
-	}
-	if writeIcons {
-		current.RPGRoleIcons = patch.RPGRoleIcons
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
 	}
 	return nil
 }

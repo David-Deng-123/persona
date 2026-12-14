@@ -1896,8 +1896,8 @@ items:
         status: shipped
         note: "Composer button, picker rows, reply model label and detail, mismatch note, switch marker, kept effort, one context format and Session info's model chain."
       ios:
-        status: gap
-        note: "`SessionModes.modelName` keeps its own formatter and the composer names the echoed model; no reply model label or `model_switch` handling yet."
+        status: shipped
+        note: "Shared `ModelNames` formatter pinned to `spec/fixtures/model-names/names.json`, picked-model composer pill and picker rows, reply answering-model label with detail copy sheet and mismatch warning, `model_switch` marker on the next reply, preserved compatible effort, and Session info model chain (#31884)."
       android:
         status: gap
         note: "Tracked in #26575."
@@ -1906,8 +1906,17 @@ items:
         note: "Shared model names, picked and answering models, switch and fallback attribution, effort, context usage and session details (#26576)."
     exit_bar: Every client passes the shared model-names fixture, names the picked model on its composer, labels each reply with the model that answered (loud when it differs from the pick), and draws a switch as a marker on the next reply.
     evidence:
-      issues: [26534, 26575, 26576]
+      issues: [26534, 26575, 26576, 31884]
       paths:
+        - apple/Shared/ModelNames.swift
+        - apple/Persona/Views/Chat/SessionModes.swift
+        - apple/Persona/Views/Chat/ModelChange.swift
+        - apple/Persona/Views/Chat/ReplyModelViews.swift
+        - apple/Persona/Views/Chat/ChatView.swift
+        - apple/Persona/Views/Chat/ReplyUsage.swift
+        - apple/PersonaTests/ModelNamesFixtureTests.swift
+        - apple/PersonaTests/ReplyModelTests.swift
+        - apple/PersonaUITests/ReplyModelUITests.swift
         - harmony/entry/src/main/ets/core/ModelDisplay.ts
         - harmony/entry/src/main/ets/core/ReplyModels.ts
         - harmony/entry/src/main/ets/components/ReplyModelLabel.ets
@@ -2537,3 +2546,36 @@ items:
         - web/src/modules/voice/dialing.ts
         - web/src/views/PersonaAssistant.tsx
         - docs/assistant/voice.md
+  - id: lark-bot-token-source
+    title: Lark bot tokens from an extension instead of the App Secret
+    priority: P2
+    kind: feature
+    client_changes:
+      - Offer a token source choice (App Secret, or an installed extension declaring the app's cloud) in the Lark bot's folded credentials, disabled with a hint when none is installed.
+      - Test and switch through the hub; show the provider and its last result and time, never a value; switching back means entering an App Secret.
+    impact: An organization that does not hand out app secrets can still run the Lark bot, the daily sync and meeting audio through an extension that supplies the tokens.
+    rollout: Additive bot view fields and one route; App Secret stays the default and existing configurations are unchanged. An older hub omits the fields and clients show the secret form as before. Not deployed.
+    clients:
+      server:
+        status: experiment
+        note: "The lark_token_providers extension point, the token source of the bot's app with no fallback to a secret, configured / secret_stored in the bot view, and POST /api/v1/bots/feishu/token-source and …/test (#31910)."
+      web:
+        status: experiment
+        note: "Token source choice, provider picker, test-and-switch and status in the bot's credentials; en, zh-Hans and ja strings (#31910)."
+      ios:
+        status: gap
+        note: "No token source choice; has_secret stays true in extension mode, so the bot still shows as set up."
+      android:
+        status: gap
+        note: "No token source choice; has_secret stays true in extension mode, so the bot still shows as set up (#31924)."
+      harmony:
+        status: gap
+        note: "No Lark bot credentials page and no token source choice (#31925)."
+    exit_bar: Every client shows and switches the token source, and a bot on an extension counts as set up everywhere.
+    evidence:
+      issues: [31910, 31924, 31925]
+      paths:
+        - server/internal/extmgr/bots_tokens.go
+        - server/internal/extmgr/token_providers.go
+        - web/src/views/settings/integrations/FeishuBotTokenSource.tsx
+        - docs/extensions/lark-token-providers.md
