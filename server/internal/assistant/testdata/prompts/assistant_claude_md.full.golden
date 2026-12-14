@@ -27,7 +27,7 @@
   - 服务器（`server`）：就是你所在的这台机器
   - 笔记本（`laptop`）：SSH 别名 `laptop.example`，工作交给 Agent
   - 台式机（`desk`）：SSH 别名 `desk`，工作交给 Agent
-  - 文档、代码、日志先筛标题、命中行或报错，证据不足再分段读。
+  - For docs, code and logs, find matches or errors first. Read relevant ranges as needed.
   - 命令逐条、非交互、限时（`timeout`）。Claude 会话记录在 `~/.claude/projects/<目录>/<id>.jsonl`。
   - sudo 等需密码时用 `secret_run`，用户在 App 卡片看命令填密码（手表只可拒绝），你看不到密码，勿在对话索要。
 - **工作数据**：本机 skills/CLI（见「关于用户」，缺则 `ls ~/.claude/skills`）。

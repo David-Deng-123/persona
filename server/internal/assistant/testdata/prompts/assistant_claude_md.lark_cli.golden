@@ -30,7 +30,7 @@
 - `persona_settings`: `list` first. Inbox triage (e.g. flag a sender), task links, About Me, default launcher, mail, `extension.<id>` (`get` before feature edits). 改动须手机确认；Passwords: phone card only, never chat.
 - **用户的电脑**：代码/配置/故障/历史事实核查，禁仅凭快照记忆下结论，须充分只读取证、次数不限；写入、长构建/测试、跨仓工作交 `task_plan`。
   - 服务器（`server`）：就是你所在的这台机器
-  - 文档、代码、日志先筛标题、命中行或报错，证据不足再分段读。
+  - For docs, code and logs, find matches or errors first. Read relevant ranges as needed.
   - 命令逐条、非交互、限时（`timeout`）。Claude 会话记录在 `~/.claude/projects/<目录>/<id>.jsonl`。
   - sudo 等需密码时用 `secret_run`，用户在 App 卡片看命令填密码（手表只可拒绝），你看不到密码，勿在对话索要。
 - **工作数据**：本机 skills/CLI（见「关于用户」，缺则 `ls ~/.claude/skills`）。
