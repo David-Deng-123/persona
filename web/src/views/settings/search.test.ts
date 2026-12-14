@@ -435,8 +435,10 @@ describe("the settings search's index", () => {
   it("lands every entry on something a page draws, and lists each once", { timeout: 20_000 }, () => {
     const { SEARCH_INDEX } = english;
     const literals = new Set(Array.from(sources.matchAll(/\b(?:anchor|data-settings-row|data-settings-group|id)="([^"]*)"/g), (match) => match[1]));
+    const labGroups = new Set(Array.from(read("./Labs.tsx").matchAll(/\bcard\([^,\n]+,[^,\n]+,[^,\n]+,\s*"([^"]+)"\)/g), (match) => match[1]));
     // anchors a page writes from a value: each one's source, and the values it takes
     const made: [RegExp, string, (rest: string) => boolean][] = [
+      [/^(.+-lab)$/, "data-settings-group={group}", (group) => labGroups.has(group)],
       [/^shortcut-(.+)$/, "anchor={`shortcut-${s.id}`}", (id) => [...SHORTCUTS, ...LOCAL_SHORTCUTS].some((s) => s.id === id)],
       [/^knowledge-(.+)$/, "anchor={`knowledge-${kind}`}", (kind) => kind === "messages" || kind === "docs"],
       [/^settings-(.+)$/, "tab: (id: AgentTab) => `settings-${id}`", (id) => ["claude", "codex", "agy", "omp", "grok"].includes(id)],
