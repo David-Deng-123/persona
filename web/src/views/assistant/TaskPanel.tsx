@@ -13,11 +13,11 @@ import { statusWord } from "../../lib/todo-wait-reason";
 import { TodoAskLine } from "../TodoAsk";
 import { decisionDismissed, progressLine, reportText, reviewState } from "../../lib/supervision";
 import { VerificationReport } from "./VerificationReport";
-import { getPanel, openPanel, type TaskPanelAgent } from "../../lib/panel";
+import { getPanel, openPanel, useSidePanelHeader, type TaskPanelAgent } from "../../lib/panel";
 import { leaveChat } from "../../lib/handoff";
 import { TaskWaitInfo } from "./TaskWaitInfo";
 import { LatestReport } from "./Supervision";
-import { taskSessionLookup, useStore } from "../../lib/store";
+import { getSession, taskSessionLookup, useStore } from "../../lib/store";
 import { Button, cx, IconButton, Loading, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
@@ -26,7 +26,7 @@ import { PanelHeader } from "../../ui/PanelHeader";
 import { place, TaskMark, useTaskLookup, useTaskNow, useTodo } from "./Tasks";
 import { NeedsYouBody, removeTaskNow, retryTaskNow, taskMeterLabel, useRetrying, useTaskState } from "./TaskRows";
 import { retryOnLauncherNow, useFailedStart } from "./FailedTaskRow";
-import { stateOf } from "../../lib/format";
+import { sessionTitle, stateOf } from "../../lib/format";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone } from "../../lib/task-row-status";
 import { taskSubtaskMeter } from "../../lib/task-cards";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -69,6 +69,9 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const { task: failedTask, instead } = useFailedStart(todo);
   const [showDetails, setShowDetails] = useState(false);
   const [lastAgent, setLastAgent] = useState<TaskPanelAgent>();
+  // under the workspace's tabs (#30419): the slim bar names the task (beside a Persona chat, the Agent picker does) and
+  // holds Details, the Agent's own page and ⋯; the Agent's chat has no header of its own under it
+  const { compact } = useSidePanelHeader();
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(ONE_PANE);
   const boardPlacement = useMemo(
@@ -172,6 +175,45 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     </div>
   ) : null;
   const waitInfo = todo.wait != null && <div className="border-b border-line px-4 py-2"><TaskWaitInfo todo={todo} /></div>;
+  const detailsButton = boardPlacement.showOpenDetail && (
+    <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
+      {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
+      <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
+        onClick={() => setShowDetails((open) => !open)}>
+        {t("assistant-taskpanel.details")}
+      </Button>
+    </span>
+  );
+  // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
+  // over its agent's chat
+  const banner = showDetails ? (
+    <section id={detailsId} aria-label={t("assistant-taskpanel.details")} className="max-h-[50vh] shrink-0 overflow-y-auto overscroll-contain border-b border-line">
+      {detailFeedback}
+      {stepAction}
+      <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} /></Suspense>
+    </section>
+  ) : detailFeedback || waitInfo || ask || reportText(todo.supervision) || planned?.workspace ? (
+    <>
+      {detailFeedback}
+      {waitInfo}
+      {planned?.workspace && <div className={compactReport ? "border-b border-line px-4 py-1.5" : "border-b border-line px-4 py-2"}><TaskWorkspaceLine task={planned} compact={compactReport} /></div>}
+      {stepAction ?? (ask && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />)}
+      <LatestReport todo={todo} banner />
+    </>
+  ) : undefined;
+  if (target && compact) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <PanelHeader icon="todo" title={todo.title} onClose={onClose} actions={<>
+          {detailsButton}
+          {page && <OpenAgentPage page={page} onClose={onClose} />}
+          <PanelMore items={taskItems} />
+        </>} />
+        {banner}
+        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" />
+      </div>
+    );
+  }
   if (target) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -182,33 +224,9 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           panel={{ kind: "task", onClose, openPage: page && <OpenAgentPage page={page} onClose={onClose} />, title: todo.title, sub: subtitle, items: taskItems, beside: <>
             {switcher.length > 1 && <AgentSwitch agents={switcher} />}
             {head && <span data-task-panel-status className="ml-1.5 max-w-28 shrink-0 truncate text-label text-ink-3">{head}</span>}
-            {boardPlacement.showOpenDetail && (
-              <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
-                {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
-                <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
-                  onClick={() => setShowDetails((open) => !open)}>
-                  {t("assistant-taskpanel.details")}
-                </Button>
-              </span>
-            )}
+            {detailsButton}
           </> }}
-          // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
-          // over its agent's chat
-          banner={showDetails ? (
-            <section id={detailsId} aria-label={t("assistant-taskpanel.details")} className="max-h-[50vh] shrink-0 overflow-y-auto overscroll-contain border-b border-line">
-              {detailFeedback}
-              {stepAction}
-              <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} /></Suspense>
-            </section>
-          ) : detailFeedback || waitInfo || ask || reportText(todo.supervision) || planned?.workspace ? (
-            <>
-              {detailFeedback}
-              {waitInfo}
-              {planned?.workspace && <div className={compactReport ? "border-b border-line px-4 py-1.5" : "border-b border-line px-4 py-2"}><TaskWorkspaceLine task={planned} compact={compactReport} /></div>}
-              {stepAction ?? (ask && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />)}
-              <LatestReport todo={todo} banner />
-            </>
-          ) : undefined}
+          banner={banner}
         />
       </div>
     );
@@ -267,6 +285,18 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   );
 }
 
+/** A parent's subtasks in the order its panel lists them: what needs the user, then work going on, then the rest,
+ *  the finished last; the latest change first within each. */
+export function sortSubtasks(subtasks: readonly Todo[], lookup: ReturnType<typeof useTaskLookup>): Todo[] {
+  return [...subtasks].sort((a, b) => {
+    const rankDiff = subtaskRank(a, todoStatus(a, lookup)) - subtaskRank(b, todoStatus(b, lookup));
+    if (rankDiff !== 0) return rankDiff;
+    const tb = Date.parse(b.updated_at || b.created_at || "") || 0;
+    const ta = Date.parse(a.updated_at || a.created_at || "") || 0;
+    return tb - ta;
+  });
+}
+
 function subtaskRank(child: Todo, status: string): number {
   if (isClosedForHistory(child) || status === "done") return 3;
   if (status === "needs_you" || status === "interrupted" || status === "failed" || status === "usage_limit") return 0;
@@ -295,13 +325,7 @@ function ParentSubtasksBody({ todo, subtasks, showOpenDetail }: { todo: Todo; su
   );
   const originRoute = sessionRelationRoute(originConversation);
   const meter = taskSubtaskMeter(todo, subtasks);
-  const sorted = useMemo(() => [...subtasks].sort((a, b) => {
-    const rankDiff = subtaskRank(a, todoStatus(a, lookup)) - subtaskRank(b, todoStatus(b, lookup));
-    if (rankDiff !== 0) return rankDiff;
-    const tb = Date.parse(b.updated_at || b.created_at || "") || 0;
-    const ta = Date.parse(a.updated_at || a.created_at || "") || 0;
-    return tb - ta;
-  }), [subtasks, lookup]);
+  const sorted = useMemo(() => sortSubtasks(subtasks, lookup), [subtasks, lookup]);
 
   return (
     <div className="min-h-0 space-y-3 border-b border-line px-4 py-3" data-testid="task-panel-subtasks">
@@ -366,7 +390,9 @@ function ParentSubtasksBody({ todo, subtasks, showOpenDetail }: { todo: Todo; su
   );
 }
 
-function SubtaskPanelRow({ child }: { child: Todo }) {
+/** A subtask with its Agent's state; it opens the subtask (in the side panel unless `onOpen` says otherwise: the Tasks
+ *  page selects it in its tree, #30043). */
+export function SubtaskPanelRow({ child, onOpen }: { child: Todo; onOpen?: (child: Todo) => void }) {
   const task = useTaskNow(child);
   const status = task?.status ?? "not_started";
   const finished = isClosedForHistory(child) || status === "done";
@@ -377,7 +403,7 @@ function SubtaskPanelRow({ child }: { child: Todo }) {
     <button
       type="button"
       data-task-panel-subtask={child.id}
-      onClick={() => openPanel({ kind: "task", todo: child.id }, { push: true })}
+      onClick={() => onOpen ? onOpen(child) : openPanel({ kind: "task", todo: child.id }, { push: true })}
       className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left hover:bg-hover"
     >
       <span className="flex w-4 shrink-0 justify-center">
@@ -427,6 +453,17 @@ function PanelMore({ items }: { items: MenuItem[] }) {
  * own chat, whose header is the panel's (its state, title and machine; ⋯ opens it in a new window). */
 export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; onClose: () => void }) {
   const page: Route = { name: "session", mid, sid };
+  // under the workspace's tabs (#30419): a slim bar (the Agent's name, or beside a Persona chat its picker; its own page,
+  // ⋯) over its chat, which has no header of its own
+  const { compact } = useSidePanelHeader();
+  const session = useStore(() => getSession(mid, sid));
+  if (compact) return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PanelHeader icon="robot" title={session ? sessionTitle(session) : t("sidepanel.agent")} onClose={onClose}
+        actions={<><OpenAgentPage page={page} onClose={onClose} /><PanelMore items={[openInWindow(page)]} /></>} />
+      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" />
+    </div>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, openPage: <OpenAgentPage page={page} onClose={onClose} />, items: [openInWindow(page)] }} />

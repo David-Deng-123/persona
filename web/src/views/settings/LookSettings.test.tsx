@@ -23,7 +23,8 @@ import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
 import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { TONES } from "../../ui/tone";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, NavRailSideRow, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
+import { AgentIconStyleRows, AssistantTokenSpeedRow, ConversationTopicsBarRow, FontRows, NavRailSideRow, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
+import { ASSISTANT_TOKEN_SPEED_KEY, setAssistantTokenSpeedShown } from "../../lib/assistant-token-speed";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
 import { setTurnLoadingIcon, setTurnLoadingSurface } from "../../lib/turn-loading-style";
 import { NAV_RAIL_SIDE_KEY, navRailSide, setNavRailSide } from "../../lib/nav-rail-side";
@@ -64,6 +65,36 @@ it("shows the light and the dark tone in the same place whatever the scheme, and
     act(() => root.unmount());
     host.remove();
     document.documentElement.classList.remove("dark");
+  }
+});
+
+it("previews the actual bubbles and check colors for each scheme and respects a fixed accent", () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<ToneRow />));
+    const card = (scheme: string, tone: typeof TONES[number]) =>
+      host.querySelectorAll<HTMLButtonElement>(`[data-tone-scheme="${scheme}"] [role="radio"]`)[TONES.indexOf(tone)];
+    const paper = card("light", "paper"), slate = card("dark", "dimmed");
+    act(() => { paper.click(); slate.click(); });
+    const bubble = (el: HTMLElement) => el.querySelector<HTMLElement>(".ml-auto")!.style.background;
+    const check = (el: HTMLElement) => el.querySelector<HTMLElement>(".absolute")!.style;
+    expect(bubble(paper)).toBe("rgb(220, 234, 255)");
+    expect(bubble(slate)).toBe("rgb(29, 53, 87)");
+    expect(check(paper).background).toBe("rgb(53, 109, 163)");
+    expect(check(paper).color).toBe("rgb(255, 255, 255)");
+    expect(check(slate).color).toBe("rgb(17, 17, 19)");
+    act(() => setAccentChoice("lark"));
+    expect(bubble(paper)).toBe("rgb(209, 227, 255)");
+    expect(bubble(slate)).toBe("rgb(19, 48, 99)");
+    expect(check(paper).background).not.toBe("rgb(53, 109, 163)");
+  } finally {
+    act(() => root.unmount());
+    setAccentChoice("default");
+    localStorage.clear();
+    delete document.documentElement.dataset.darkTheme;
+    delete document.documentElement.dataset.lightTheme;
   }
 });
 
@@ -518,5 +549,58 @@ describe("Message navigation bar position setting", () => {
       dispatchEvent(new StorageEvent("storage", { key: null }));
     });
     expect(radios().map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+  });
+});
+
+describe("Show token speed (TPS) in Assistant chats setting (#26174)", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setAssistantTokenSpeedShown(false);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<AssistantTokenSpeedRow />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    setAssistantTokenSpeedShown(false);
+  });
+
+  it("defaults to off, persists an opt-in, and syncs across tabs", async () => {
+    const sw = host.querySelector<HTMLButtonElement>('[data-settings-row="assistant-token-speed"] [role="switch"]')!;
+    expect(sw).not.toBeNull();
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(ASSISTANT_TOKEN_SPEED_KEY)).toBeNull();
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem(ASSISTANT_TOKEN_SPEED_KEY)).toBe("1");
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(ASSISTANT_TOKEN_SPEED_KEY)).toBeNull();
+
+    localStorage.setItem(ASSISTANT_TOKEN_SPEED_KEY, "1");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: ASSISTANT_TOKEN_SPEED_KEY, newValue: "1" }));
+    });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+
+    const { resolveSettingsV2Route } = await import("../../lib/settings/compat-routes");
+    const { detectModifiedCategories, searchV2Settings } = await import("../settings-v2/registry");
+    expect(resolveSettingsV2Route(new URL("/settings#assistant-token-speed", "https://example.invalid"))).toEqual({
+      category: "appearance",
+      anchor: "assistant-token-speed",
+    });
+    expect(searchV2Settings("tok/s").items).toContainEqual(
+      expect.objectContaining({ category: "appearance", anchor: "assistant-token-speed" }),
+    );
+    expect(detectModifiedCategories().has("appearance")).toBe(true);
   });
 });

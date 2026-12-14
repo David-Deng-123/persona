@@ -1,3 +1,4 @@
+import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { useMemo } from "react";
 import { t } from "../../i18n";
 import { assistantEntries } from "../../lib/assistant-entries";
@@ -20,6 +21,7 @@ export function conversationTasks(todos: readonly Todo[], sid: string, manager: 
 }
 
 export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string; manager: string; onClose: () => void }) {
+  const rpgIcons = useRpgRoleIcons();
   const allTodos = useStore((s) => s.todos);
   const todos = useMemo(
     () => conversationTasks(allTodos, sid, manager, defaultManager()),
@@ -67,7 +69,9 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
                   data-conversation-task={todo.id}
                   onClick={() => openTask(todo.id)}
                   markAttrs={{ "data-task-mark": status }}
-                  mark={<TaskMark status={status} />}
+                  mark={rpgIcons && (session || todo.agents?.length)
+                    ? <rpgIcons.RpgRoleIcon role={rpgIcons.taskRpgRole(session, todo.agents, todos.some((child) => child.part_of === todo.id))} size={20} />
+                    : <TaskMark status={status} />}
                   title={todo.title}
                   titleTooltip={todo.title}
                   line={summary ? <TaskRowLine title={summary}>{summary}</TaskRowLine> : undefined}

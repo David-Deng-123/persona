@@ -2,7 +2,7 @@
 """Fail when a SQL migration introduces destructive / contract DDL that breaks N-1 compatibility.
 
 Blue-green cutover and rolling upgrades run the previous release (N-1) alongside the new schema until
-traffic switches cleanly. Every migration under server/internal/db/migrations/{hub,manager} must therefore
+traffic switches cleanly. Every ordinary migration directly under server/internal/db/migrations/{hub,manager} must therefore
 be expand-only:
 
 - No DROP TABLE (except temporary tables created in the same migration)
@@ -592,8 +592,7 @@ class _ContractChecker:
                 # ADD [CONSTRAINT name] CHECK (...)
                 m = re.match(r"^add\s+(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", action, re.IGNORECASE)
                 if m:
-                    if old_table(tname):
-                        add("add_check_constraint", "ALTER TABLE {0} ADD CHECK can reject N-1 writes".format(tname))
+                    replaced_check_in = False
                     op = m.end() - 1
                     cl = matching_paren(action, op)
                     if cl > op:
@@ -602,8 +601,12 @@ class _ContractChecker:
                             col, new_vals = parsed
                             cname = _ident(m.group(1)) if m.group(1) else table.default_check_name(col)
                             prev_entry = dropped_checks.get((tname, cname))
-                            prev_vals = prev_entry[1] if prev_entry else dropped_checks_by_col.get((tname, col))
+                            if prev_entry and prev_entry[0] == col:
+                                prev_vals = prev_entry[1]
+                            else:
+                                prev_vals = dropped_checks_by_col.get((tname, col))
                             if prev_vals:
+                                replaced_check_in = True
                                 removed = sorted(prev_vals - new_vals)
                                 if removed:
                                     add(
@@ -613,6 +616,8 @@ class _ContractChecker:
                                         ),
                                     )
                             table.check_ins[cname] = (col, new_vals)
+                    if old_table(tname) and not replaced_check_in:
+                        add("add_check_constraint", "ALTER TABLE {0} ADD CHECK can reject N-1 writes".format(tname))
                     continue
                 # ADD CONSTRAINT / PRIMARY KEY / UNIQUE / FOREIGN KEY / EXCLUDE
                 m = re.match(r"^add\s+(?:constraint\s+" + IDENT_RE + r"\s+)?primary\s+key\b", action, re.IGNORECASE)
@@ -731,13 +736,13 @@ def base_tip(root, base=None):
 
 
 def migration_keys_at(root, commit):
-    """part/name for every migration file in commit's tree."""
+    """part/name for ordinary SQL only. Controlled payloads are frozen separately."""
     raw = migration_freeze._git(root, ["ls-tree", "-r", "-z", "--name-only", commit, "--",
                                        *("{0}/{1}".format(MIGRATIONS, part) for part in SETS)]).stdout
     keys = set()
     prefix = MIGRATIONS + "/"
     for path in raw.decode("utf-8", "surrogateescape").split("\0"):
-        if path.startswith(prefix) and path.endswith(".sql") and VERSION.match(path.rsplit("/", 1)[1]):
+        if migration_freeze.MIGRATION_PATH.match(path) and VERSION.match(path.rsplit("/", 1)[1]):
             keys.add(path[len(prefix):])
     return keys
 
@@ -786,7 +791,10 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 2
     if violations:
-        print("\n".join(violations), file=sys.stderr)
+        print("Violated: " + "\n  ".join(violations), file=sys.stderr)
+        print("Fix: Restore shipped files. Use a new expand-only migration compatible with N-1. "
+              "Never edit committed SQL.", file=sys.stderr)
+        print("Verify: python3 scripts/ci/migration_contract_check.py --base origin/main", file=sys.stderr)
         return 1
     total = sum(len(migration_files(args.root, part)) for part in SETS)
     print("migration contract: {0} migration(s) verified expand-only (grandfathered: {1})".format(

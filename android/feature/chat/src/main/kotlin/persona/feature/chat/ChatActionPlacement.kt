@@ -20,6 +20,7 @@ import persona.core.moduleapi.project
 
 enum class MessageFooterAction(placementName: String, @StringRes val label: Int, val defaultVisibility: UIPlacementVisibility = UIPlacementVisibility.More) {
     Copy("copy", R.string.chat_menu_copy, UIPlacementVisibility.Pinned),
+    Translate("translate", R.string.chat_menu_translate, UIPlacementVisibility.Hidden),
     SelectText("select-text", R.string.chat_menu_select),
     Quote("quote", R.string.chat_menu_quote, UIPlacementVisibility.Pinned),
     Forward("forward", R.string.chat_menu_forward),
@@ -50,7 +51,10 @@ enum class ComposerTool(val id: UIPlacementID, @StringRes val label: Int, val de
     Dictation(UIPlacementID("module/voice/dictation"), R.string.chat_composer_dictate);
 
     companion object {
-        val region = UIPlacementRegion(UIPlacementRegionID("core/composer.actions"), entries.mapTo(mutableSetOf()) { it.id })
+        val region = UIPlacementRegion(
+            UIPlacementRegionID("core/composer.actions"), entries.mapTo(mutableSetOf()) { it.id },
+            entryVariants = mapOf(Model.id to ComposerModelVariant.entries.mapTo(mutableSetOf()) { it.id }),
+        )
     }
 }
 
@@ -60,10 +64,13 @@ fun UIPlacementEditorState.chatActionsSnapshot(): UIPlacementSnapshot? =
 
 class ChatActionPlacement(snapshot: UIPlacementSnapshot?, form: UIPlacementFormFactor, region: UIPlacementRegion) {
     private val projection = snapshot?.project(region, form)
-    private val choices = projection?.entries.orEmpty().associate { it.id to it.visibility }
+    private val entries = projection?.entries.orEmpty().associateBy { it.id }
+    val modelVariant = if (snapshot?.entryPresentation == true) {
+        ComposerModelVariant.entries.firstOrNull { it.id == entries[ComposerTool.Model.id]?.variant }
+    } else null
 
-    fun choice(action: MessageFooterAction) = choices[action.id] ?: action.defaultVisibility
-    fun choice(tool: ComposerTool) = choices[tool.id] ?: tool.defaultVisibility
+    fun choice(action: MessageFooterAction) = entries[action.id]?.visibility ?: action.defaultVisibility
+    fun choice(tool: ComposerTool) = entries[tool.id]?.visibility ?: tool.defaultVisibility
     fun orders(id: UIPlacementID): Boolean = projection?.orders(id) == true
 
     fun <T> order(actions: List<T>, id: (T) -> UIPlacementID?): List<T> = projection?.order(actions, id) ?: actions

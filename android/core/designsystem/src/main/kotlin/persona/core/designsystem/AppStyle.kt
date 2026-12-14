@@ -160,6 +160,22 @@ class AppStyleStore(context: Context) {
         false
     }
 
+    /** Settings › Appearance: show live and latest-turn token speed (TPS) in Assistant chats (#26174); off by default. */
+    private val currentAssistantTokenSpeed = MutableStateFlow(readAssistantTokenSpeed())
+    val assistantTokenSpeed: StateFlow<Boolean> = currentAssistantTokenSpeed.asStateFlow()
+    fun setAssistantTokenSpeed(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_ASSISTANT_TOKEN_SPEED, true) else remove(KEY_ASSISTANT_TOKEN_SPEED)
+        }.apply()
+        currentAssistantTokenSpeed.value = enabled
+    }
+
+    private fun readAssistantTokenSpeed(): Boolean = try {
+        preferences.getBoolean(KEY_ASSISTANT_TOKEN_SPEED, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
     private val currentSidebarChoice = MutableStateFlow(SidebarLayout.fromKeyOrNull(preferences.getString(KEY_SIDEBAR, null)))
     /** Explicit device-local layout choice, or null when automatic (Merged on regular windows, Separate on compact). */
     val sidebarChoice: StateFlow<SidebarLayout?> = currentSidebarChoice.asStateFlow()
@@ -209,6 +225,28 @@ class AppStyleStore(context: Context) {
             if (enabled) putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true) else remove(KEY_SIDEBAR_CONVERSATION_TREE)
         }.apply()
         currentSidebarConversationTree.value = enabled
+    }
+
+    /**
+     * Settings › Appearance: maximum visible Directions in the sidebar before folding overflow on this device
+     * (`0` = no limit, default; key omitted from storage when at default).
+     */
+    private val currentDirectionsMaxVisible = MutableStateFlow(readDirectionsMaxVisible())
+    val directionsMaxVisible: StateFlow<Int> = currentDirectionsMaxVisible.asStateFlow()
+
+    fun setDirectionsMaxVisible(limit: Int) {
+        val normalized = normalizeDirectionsMaxVisible(limit)
+        preferences.edit().apply {
+            if (normalized == DIRECTIONS_MAX_VISIBLE_DEFAULT) remove(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE)
+            else putInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, normalized)
+        }.apply()
+        currentDirectionsMaxVisible.value = normalized
+    }
+
+    private fun readDirectionsMaxVisible(): Int = try {
+        normalizeDirectionsMaxVisible(preferences.getInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, DIRECTIONS_MAX_VISIBLE_DEFAULT))
+    } catch (_: ClassCastException) {
+        DIRECTIONS_MAX_VISIBLE_DEFAULT
     }
 
     private val currentTheme = MutableStateFlow(preferences.getString(KEY_THEME, null))
@@ -362,8 +400,19 @@ class AppStyleStore(context: Context) {
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
         const val KEY_SIDEBAR_ICON_MODE = "sidebar_icons"
         const val KEY_SIDEBAR_CONVERSATION_TREE = "sidebar_conversation_tree"
+        const val KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE = "sidebar_directions_max_visible"
+        const val KEY_ASSISTANT_TOKEN_SPEED = "assistant_token_speed"
     }
 }
+
+/** Default maximum visible Directions in the sidebar (`0` = no limit, no automatic overflow folding). */
+const val DIRECTIONS_MAX_VISIBLE_DEFAULT = 0
+
+/** Standard presets for Settings › Appearance › Directions in the sidebar. */
+val DIRECTIONS_MAX_VISIBLE_PRESETS: List<Int> = listOf(0, 3, 5, 8, 10)
+
+/** Normalizes any non-positive limit to [DIRECTIONS_MAX_VISIBLE_DEFAULT] (`0` = no limit). */
+fun normalizeDirectionsMaxVisible(value: Int): Int = if (value > 0) value else DIRECTIONS_MAX_VISIBLE_DEFAULT
 
 val LocalAppStyleStore = staticCompositionLocalOf<AppStyleStore?> { null }
 

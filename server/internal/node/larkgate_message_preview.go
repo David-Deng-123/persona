@@ -3,9 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,10 +23,10 @@ const (
 
 var (
 	// larkAtTagRe matches `<at user_id="ou_x">Name</at>` and returns the display name.
-	larkAtTagRe = regexp.MustCompile(`<at\b[^>]*>([^<]*)</at>`)
+	larkAtTagRe = lazyre.New(`<at\b[^>]*>([^<]*)</at>`)
 	// larkAtNameRe matches a plain `@name` that starts the text or follows whitespace, so addresses such as
 	// `a@b.example` are not read as mentions.
-	larkAtNameRe = regexp.MustCompile(`(?:^|\s)@([\p{L}\p{N}_.\-]{1,64})`)
+	larkAtNameRe = lazyre.New(`(?:^|\s)@([\p{L}\p{N}_.\-]{1,64})`)
 )
 
 // larkPreviewVerdictEligible reports whether v is exactly one gated call and nothing else, so the whole command is
@@ -37,7 +37,7 @@ func larkPreviewVerdictEligible(v larkVerdict) bool {
 }
 
 func larkPreviewEnabled(cfg proto.AssistantLark) bool {
-	return cfg.ApprovalInlinePreview == nil || *cfg.ApprovalInlinePreview
+	return cfg.ApprovalInlinePreview.Shown()
 }
 
 func larkPreviewMaxRunes(cfg proto.AssistantLark) int {
@@ -94,9 +94,10 @@ func larkMessagePreviewWithLimit(c larkCall, meta larkCardContext, maxBodyRunes 
 		return nil
 	}
 	var (
-		body, id, kind string
-		mentions       []string
-		topic          bool
+		body, id string
+		kind     proto.ApprovalMessageTargetKind
+		mentions []string
+		topic    bool
 	)
 	if c.CLI {
 		var ok bool
@@ -120,15 +121,15 @@ func larkMessagePreviewWithLimit(c larkCall, meta larkCardContext, maxBodyRunes 
 	topic = topic || meta.InTopic
 	switch {
 	case topic:
-		kind = "topic"
+		kind = proto.ApprovalMessageTargetTopic
 	case strings.HasPrefix(id, "oc_"):
-		kind = "group"
+		kind = proto.ApprovalMessageTargetGroup
 	case strings.HasPrefix(id, "ou_"):
-		kind = "dm"
+		kind = proto.ApprovalMessageTargetDM
 	}
 	p := &proto.ApprovalMessagePreview{
 		TargetName: larkExcerpt(meta.Chat, 120),
-		TargetID:   larkExcerpt(id, 128),
+		TargetID:   proto.ApprovalMessageTargetID(larkExcerpt(id, 128)),
 		TargetKind: kind,
 		Mentions:   larkPreviewMentions(mentions, body),
 	}

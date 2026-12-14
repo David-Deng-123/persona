@@ -319,7 +319,7 @@ func TestTodoAnswersBounds(t *testing.T) {
 	shape := todoAnswerShape{path: todoAnswersTestPath}
 	gen := c.generation()
 	tag := todoAnswersTestTag(todoAnswersFirst)
-	large := listAnswer{header: http.Header{"Etag": {tag}}, body: make([]byte, 6<<20)}
+	large := listAnswer{header: http.Header{"Etag": {tag}}, body: make([]byte, todoAnswersMaxSize/3)}
 	for _, id := range []string{"m-first", "m-second", "m-third"} {
 		large.id = id
 		c.keep(shape, gen, large)
@@ -367,5 +367,22 @@ func TestTodoAnswersManagerRemovalFreesEntries(t *testing.T) {
 	})
 	if h.todoAnswers.get(todoAnswersOther, shape).tag != "" || h.todoAnswers.size != 0 {
 		t.Fatal("replies from the removed manager repopulated the cache")
+	}
+}
+
+func TestTodoWriteSeqIsSingleManagerOnly(t *testing.T) {
+	answer := func(seq string) listAnswer {
+		header := http.Header{}
+		header.Set(assistantwire.TodoWriteSeqHeader, seq)
+		return listAnswer{id: assistantwire.AssistantID, status: http.StatusOK, header: header}
+	}
+	if got, ok := todoWriteSeqOfAnswers([]listAnswer{answer("42")}); !ok || got != 42 {
+		t.Fatalf("one manager = %d, %v; want 42, true", got, ok)
+	}
+	if _, ok := todoWriteSeqOfAnswers([]listAnswer{answer("42"), answer("9000")}); ok {
+		t.Fatal("two managers exposed a cross-manager maximum instead of the legacy fallback")
+	}
+	if _, ok := todoWriteSeqOfAnswers(nil); ok {
+		t.Fatal("no answers exposed a write sequence")
 	}
 }

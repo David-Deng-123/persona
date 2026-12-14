@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,7 +71,7 @@ func enableWaitUntilForTest(t *testing.T, s *Service) {
 
 func waitUntilTestArgs(until string) json.RawMessage {
 	b, _ := json.Marshal(until)
-	return json.RawMessage(`{"reason":"PR 42 merges","until":` + string(b) + `,"url":"https://github.com/acme/widgets/pull/42","pr_event":"merged"}`)
+	return json.RawMessage(`{"reason":"PR 12 merges","until":` + string(b) + `,"url":"` + externalPRSource + `","pr_event":"merged"}`)
 }
 
 func TestWaitUntilDisabledAndCallerBound(t *testing.T) {
@@ -127,6 +128,33 @@ func TestWaitUntilRejectsAmbiguousCondition(t *testing.T) {
 		if res := s.agentTool(context.Background(), "box", "s1", "wait_until", json.RawMessage(rawText)); !res.IsError {
 			t.Fatalf("invalid condition admitted: %+v", res)
 		}
+	}
+}
+
+func TestWaitUntilDefaultsTimeoutAndExplainsRegistrationErrors(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	enableWaitUntilForTest(t, s)
+	for _, tc := range []struct{ raw, example string }{
+		{`{"watch":{"command":"gh run list","trigger":"changed"}}`, callerror.WaitWatchChangedExample},
+		{`{"reason":"CI","watch":{"trigger":"changed"}}`, callerror.WaitWatchChangedExample},
+		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"match","match":"succeeded|failed"}}`, callerror.WaitWatchAnyExample},
+		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"changed"},"pr_event":"merged"}`, callerror.WaitWatchAnyExample},
+		{`{"reason":"PR","pr_event":"merged"}`, callerror.WaitPRExample},
+		{`{"reason":"deploy","deploy_contains":{"environment":"local_hub"}}`, callerror.WaitDeployExample},
+	} {
+		res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(tc.raw))
+		if !res.IsError || !strings.Contains(resultText(res), tc.example) || !json.Valid([]byte(tc.example)) {
+			t.Fatalf("%s: %s", tc.raw, resultText(res))
+		}
+	}
+	before := time.Now()
+	res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(callerror.WaitPRExample))
+	if res.IsError {
+		t.Fatal(resultText(res))
+	}
+	park := todoNow(s, task.ID).Supervision.parking()
+	if park == nil || park.Until.Before(before.Add(2*time.Hour)) || park.Until.After(time.Now().Add(2*time.Hour)) {
+		t.Fatalf("missing two-hour default: %+v", park)
 	}
 }
 
@@ -363,6 +391,7 @@ func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
 	if got := todoNow(s, task.ID).Supervision.parking(); got.AgentWait.WakeSentAt.IsZero() {
 		t.Fatalf("timeout wake was not committed: %+v", got.AgentWait)
 	}
+	s.deploy.forge = &externalPRForge{terminal: "closed"} // re-registering the wait on the now closed PR is not refused (#30524)
 	if res := s.agentTool(ctx, "box", "s1", "wait_until", waitUntilTestArgs("2h")); res.IsError {
 		t.Fatalf("new wait after timeout: %s", resultText(res))
 	}
@@ -420,8 +449,7 @@ func TestWaitUntilWorkerAdoptsSupervisorPark(t *testing.T) {
 	if old == nil || old.ParkEndedAt.IsZero() {
 		t.Fatalf("supervisor park was not closed: %+v", old)
 	}
-	p := cur.Supervision.parking()
-	if p == nil || p.AgentWait == nil || p.AgentWait.Session != "s1" || !p.AgentWait.NotifySupervisor {
+	if p := cur.Supervision.parking(); p == nil || p.AgentWait == nil || p.AgentWait.Session != "s1" || !p.AgentWait.NotifySupervisor {
 		t.Fatalf("adopted wait = %+v", p)
 	}
 }

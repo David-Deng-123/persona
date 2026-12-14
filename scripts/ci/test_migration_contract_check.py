@@ -1,3 +1,5 @@
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
@@ -191,6 +193,24 @@ class ContractDDLUnitTests(unittest.TestCase):
                 v = self._check("CREATE TABLE items (id text PRIMARY KEY, opt text);", sql)
                 self.assertEqual(["set_not_null_no_default"], [item[2] for item in v])
 
+    def test_controlled_sql_is_frozen_outside_the_ordinary_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            sql = repo / "server/internal/db/migrations/hub/controlled/20261204000001_retire.sql"
+            sql.parent.mkdir(parents=True)
+            sql.write_text("DROP TABLE retired;\n")
+            git = ["git", "-C", tmp]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "add", "-A"], check=True)
+            subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "commit", "-q", "-m", "base"], check=True)
+            self.assertEqual(set(), mcc.migration_keys_at(repo, "HEAD"))
+            self.assertEqual([], mcc.check(repo, base="HEAD"))
+            sql.write_text("DROP TABLE other;\n")
+            violations = mcc.check(repo, base="HEAD")
+            self.assertEqual(1, len(violations))
+            self.assertIn("was edited", violations[0])
+
     def test_base_option_catches_edited_historical_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -207,8 +227,13 @@ class ContractDDLUnitTests(unittest.TestCase):
             mig.write_text("CREATE TABLE items (id text PRIMARY KEY, extra text);\n", encoding="utf-8")
             violations = mcc.check(repo, base=base_sha)
             self.assertTrue(any("was edited" in line for line in violations), violations)
-
-
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(1, mcc.main(["--root", tmp, "--base", base_sha]))
+            violated, fix, verify = err.getvalue().splitlines()
+            self.assertIn(mig.name, violated)
+            self.assertTrue(violated.startswith("Violated: "))
+            self.assertRegex(fix, r"^Fix: .*new expand-only migration.*Never edit committed SQL")
+            self.assertEqual("Verify: python3 scripts/ci/migration_contract_check.py --base origin/main", verify)
 
 
 OLD = "20261209000000_old.sql"  # shipped: listed as on the base, so exempt from the gap rules
@@ -245,6 +270,47 @@ class GapRuleTests(unittest.TestCase):
     def test_add_check_on_existing_table_blocked(self):
         self.assertEqual(["add_check_constraint"],
                          self._gap("ALTER TABLE items ADD CONSTRAINT items_a_ok CHECK (length(a) > 0);"))
+
+    def test_widen_dropped_check_in_on_existing_table_allowed(self):
+        setup = "CREATE TABLE items (id text PRIMARY KEY, status text NOT NULL CHECK (status IN ('open', 'closed')));"
+        self.assertEqual([], self._gap("""
+            ALTER TABLE items
+                DROP CONSTRAINT IF EXISTS items_status_check,
+                ADD CONSTRAINT items_status_check CHECK (status IN ('open', 'closed', 'archived')) NOT VALID;
+        """, setup=setup))
+
+    def test_narrow_dropped_check_in_on_existing_table_blocked(self):
+        setup = "CREATE TABLE items (id text PRIMARY KEY, status text NOT NULL CHECK (status IN ('open', 'closed')));"
+        self.assertEqual(["narrow_check_constraint"], self._gap("""
+            ALTER TABLE items
+                DROP CONSTRAINT IF EXISTS items_status_check,
+                ADD CONSTRAINT items_status_check CHECK (status IN ('open')) NOT VALID;
+        """, setup=setup))
+
+    def test_new_check_in_without_drop_on_existing_table_blocked(self):
+        self.assertEqual(["add_check_constraint"],
+                         self._gap("ALTER TABLE items ADD CONSTRAINT items_a_in_check CHECK (a IN ('x', 'y'));"))
+
+    def test_drop_non_in_check_then_add_check_in_on_existing_table_blocked(self):
+        setup = "CREATE TABLE items (id text PRIMARY KEY, note text CHECK (length(note) > 0));"
+        self.assertEqual(["add_check_constraint"], self._gap("""
+            ALTER TABLE items
+                DROP CONSTRAINT IF EXISTS items_note_check,
+                ADD CONSTRAINT items_note_check CHECK (note IN ('a', 'b'));
+        """, setup=setup))
+
+    def test_reuse_dropped_check_in_name_on_other_column_blocked(self):
+        setup = (
+            "CREATE TABLE items ("
+            "id text PRIMARY KEY, "
+            "status text NOT NULL CHECK (status IN ('open', 'closed')), "
+            "note text);"
+        )
+        self.assertEqual(["add_check_constraint"], self._gap("""
+            ALTER TABLE items
+                DROP CONSTRAINT IF EXISTS items_status_check,
+                ADD CONSTRAINT items_status_check CHECK (note IN ('open', 'closed', 'archived'));
+        """, setup=setup))
 
     def test_add_column_with_check_on_existing_table_blocked(self):
         self.assertEqual(["add_check_constraint"],

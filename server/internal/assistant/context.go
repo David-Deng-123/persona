@@ -44,6 +44,10 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	// The direct prompt profile's main conversation (settings directPromptOn): the direct snapshot, with memory and
 	// topics left to the tools (docs/assistant/assistant.md "Prompt profiles").
 	direct := !background && s.settings(ctx).directPromptOn() && s.isMain(ctx, p.SessionID)
+	// A direction leader under the same profile (leaderDirect): its role line, the direct snapshot of its own scope, and
+	// the owner's rulebooks and decisions for it; its role policy and direction notes stay in its system prompt exactly
+	// as under the standard profile.
+	leaderDirect := !background && !direct && s.leaderDirectOn(ctx, p.SessionID)
 	snapshot := ""
 	var revision int64
 	cleanRound := s.schedule().CleanRoundSession(p.SessionID)
@@ -63,13 +67,19 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 					text = appendSnapshotSection(text, s.topics().Section(ctx, p.MachineID, p.SessionID, track))
 				}
 			}
-			s.live.turnRecall.BeginTurn(p.SessionID, dedup)
+			s.live.turnRecall.BeginTurnWithContext(p.SessionID, dedup, p.Query, p.Cwd)
 			return s.contextResult(ctx, p, text, "", false)
 		}
-		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), mainKnown, func() string {
+		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), leaderDirect, mainKnown, p.MachineID, p.SessionID, func() string {
 			return s.tierLookup(ctx, p.MachineID, p.SessionID, background)
 		})
-		if !direct {
+		switch {
+		case direct: // memory and topics are read with the tools
+		case leaderDirect:
+			// The owner's rules and decisions for the direction stay; memory, project notes and topics are read with the tools.
+			snapshot = appendSnapshotSection(snapshot, s.leaderRulebooksSectionWith(ctx, p.MachineID, p.SessionID, dedup))
+			snapshot = appendSnapshotSection(snapshot, s.leaderDecisionsSection(ctx, p.MachineID, p.SessionID))
+		default:
 			snapshot = s.withStandingMemoryWith(ctx, p.MachineID, p.SessionID, snapshot, dedup)
 			snapshot = appendSnapshotSection(snapshot, s.entityMemorySectionWith(ctx, p.MachineID, p.SessionID, p.Query, dedup))
 			snapshot = s.withLeaderMemoryWith(ctx, p.MachineID, p.SessionID, snapshot, dedup)
@@ -78,10 +88,10 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			}
 		}
 	}
-	s.live.turnRecall.BeginTurn(p.SessionID, dedup)
+	s.live.turnRecall.BeginTurnWithContext(p.SessionID, dedup, p.Query, p.Cwd)
 	modelLed := s.modelLedOrchestration(ctx)
 	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), ModelLed: modelLed, Autonomous: s.autonomousOrchestration(ctx), Snapshot: snapshot, Owner: s.owner(ctx),
-		Main: s.isMain(ctx, p.SessionID), Leader: s.isLeader(ctx, p.SessionID), Background: background, Direct: direct, Language: answerLanguage(s.hello(ctx).Locale)}
+		Main: s.isMain(ctx, p.SessionID), Leader: s.isLeader(ctx, p.SessionID), Background: background, Direct: direct || leaderDirect, Language: answerLanguage(s.hello(ctx).Locale)}
 	_, c.ToneCard, _ = s.toneSessionBlock(ctx, p.MachineID, p.SessionID, nil, true) // its own section, sent again only when it changes (H4)
 	switch {
 	case c.Main:
@@ -93,6 +103,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 				c.Directions = append(c.Directions, prompts.ContextDirection{ID: id, Name: names[id]})
 			}
 		}
+		c.SpaceSupervisors = s.supervisorSummaries(ctx, time.Now(), true)
 	case c.Leader:
 		c.LeaderName = s.leaderNames(ctx, []string{p.SessionID})[p.SessionID]
 		c.LeaderStatus = s.directionStatus(ctx, p.SessionID)
@@ -130,6 +141,7 @@ func (s *Service) directionClearSnapshotWith(ctx context.Context, machine, sessi
 	if s.isMain(ctx, session) {
 		s.addSourceSyncToSnapshot(ctx, &snapshot)
 	}
+	snapshot = livesnapshot.Visible(snapshot, s.privateSeats(ctx, session), nil)
 	text := livesnapshot.Fit(livesnapshot.Scope(snapshot, session), autonomy.SnapshotBudget(cfg.OrchestrationPolicy, snapshotBudget))
 	text = appendSnapshotSection(text, prompts.RenderDirectionNotes(s.directionPrompt(ctx, session)))
 	text = appendSnapshotSection(text, s.leaderRulebooksSectionWith(ctx, machine, session, dedup))
@@ -201,18 +213,21 @@ func (s *Service) notePromptProfile(session string, c prompts.AssistantContext) 
 // which tool this one reads the profile's tiers with (tierLookup; asked only when the profile in use has tiers, and
 // nil or "" keeps what each tier is for in the snapshot).
 func (s *Service) contextSnapshot(ctx context.Context, scope string, background bool, lookup func() string) string {
-	return s.contextSnapshotWithSourceSync(ctx, scope, background, false, lookup)
+	text, _ := s.contextSnapshotRev(ctx, scope, background, false, false, true, "", "", lookup)
+	return text
 }
 
 func (s *Service) contextSnapshotWithSourceSync(ctx context.Context, scope string, background, main bool, lookup func() string) string {
-	text, _ := s.contextSnapshotRev(ctx, scope, background, main, true, lookup)
+	text, _ := s.contextSnapshotRev(ctx, scope, background, main, false, true, "", "", lookup)
 	return text
 }
 
 // contextSnapshotRev is contextSnapshotWithSourceSync and the revision the snapshot's live part was read at
-// (contextRevisions). notified: the conversation is positively in the main space, so its snapshot may list the
-// notifications sent there (a conversation whose space could not be told gets none: it may be another's).
-func (s *Service) contextSnapshotRev(ctx context.Context, scope string, background, main, notified bool, lookup func() string) (string, int64) {
+// (contextRevisions). leaderDirect: a direction leader under the direct prompt profile (leaderDirectOn), which gets
+// the direct snapshot of its scope. notified: the conversation is positively in the main space, so its snapshot may
+// list the notifications sent there (a conversation whose space could not be told gets none: it may be another's).
+// machine/self ("" for none known) mark the questions this conversation itself asked.
+func (s *Service) contextSnapshotRev(ctx context.Context, scope string, background, main, leaderDirect, notified bool, machine, self string, lookup func() string) (string, int64) {
 	cs := &s.live
 	cs.mu.Lock()
 	snap, at, took, most, slowest := cs.snap, cs.at, cs.took, cmp.Or(cs.wait, snapshotWait), cmp.Or(cs.slowest, snapshotSlowest)
@@ -248,23 +263,10 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 		return "", 0
 	}
 	cfg := s.settings(ctx)
-	out := *snap
+	viewer, _ := s.activeSupervisor(ctx, self)
+	out := livesnapshot.Visible(*snap, s.privateSeats(ctx, self), func(slug string) bool { return slug != viewer.Space && s.privateSupervisor(ctx, slug) })
 	out.Now = time.Now().In(zoneOf(cfg.Timezone))
 	out.Language = answerLanguage(s.hello(ctx).Locale)
-	if main && !background {
-		s.addSourceSyncToSnapshot(ctx, &out)
-		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
-			return prompts.RenderSnapshotDirect(out, out.Language), cs.rev.readLive(func() {})
-		}
-	}
-	if cfg.collaborationRolesOn() {
-		s.addSnapshotRoles(ctx, &out)
-	} else {
-		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
-			out.ModelProfile.Lookup = lookup()
-		}
-		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
-	}
 	// The recently notified list is read live (the cached snapshot may be 45 s behind), from the log's in-memory view
 	// (never waiting for its lock), and numbered with the read: overlapping sends to one conversation may arrive out of
 	// order, and the node drops the older answer (node/assistant_context.go).
@@ -279,7 +281,27 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	} else {
 		rev = cs.rev.readLive(func() {})
 	}
+	if main && !background {
+		s.addSourceSyncToSnapshot(ctx, &out)
+		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
+			return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, "", false), out.Language), rev
+		}
+	}
+	if leaderDirect && !main && !background {
+		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
+		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
+		return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, scope, true), out.Language), rev
+	}
+	if cfg.collaborationRolesOn() {
+		s.addSnapshotRoles(ctx, &out)
+	} else {
+		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
+			out.ModelProfile.Lookup = lookup()
+		}
+		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
+	}
 	out = livesnapshot.Scope(out, scope)
+	out.Asked = livesnapshot.MarkAskedBy(out.Asked, machine, self)
 	if background {
 		out = backgroundSnapshot(out)
 	}
@@ -303,8 +325,8 @@ func backgroundSnapshot(snap prompts.Snapshot) prompts.Snapshot {
 	return snap
 }
 
-// tierLookupTools are the tools that tell a model profile's tiers in full (what each runs on and is for), the one
-// assistant conversations load up front (tool_loading.go coreTools) first.
+// tierLookupTools are the tools that tell a model profile's tiers in full (what each runs on and is for), the one in
+// toolfold.LegacyCoreTools first.
 var tierLookupTools = []string{"model_profiles_list", "model_profile_get"}
 
 // tierLookup is the tool the conversation session on machine can read the tiers of the profile in use with: the first
@@ -339,6 +361,15 @@ func (s *Service) snapshotScope(ctx context.Context, id string) string {
 		return ""
 	}
 	return id
+}
+
+// leaderDirectOn reports whether direction leader id takes the direct prompt profile (docs/assistant/assistant.md
+// "Prompt profiles"): the profile is on, id is a leader, and it is not the main conversation, the background supervisor,
+// a scheduled task's own conversation or an Inbox conversation, which keep the standard context. The manager's context
+// and the node's launch (direct_leader, putSupervisionInstructions) both follow it.
+func (s *Service) leaderDirectOn(ctx context.Context, id string) bool {
+	return id != "" && s.settings(ctx).directPromptOn() && s.isLeader(ctx, id) && !s.isMain(ctx, id) &&
+		!s.isBackgroundSession(ctx, id) && !s.runsScheduledTask(ctx, id) && !s.isInboxSession(ctx, id)
 }
 
 // runsScheduledTask: session is a scheduled task's own conversation (Task.RunSessionID).
@@ -450,7 +481,7 @@ func (s *Service) ProfileChanged(ctx context.Context) {
 	cs.snap, cs.at = nil, time.Time{}
 	cs.mu.Unlock()
 	s.prefs.mu.Lock()
-	s.prefs.at = time.Time{}
+	s.prefs.profile.Expire()
 	language := s.toolLanguage(ctx)
 	languageChanged := s.prefs.mcpLanguage != language
 	s.prefs.mcpLanguage = language
@@ -519,7 +550,7 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 				continue
 			}
 			c.State = c.FoldedState()
-			a := prompts.SnapshotAgent{Label: agentLabel(c), Machine: m.ID, Session: short(c.SessionID),
+			a := prompts.SnapshotAgent{Space: runSpace(c), Label: agentLabel(c), Machine: m.ID, Session: short(c.SessionID),
 				Link: sessionLink(web, m.ID, c.SessionID, false), Ultracode: ultracodeState(c.Ultracode), Plan: snapshotPlan(c)}
 			w := c.Work
 			if w != nil && w.Phase != proto.WorkWorking {
@@ -563,23 +594,6 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	return needs, unread, awaiting, waiting, done, muted, working
 }
 
-// runningWorkflows are c's background workflow runs still running, as the snapshot tells them (#2935).
-func runningWorkflows(c proto.Session, now time.Time) []prompts.SnapshotWorkflow {
-	var out []prompts.SnapshotWorkflow
-	for _, w := range c.Workflows {
-		if !w.Running {
-			continue
-		}
-		sw := prompts.SnapshotWorkflow{Name: cmp.Or(w.Name, w.Summary, w.TaskID.String()), Phase: w.Phase.String(), PhaseIndex: w.PhaseIndex,
-			Phases: len(w.Phases), Done: w.AgentsDone, Started: w.AgentsStarted}
-		if d := now.Sub(w.StartedAt); !w.StartedAt.IsZero() && d >= time.Minute {
-			sw.For = schedule.HumanDuration(d)
-		}
-		out = append(out, sw)
-	}
-	return out
-}
-
 // connectorSnapshots are the live states of the hub's signed-in connectors that keep one (connector.Snapshot: a chat
 // service through a plugin; app.call connectors.snapshots), waited for 3 seconds; those that do not answer in time are
 // left out.
@@ -595,47 +609,11 @@ func (s *Service) connectorSnapshots(ctx context.Context) []connector.SnapshotDa
 	return res.Snapshots
 }
 
-// snapshotChats is the unread chats in the connectors' live states, nil when none answered.
 func snapshotChats(live []connector.SnapshotData) *prompts.SnapshotChats {
-	var out *prompts.SnapshotChats
-	for _, d := range live {
-		if d.Chats == nil {
-			continue
-		}
-		if out == nil {
-			out = &prompts.SnapshotChats{}
-		}
-		for _, c := range d.Chats.AtMe {
-			out.AtMe = append(out.AtMe, prompts.SnapshotChat{Name: c.Name, Unread: c.Unread, Preview: clip(oneLine(c.Preview), 40)})
-		}
-		for _, c := range d.Chats.Other {
-			out.Other = append(out.Other, prompts.SnapshotChat{Name: c.Name, Unread: c.Unread})
-		}
-	}
-	return out
+	return livesnapshot.Chats(live)
 }
-
-// snapshotCalendar is the rest of today's meetings in the connectors' live states, nil when none answered.
 func snapshotCalendar(live []connector.SnapshotData, now time.Time) *prompts.SnapshotCalendar {
-	var out *prompts.SnapshotCalendar
-	for _, d := range live {
-		if d.Meetings == nil {
-			continue
-		}
-		if out == nil {
-			out = &prompts.SnapshotCalendar{}
-		}
-		for _, m := range d.Meetings {
-			if m.End.After(now) {
-				out.Events = append(out.Events, prompts.SnapshotEvent{Start: m.Start.In(now.Location()), End: m.End.In(now.Location()),
-					Title: clip(oneLine(m.Title), 40)})
-			}
-		}
-	}
-	if out != nil {
-		sort.SliceStable(out.Events, func(i, j int) bool { return out.Events[i].Start.Before(out.Events[j].Start) })
-	}
-	return out
+	return livesnapshot.Calendar(live, now)
 }
 
 // followingInboxItems returns listed copies of the open matters waiting on the other side or back with the user for a
@@ -785,18 +763,7 @@ func (s *Service) snapshotPlans(ctx context.Context, loc *time.Location, now tim
 			continue
 		}
 		seen[it.Ref] = true
-		sp := prompts.SnapshotPlan{ID: p.ID, At: p.CreatedAt.In(loc), Tasks: len(p.Tasks)}
-		for _, t := range p.Tasks {
-			if len(sp.Titles) == 3 {
-				break
-			}
-			title := clip(oneLine(t.Title), 30)
-			if t.AgyMode != nil && *t.AgyMode != "" {
-				title += " [agy:" + *t.AgyMode + "]"
-			}
-			sp.Titles = append(sp.Titles, title)
-		}
-		out = append(out, sp)
+		out = append(out, planSnapshotRow(p, loc))
 	}
 	total := len(out)
 	if len(out) > 5 {
@@ -814,4 +781,22 @@ func ultracodeState(v *bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// Keep every supervisor for privacy checks even when only three titles are shown.
+func planSnapshotRow(p *TaskPlan, loc *time.Location) prompts.SnapshotPlan {
+	sp := prompts.SnapshotPlan{ID: p.ID, At: p.CreatedAt.In(loc), Tasks: len(p.Tasks)}
+	for _, t := range p.Tasks {
+		if t.Supervisor != "" {
+			sp.Supervisors = append(sp.Supervisors, t.Supervisor)
+		}
+		if len(sp.Titles) < 3 {
+			title := clip(oneLine(t.Title), 30)
+			if t.AgyMode != nil && *t.AgyMode != "" {
+				title += " [agy:" + *t.AgyMode + "]"
+			}
+			sp.Titles = append(sp.Titles, title)
+		}
+	}
+	return sp
 }
