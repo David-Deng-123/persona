@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
+	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
@@ -204,6 +205,7 @@ type fleetReport struct {
 	workOn       bool
 	links        map[[2]string]TodoLink
 	completed    map[[2]string]TodoLink
+	originWork   map[string]proto.WorkState // origin conversation -> its todo-only work counts
 	quiet        map[[2]string]bool
 	marks        map[[2]string][]string  // conversation → the channels its messages came from, newest first
 	turns        map[[2]string]time.Time // conversation → when a channel's turn in it was answered (zero: followed now)
@@ -480,6 +482,25 @@ var (
 	upstreamInvalidArgument = models.UpstreamInvalidArgument
 	turnErrorTransient      = models.TurnErrorTransient
 	transientRateLimited    = models.TransientRateLimited
+)
+
+// The usage-limit waits moved into limitwait whole (#31033); the root reads them under their old names.
+var (
+	decorateLimit            = limitwait.DecorateLimit
+	usageLimitReset          = limitwait.UsageLimitReset
+	usageLimitWaiting        = limitwait.UsageLimitWaiting
+	limitTakenUp             = limitwait.LimitTakenUp
+	limitLookAgain           = limitwait.LimitLookAgain
+	limitContinueAt          = limitwait.LimitContinueAt
+	providerRecoveryEligible = limitwait.ProviderRecoveryEligible
+	providerRecoveryAt       = limitwait.ProviderRecoveryAt
+)
+
+const (
+	limitContinueAfter  = limitwait.LimitContinueAfter
+	limitContinueSpread = limitwait.LimitContinueSpread
+	limitResumeGrace    = limitwait.LimitResumeGrace
+	maxLimitContinues   = limitwait.MaxLimitContinues
 )
 
 // fillStateMarks keeps the mark update and hook cleanup under the fleet lock.

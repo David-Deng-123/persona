@@ -1,7 +1,7 @@
 import { t } from "../i18n";
-import { codeProjectsPreference, writeCodeProjectsEnabled } from "./code-projects-preferences";
+import { writeCodeProjectsEnabled } from "./code-projects-preferences";
 import { CONFIGURATION_VERSION, type ConfigurationDocument } from "./configuration/contract";
-import { uiLabSource } from "./ui-lab-source";
+import { uiLabFormSource } from "./ui-lab-source";
 
 export { CODE_PROJECTS_LABS_KEY, codeProjectsEnabled } from "./code-projects-preferences";
 export const CODE_PROJECTS_LABS_ID = "code-projects";
@@ -27,5 +27,5 @@ function document_(enabled: boolean, revision: string, shared: boolean): Configu
 }
 
 export function codeProjectsLabsSource(manager?: string) {
-  return uiLabSource(manager, "code_projects", FIELD, { ...codeProjectsPreference, writeLocal: writeCodeProjectsEnabled }, document_);
+  return uiLabFormSource(manager, "code_projects", FIELD, document_, writeCodeProjectsEnabled);
 }

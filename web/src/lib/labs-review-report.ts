@@ -1,7 +1,6 @@
 import { t } from "../i18n";
 import { CONFIGURATION_VERSION, type ConfigurationDocument } from "./configuration/contract";
-import { uiLabSource } from "./ui-lab-source";
-import { reviewReportLabPreference } from "./labs";
+import { uiLabFormSource } from "./ui-lab-source";
 
 const ID = "review-report";
 const FIELD = "review_report";
@@ -26,5 +25,5 @@ function document_(enabled: boolean, revision: string, shared: boolean): Configu
 }
 
 export function reviewReportLabsSource(manager?: string) {
-  return uiLabSource(manager, "review_report", FIELD, reviewReportLabPreference, document_);
+  return uiLabFormSource(manager, "review_report", FIELD, document_);
 }

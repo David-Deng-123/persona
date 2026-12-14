@@ -1,49 +1,125 @@
 package settings
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-var uiLabFields = []struct {
+type uiLabField struct {
 	id    string
-	field func(*assistantwire.UILabs) **bool
-}{
-	{"todo_detail_layout", func(v *assistantwire.UILabs) **bool { return &v.TodoDetailLayout }},
-	{"verify_drawer", func(v *assistantwire.UILabs) **bool { return &v.VerifyDrawer }},
-	{"review_report", func(v *assistantwire.UILabs) **bool { return &v.ReviewReport }},
-	{"sidebar_keep_place", func(v *assistantwire.UILabs) **bool { return &v.SidebarKeepPlace }},
-	{"code_projects", func(v *assistantwire.UILabs) **bool { return &v.CodeProjects }},
+	field func(*assistantwire.UILabs) *assistantwire.LabChoice
 }
 
-// PatchUILabs applies explicit choices whose stored values still match the patch expectations.
-func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool) error {
+// Only these preferences are exposed through persona_settings.
+var toolLabs = []uiLabField{
+	{"todo_detail_layout", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TodoDetailLayout }},
+	{"verify_drawer", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.VerifyDrawer }},
+	{"review_report", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.ReviewReport }},
+	{"sidebar_keep_place", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SidebarKeepPlace }},
+	{"code_projects", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.CodeProjects }},
+}
+
+var uiLabFields = append(toolLabs,
+	uiLabField{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
+	uiLabField{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
+	uiLabField{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
+)
+
+// UILabResets distinguishes an explicit null with an expectation from an omitted field.
+func UILabResets(raw json.RawMessage, patch assistantwire.UILabs, expected map[string]*bool) map[string]bool {
+	var resets map[string]bool
+	for _, lab := range uiLabFields {
+		if _, ok := expected[lab.id]; ok && *lab.field(&patch) == assistantwire.LabUnset && HasPatchKey(raw, lab.id) {
+			if resets == nil {
+				resets = make(map[string]bool)
+			}
+			resets[lab.id] = true
+		}
+	}
+	return resets
+}
+
+// PatchUILabs checks the device's last read inside the settings transaction.
+func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool, resets map[string]bool) error {
+	updated := *current
 	for _, lab := range uiLabFields {
 		next := *lab.field(&patch)
-		if next == nil {
+		if next == assistantwire.LabUnset && !resets[lab.id] {
 			continue
 		}
-		field := lab.field(current)
-		if want, ok := expected[lab.id]; ok && !SameOptionalBool(*field, want) {
+		field := lab.field(&updated)
+		if want, ok := expected[lab.id]; ok && *field != assistantwire.LabChoiceOf(want) {
 			return fmt.Errorf("%w: %s setting changed", ErrLabsConflict, lab.id)
 		}
 		*field = next
 	}
+	*current = updated
 	return nil
 }
 
-// SameOptionalBool distinguishes unset from explicit false.
-func SameOptionalBool(a, b *bool) bool {
-	return a == b || (a != nil && b != nil && *a == *b)
+// UILabsChanged distinguishes an explicit opt-out from an unset preference.
+func UILabsChanged(before, after assistantwire.UILabs) bool {
+	return before != after
 }
 
-// UILabsChanged reports whether any stored preference has changed.
-func UILabsChanged(before, after assistantwire.UILabs) bool {
-	for _, lab := range uiLabFields {
-		if !SameOptionalBool(*lab.field(&before), *lab.field(&after)) {
+// HasPatchKey reports whether top-level JSON object raw contains key, using case-insensitive
+// matching to stay consistent with Go's encoding/json struct-field decoding.
+func HasPatchKey(raw json.RawMessage, key string) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		k, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(k, key) {
 			return true
+		}
+		if err := skipJSONValue(dec); err != nil {
+			return false
 		}
 	}
 	return false
+}
+
+func skipJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
+	}
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return nil
 }

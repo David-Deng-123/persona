@@ -24,6 +24,12 @@ var reversibleLabIDs = []string{
 	"timeline_highlights", "agents_highlights", "visual_answers_density", "intelligent_ui_v1",
 }
 
+func TestLabsSharedChoices(t *testing.T) {
+	for _, id := range reversibleLabIDs[:5] {
+		t.Run(id, func(t *testing.T) { testSharedUILab(t, id) })
+	}
+}
+
 func TestLabsProfileOptionalValuesAndConflict(t *testing.T) {
 	s, hub, _ := newLabsService(t, false)
 	request := func(method, role, manager, body string, status int) map[string]json.RawMessage {
@@ -178,14 +184,12 @@ func TestLabsAutomaticSaveRejectsConcurrentChanges(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("automatic settings write did not finish")
 			}
-			var profile struct {
-				VerifyDrawer *bool `json:"verify_drawer"`
-			}
+			var profile assistantwire.UILabs
 			view := labsProfileRequest(t, s, http.MethodGet, assistantwire.AssistantID, "full", "")
 			if err := json.Unmarshal(view.Body.Bytes(), &profile); view.Code != http.StatusOK || err != nil {
 				t.Fatalf("read profile: %s (%v)", view.Body, err)
 			}
-			if saved := profile.VerifyDrawer; saved != nil && *saved {
+			if profile.VerifyDrawer == assistantwire.LabOn {
 				t.Fatal("stale write enabled the lab")
 			}
 			records := st.auditRecords()

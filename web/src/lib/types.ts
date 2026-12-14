@@ -166,6 +166,9 @@ export interface ModelPick {
   /** The four dimensions' runtime and channel (lib/execution.ts); the hub projects them from the launcher, and back. */
   runtime?: string;
   channel?: string;
+  /** Pinned (feature `assistant_model_pick_pin`): Switch all models never makes this conversation follow the defaults.
+   *  Output only: the panel pins with PUT …/model {pinned}. */
+  pinned?: boolean;
 }
 
 /** Session.pending_switch (#5035). `agent` is set on a switch to the other engine (feature `engine_switch`, #5054):
@@ -224,6 +227,13 @@ export interface SessionCapabilities {
 /** A session's work state (docs/assistant/agent-work.md): working, blocked on a named precondition, or done. */
 export interface WorkState {
   phase: "working" | "blocked" | "done" | "";
+  /** Unified child-work counts (#29846): managed todos, native subagents, workflows and child sessions. Present with
+   *  an empty phase when the conversation has no turn-triage state. Absent from older hubs. */
+  running?: number;
+  needs_you?: number;
+  failed?: number;
+  /** Units that finished within the last 24 hours. */
+  done_recent?: number;
   /** End of this turn, unlike state_since which changes when a reply is read or the hub restarts. */
   turn_at?: string;
   /** What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error). */
@@ -345,6 +355,8 @@ export interface Session {
   agent_name?: string;
   source_kind?: string;
   source_thread_id?: string;
+  /** For a bound AGY pane the server lists its conversation first, followed by former pane IDs. */
+  aliases?: string[];
   source_instance_id?: string;
   parent_thread_id?: string;
   read_only_reason?: string;
@@ -477,6 +489,8 @@ export interface Session {
   pending_interactions?: number;
   unseen_result?: boolean;
   queued?: string[];
+  /** Zero-based positions in queued that may already have been delivered. Review or withdraw only. */
+  queued_unconfirmed?: number[];
   /** In a Persona chat, the last this many of `queued` came from other conversations: the assistant delivers them when
    *  the turn ends, and the strip's actions leave them alone (#4342). */
   queued_relayed?: number;
@@ -1339,6 +1353,9 @@ export interface Interaction {
   /** Whether answering "Always allow" is kept, as the manager says (#3590): false hides the choice, true offers it;
    *  absent (an older hub, an Agents session's card) the card's own rule (offersAlways). */
   always_honored?: boolean;
+  /** The "always allow" choices the manager offers on a connector write's card (#30587): answering Allow with one of
+   *  them as `always_allow` keeps an auto-allow rule. Absent or empty: the card offers none. */
+  auto_allow_options?: AutoAllowOption[];
   /** The tool by its name for people, from the manager: its own tools ("iPhone control" for iphone_do) and Persona's
    *  MCP tools on a node's card ("Report to supervisor · Done", #4966); absent on other cards. */
   tool_title?: string;
@@ -1436,6 +1453,15 @@ export interface Launcher {
   /** Where it starts the session when not in a terminal: "claude_desktop" (the launcher `claude-desktop`, Claude's desktop
    *  app, #5480) or "codex_app" (`codex-app`, the Codex App, #5726); lib/desktop-start.ts. Absent for every other one. */
   source?: string;
+  /** `agy-profile:<id>` when this launcher represents an Antigravity account profile (proto.Launcher.QuotaScope);
+   *  empty for all other launchers or older hubs that do not advertise the scope. */
+  quota_scope?: string;
+  /** The AGY profile id when this launcher is an Antigravity profile launcher (proto.Launcher.ProfileID).
+   *  Empty for the default agy launcher (no profile) or every non-AGY launcher. */
+  profile_id?: string;
+  /** Per-profile isolation: "file" for each AGY profile, "keychain" when the default AGY account uses the macOS keychain
+   *  (proto.Launcher.IsolationMode). Absent for non-AGY launchers. */
+  isolation_mode?: string;
   /** How its last check or start went on the computer the list is for (GET /machines/{mid}/launchers,
    *  docs/server/launcher-health.md); absent: never checked, a failure too old to count, or an older hub. */
   health?: LauncherHealth;
@@ -1476,6 +1502,24 @@ export interface ConversationGroup {
   color: ConversationGroupColor;
 }
 
+/** One server-owned ordinary pinned Persona conversation reference (assistantwire.ConversationPin, #31269). */
+export interface ConversationPin {
+  conversation_id: string;
+  machine_id: string;
+}
+
+/** Receipt returned by POST / DELETE /api/v1/assistant/conversations/{id}/pin (#31269). */
+export interface ConversationPinReceipt {
+  conversation_id: string;
+  pinned: boolean;
+  changed: boolean;
+}
+
+/** Receipt returned by POST /api/v1/assistant/directions/{id}/end-and-pin (#31269). */
+export interface EndAndPinReceipt extends ConversationPinReceipt {
+  ended: boolean;
+}
+
 /** The colors a group takes, named as the --hue-* tokens (the hub's assistantwire.ConversationGroupColors). */
 export type ConversationGroupColor = "gray" | "blue" | "green" | "amber" | "orange" | "pink" | "purple" | "teal";
 
@@ -1497,6 +1541,9 @@ export interface AutoFreshSegmentSettings {
   max_tokens_max?: number;
 }
 
+/** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
+export type UILabChoice = boolean | null;
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1505,12 +1552,11 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** Opt in to the Sorting model for complex approval explanations. Omitted by older managers. */
   approval_plain_explain?: boolean;
   auto_approve_reversible_settings?: boolean;
-  // An omitted Labs field means an older hub. Null means the hub supports it and has no saved choice.
-  todo_detail_layout?: boolean | null;
-  verify_drawer?: boolean | null;
-  review_report?: boolean | null;
-  sidebar_keep_place?: boolean | null;
-  code_projects?: boolean | null;
+  todo_detail_layout?: UILabChoice;
+  verify_drawer?: UILabChoice;
+  review_report?: UILabChoice;
+  sidebar_keep_place?: UILabChoice;
+  code_projects?: UILabChoice;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";
@@ -1531,6 +1577,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** The current directions' opaque ids, in hub order: a conversation-backed id indexes `conversations`; an external
    *  one has no Persona conversation and gets its target from the direction tree or `/assistant/leaders` (#8236). */
   leaders?: string[];
+  /** Ordinary pinned Persona conversations in hub order (newest pin first; edited via pin endpoints, read-only on PUT/PATCH, #31269). */
+  pinned_conversations?: ConversationPin[];
+  /** True when both the current Hub and Manager support ordinary conversation pins and end-and-pin (#31269). */
+  conversation_pins_supported?: boolean;
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
   /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */
@@ -1548,13 +1598,15 @@ export interface AssistantInfo extends TodoReadMetadata {
   conversation_order?: string[];
   /** Exact user-chosen tag filter entries (#12018); null or absent means the automatic all-in-use-tag row. */
   conversation_tag_filters?: string[] | null;
-  /** The sidebar's groups of chats (#25940), in order, each a tag and its color; the hub derives them from the filter
-   *  entries until the user sets them. Null is no group; absent is a hub without groups (lib/conversation-groups.ts). */
+  /** The sidebar's groups of chats (#25940), in order, each a tag and its color; null/absent settings derive from legacy
+   * filter entries until the user sets them, while [] is authoritative empty (lib/conversation-groups.ts). */
   conversation_groups?: ConversationGroup[] | null;
+  /** The manager atomically compares the list on replacement, move and rename; absent or false means read-only. */
+  conversation_groups_conditional?: boolean;
   /** The background supervisor's conversation (#4927, lib/background-supervisor.ts): its session id once the hub made
    *  it; absent before that and from an older hub. Read-only. */
   background_supervisor?: string;
-  /** Unified experimental To-dos & Tasks Labs toggle (#14538, #14584); off by default and absent from older hubs. */
+  /** Compatibility signal for managers using the unified to-do projection. */
   todos_v2?: boolean;
   /** Task Kernel Labs toggle (#19908). On by default and absent from older hubs. */
   tasks_kernel?: boolean;
@@ -1570,16 +1622,18 @@ export interface AssistantInfo extends TodoReadMetadata {
   todos_v2_quiet_hours?: string;
   /** Digest batching window in minutes (0, 30, 60, or 120) for non-urgent notifications under todos_v2 (#16433). */
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
-  /** Unified experimental Integrations & Extensions Labs toggle (#14802, #14805); off by default and absent from older hubs. */
+  /** Older managers may not support editing channel routes. */
   integrations_v2?: boolean;
   /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
   timeline_highlights?: boolean;
   /** Experimental collaboration roles and compact handoffs (#26447); off by default and absent from older managers. */
   collaboration_roles?: boolean;
+  /** Covered-by task relation (#31238); off by default and absent from older hubs. */
+  covered_by_task?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
-  /** Legacy Settings preview value that older hubs can still include in their profiles. */
-  settings_v2?: boolean;
+  /** null until saved, absent on managers without this UI lab. */
+  focused_directions?: UILabChoice;
   /** Visual answer density preference: "auto" (default), "compact", or "text_only". */
   visual_answers_density?: "auto" | "compact" | "text_only";
   /** Phase 1 borderless container & semantic `--p-*` theme injection Lab toggle; off by default. */
@@ -1592,6 +1646,9 @@ export interface AssistantInfo extends TodoReadMetadata {
   sidebar_derived_nav?: boolean;
   /** More legible chat work rows Labs toggle (#30031); off by default and absent from older managers. */
   readable_work_rows?: boolean;
+  /** Absent on older hubs, null until a shared choice is saved. */
+  task_detail_tabs?: UILabChoice;
+  rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
   conversations: Session[];
@@ -1714,3 +1771,13 @@ export interface UndeliveredMessage {
 /** Why a logical conversation's input has not gone in (proto.UndeliveredReason). receipt_expired is `failed`: it may
  *  have gone in, so the owner looks and picks Retry (sent once more, last in the queue) or Ignore; the rest wait. */
 export type UndeliveredReason = "awaiting_receipt" | "behind_unconfirmed" | "switch_pending" | "queued" | "receipt_expired";
+
+/** One "always allow" choice of a connector write's card (Interaction.auto_allow_options, #30587). */
+export interface AutoAllowOption {
+  scope: "conversation" | "tool_target";
+  duration: "conversation" | "24h" | "7d" | "forever";
+  /** What a tool_target rule pins, "<argument>=<value>"; absent when the extension decides (delegated). */
+  target?: string;
+  /** The extension keeps the lease itself and checks every later call. */
+  delegated?: boolean;
+}

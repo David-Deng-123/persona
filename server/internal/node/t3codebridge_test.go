@@ -86,6 +86,14 @@ type fakeT3Code struct {
 	titles   []string          // "<cli|mcp|full> <title> [generate]" of each start, the title it was launched with
 	updates  []string          // "<mcp|full> <thread> <action> [<title>]" of each t3_thread_update
 	started  map[string]string // thread -> the runtime mode it was launched in, for threads not listed yet
+
+	// Queued messages (t3codebridge_queue.go): each thread's queue in T3 Code's send order, and the cancels, sends and
+	// interrupts in the order T3 Code got them ("cancel <how> <thread> <run>", "send <thread> <text>",
+	// "interrupt <thread> stop|turn").
+	queue          map[string][]t3codeFakeQueued
+	queueOps       []string
+	failCancelRun  string // if set, t3_queue cancel for this run fails with a non-"not queued" tool error
+	failSendSubstr string // if set, `t3 thread send` whose stdin contains this fails
 }
 
 // t3codeFakeLaunched is the thread t3_thread_launch makes: T3 Code names one launched for an MCP caller "mcp:" and a
@@ -381,10 +389,19 @@ func (f *fakeT3Code) serve(w http.ResponseWriter, r *http.Request) {
 			writeT3Failure(w, msg.ID, "runtime_mode_escalation_denied", "This session's access is approval-required.")
 			return
 		}
+		stop, _ := args["stop"].(bool)
 		f.mu.Lock()
 		f.interrupts = append(f.interrupts, tid)
+		f.queueOps = append(f.queueOps, "interrupt "+tid+" "+map[bool]string{true: "stop", false: "turn"}[stop])
+		active := t3codeFakeActive(f.statusLocked(tid))
 		f.mu.Unlock()
+		if !stop && !active { // T3 Code interrupts the newest running turn, and none runs
+			writeT3Tool(w, msg.ID, map[string]any{"threadId": tid, "runId": nil, "status": "no_active_run"})
+			return
+		}
 		writeT3Tool(w, msg.ID, map[string]any{"threadId": tid, "runId": "run-2", "status": "interrupt_requested"})
+	case "t3_queue":
+		f.queueTool(w, msg.ID, args, fullAccess)
 	case "t3_thread_organize":
 		tid, _ := args["threadId"].(string)
 		f.mu.Lock()
@@ -602,29 +619,33 @@ func (f *fakeT3Code) read(w http.ResponseWriter, id json.RawMessage, args map[st
 		{"position": 1, "itemId": "i1", "type": "reasoning", "status": "completed", "text": text("Looking at the Makefile"), "updatedAt": "2026-11-20T09:59:01.000Z"},
 		{"position": 2, "itemId": "i2", "type": "command_execution", "status": "completed", "title": text("make lint"), "text": text("ok"), "updatedAt": "2026-11-20T09:59:02.000Z"},
 		{"position": 3, "itemId": "i3", "type": "checkpoint", "status": "completed", "updatedAt": "2026-11-20T09:59:03.000Z"},
-		{"position": 4, "itemId": "i4", "type": "assistant_message", "status": "completed", "text": text("The build is tidy."), "updatedAt": "2026-11-20T09:59:04.000Z"},
+		{"position": 4, "itemId": "i4", "type": "assistant_message", "status": "completed", "text": text("The build "), "textTruncated": true, "nextTextOffset": 10, "updatedAt": "2026-11-20T09:59:04.000Z"},
 	}
-	after := -1
+	// Large items can fill a page before the requested limit. T3 defaults to the newest page.
+	limit := min(2, int(args["limit"].(float64)))
+	end := len(all)
+	if v, ok := args["beforePosition"].(float64); ok {
+		end = int(v)
+	}
+	start := max(0, end-limit)
 	if v, ok := args["afterPosition"].(float64); ok {
-		after = int(v)
+		start = int(v) + 1
+		end = min(len(all), start+limit)
 	}
-	limit := 100
-	if v, ok := args["limit"].(float64); ok {
-		limit = int(v)
-	}
-	var page []map[string]any
-	for _, it := range all {
-		if it["position"].(int) > after && len(page) < limit {
-			page = append(page, it)
-		}
+	page := all[start:end]
+	if args["itemId"] == "i4" && args["textOffset"] == float64(10) {
+		page = []map[string]any{{"position": 4, "itemId": "i4", "type": "assistant_message", "text": "is tidy."}}
 	}
 	var next any
 	if len(page) > 0 {
 		next = page[len(page)-1]["position"]
 	}
 	tid, _ := args["threadId"].(string)
-	thread := map[string]any{"threadId": tid, "itemCount": len(all)}
+	thread := map[string]any{"threadId": tid, "itemCount": len(all), "activeRunId": nil}
 	f.mu.Lock()
+	if status := f.statusLocked(tid); t3codeFakeActive(status) {
+		thread["activeRunId"], thread["status"] = "run-active", status
+	}
 	if !f.countless[tid] {
 		thread["pendingRequestCount"] = len(f.questions[tid])
 	}
@@ -860,7 +881,11 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		f.pairings = append(f.pairings, label)
 		return json.Marshal(map[string]any{"id": "pair-1", "credential": "PAIRCODE2345", "label": label})
 	case strings.HasPrefix(joined, "thread send --json "):
+		if f.failSendSubstr != "" && strings.Contains(stdin, f.failSendSubstr) {
+			return nil, errors.New("t3 thread send: transient connection error")
+		}
 		f.sends = append(f.sends, args[3]+" "+stdin)
+		f.queueOps = append(f.queueOps, "send "+args[3]+" "+stdin)
 		// A busy thread (a running turn, one waiting on a question among them) gets the message as its next turn.
 		threads, delivery := f.threads, "started"
 		if threads == nil {

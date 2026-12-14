@@ -67,6 +67,7 @@ internal fun buildSidebarPageEntries(
     overviewCount: Int = 0,
     overviewDot: Boolean = false,
     tasksSplit: SidebarTasksSplit? = null,
+    onHomeTerminal: (() -> Unit)? = null,
 ): List<SidebarPageEntry> = buildList {
     if (onOverview != null) {
         add(SidebarPageEntry(
@@ -146,6 +147,15 @@ internal fun buildSidebarPageEntries(
             onClick = onHealth,
         ))
     }
+    if (onHomeTerminal != null) {
+        add(SidebarPageEntry(
+            navKey = "terminal",
+            label = stringResource(R.string.assistant_terminal),
+            icon = PersonaIcons.terminal,
+            selected = shadedPlace == AssistantSidebarShade.Terminal,
+            onClick = onHomeTerminal,
+        ))
+    }
     pages.forEach { page ->
         val navKey = canonicalSidebarPageKey(page.key)
         val group = page.groupId?.takeIf(String::isNotEmpty)?.let { id ->
@@ -187,14 +197,21 @@ internal fun LazyListScope.sidebarPageSections(
     merged: Boolean,
     moreExpanded: Boolean,
     iconMode: SidebarIconMode? = null,
+    sidebarOmitted: List<String> = emptyList(),
+    narrowDrawer: Boolean = false,
     onToggleMore: () -> Unit,
 ) {
+    if (narrowDrawer) {
+        sidebarNavGridSections(entries, prefs, moreExpanded, iconMode, sidebarOmitted, onToggleMore)
+        return
+    }
     val arranged = arrangeSidebarSections(
         pages = entries,
         prefs = prefs,
         keyOf = { it.navKey },
         groupOf = { it.group },
         topOf = { it.top },
+        sidebarOmitted = sidebarOmitted,
     )
     val visibleSections = arranged.sections.filter { section ->
         section.pages.isNotEmpty() || (section.id == "" && arranged.more.isNotEmpty())

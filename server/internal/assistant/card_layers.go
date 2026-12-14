@@ -68,7 +68,7 @@ const (
 	cardPageAlert          = "page_alert"           // views/pages_alert.go: a watch page's alert rule newly tripped
 	cardExternalWatch      = "external_watch"       // inbox_external_watch.go: a deterministic external watch rule matched
 	cardMinutesReady       = "minutes_ready"        // kb_minutes.go: a recording's minutes
-	cardWeeklyReview       = "weekly_review"        // modules_weekly_review_meeting.go: the scheduled review is ready
+	cardWeeklyReview       = "weekly_review"        // a saved weekly review notification
 	cardDayRecap           = "day_recap"            // kb_day.go: the day's recap
 	cardBriefFallback      = "brief_fallback"       // briefing_fallback.go: the briefing itself, when its run failed
 	cardNodeUpdateFailed   = "node_update_failed"   // main.go, nodeupdate.FailedNotice: an automatic update failed (#24921)
@@ -771,7 +771,7 @@ func (s *Service) reportCardLedger(ctx context.Context, now time.Time) {
 	rows := slices.Clone(b.days[day])
 	b.mu.Unlock()
 	text := cardLedgerReport(day, rows)
-	if u := unattendedReport(unattendedOwnerless(s.unattendedHandedOut(), s.settings(ctx))); u != "" {
+	if u := unattendedReport(s.unattendedBySupervisor(ctx, s.unattendedHandedOut())); u != "" {
 		text = strings.TrimSpace(text + "\n\n" + u)
 	}
 	if sc := s.selfCheckReportText(ctx, now); sc != "" {

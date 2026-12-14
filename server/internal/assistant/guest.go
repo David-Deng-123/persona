@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/compat"
 	"slices"
 	"strings"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Guest conversations (docs/assistant/assistant.md ("Guest conversations"), #5195): a conversation an extension opens to answer someone else
@@ -113,8 +113,11 @@ func (s *Service) guestSet(ctx context.Context, machine, id string, tools []stri
 
 // guestSetRoom notes that conversation id on machine is recording's room (before the node starts it: its first MCP
 // calls come before the start answers).
-func (s *Service) guestSetRoom(ctx context.Context, machine, id, recording string) error {
-	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: s.meetingRoomToolNames(), Kind: guestKindMeeting, Recording: recording})
+func (s *Service) guestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error {
+	if len(tools) == 0 {
+		tools = append(s.meetingRoomToolNames(), meetingtools.WorkToolNames()...)
+	}
+	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: slices.Clone(tools), Kind: guestKindMeeting, Recording: recording})
 }
 
 // guestSetHandoff notes that conversation id on machine answers handoff (before the node starts it).
@@ -422,17 +425,6 @@ func (s *Service) guestPrepare(ctx context.Context, machine string) (string, err
 		return "", errors.New("the node prepared no guest directory")
 	}
 	return prep.Cwd, nil
-}
-
-// guestTools narrows a node's tool list to a guest conversation's: only its tools, in the list's order.
-func guestTools(all []proto.Tool, allowed []string) []proto.Tool {
-	out := []proto.Tool{}
-	for _, t := range all {
-		if slices.Contains(allowed, t.Name) {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 // handoffOf is the proxy reply machine's conversation session answers; false when it is none; an error when that

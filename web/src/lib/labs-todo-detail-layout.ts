@@ -1,7 +1,6 @@
 import { t } from "../i18n";
 import { CONFIGURATION_VERSION, type ConfigurationDocument } from "./configuration/contract";
-import { uiLabSource } from "./ui-lab-source";
-import { todoDetailLayoutPreference } from "./labs";
+import { uiLabFormSource } from "./ui-lab-source";
 
 const ID = "todo-detail-layout";
 const FIELD = "layout";
@@ -26,5 +25,5 @@ function document_(enabled: boolean, revision: string, shared: boolean): Configu
 }
 
 export function todoDetailLayoutLabsSource(manager?: string) {
-  return uiLabSource(manager, "todo_detail_layout", FIELD, todoDetailLayoutPreference, document_);
+  return uiLabFormSource(manager, "todo_detail_layout", FIELD, document_);
 }

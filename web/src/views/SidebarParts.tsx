@@ -11,8 +11,8 @@ import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
-import { arrangeSections, useSidebarPrefs } from "../lib/sidebar-pages";
-import { isProtectedNavPage, useHiddenNavPages } from "../lib/sidebar-display";
+import { arrangeSections, readSidebarOmitted, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
+import { useHiddenNavPages, useSyncedSidebarVisibility } from "../lib/sidebar-display";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
 import { toneOf } from "../lib/extension-ui-presentation";
@@ -144,6 +144,9 @@ export function useNavPages() {
   const slotManager = useChosenManager() ?? undefined;
   const shown = useShownManager();
   const extensionPages = useExtensionSlot("nav_page", slotManager);
+  // the extensions' side panel pages (side_panel): not sidebar rows, ⌘K opens them beside the page
+  const sidePanelPlaces = useExtensionSlot("side_panel", slotManager);
+  const sidePanels = useMemo(() => sidePanelPlaces.map((p) => ({ ...p, ...(slotManager ? { manager: slotManager } : {}) })), [sidePanelPlaces, slotManager]);
   // Colored sidebar icons (#10822): a built-in page's color, an extension's page the one its manifest names; none otherwise
   const colored = useSidebarIconMode() === "colored";
   const tint = (p: NavPage, color: UIColor | undefined): NavPage => (colored && color ? { ...p, color } : p);
@@ -210,18 +213,18 @@ export function useNavPages() {
   // and in their groups (#9071): `pages` is every group's in order, for the rail, the drawer and ⌘K.
   // Entries hidden in Settings › Appearance › Show in sidebar & More (#27527) are omitted from sidebar/More while `all` stays
   // complete so ⌘K, direct routes, Start page, and Settings › Sidebar pages remain unaffected.
-  const hiddenNavPages = useHiddenNavPages();
-  const visibleAll = hiddenNavPages.size === 0
-    ? all
-    : all.filter((p) => !hiddenNavPages.has(p.k) || isProtectedNavPage(p.k));
-  const { sections, more, keys: order } = arrangeSections(visibleAll, useSidebarPrefs());
+  const local = useHiddenNavPages();
+  const omitted = useSidebarOmitted();
+  const syncedVisibility = useSyncedSidebarVisibility();
+  const hiddenNavPages = syncedVisibility ? omitted : readSidebarOmitted([...local]);
+  const { sections, more, keys: order } = arrangeSections(all, useSidebarPrefs(), hiddenNavPages);
   const pages = sections.flatMap((s) => s.pages);
   // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts);
   // To-dos split opens Tasks (lib/todos-split.ts)
   const starredKnown = stars !== undefined;
   useStartPageCheck((k) => all.some((p) => p.k === k) || (split && k === "todos"), board !== null, starredKnown, slotManager, artifactsEnabled !== null);
 
-  return { phase, online, total, main, pages, sections, more, order, all, starredKnown };
+  return { phase, online, total, main, pages, sections, more, order, all, starredKnown, hiddenNavPages, syncedVisibility, sidePanels };
 }
 
 /** The pages under "More" as menu rows (the phone's grid, the rail): a choice opens the page, then `onNavigate`

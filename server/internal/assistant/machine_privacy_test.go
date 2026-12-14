@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -70,12 +69,14 @@ func TestAssistantMachineAuthorization(t *testing.T) {
 		Gates:      []proto.CommandGate{{Command: "gated", Secret: []string{"GATED_TOKEN"}}},
 		MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
 	}
-	if got, err := s.assistantLark(ctx, "server"); err != nil || !reflect.DeepEqual(got, ext.lark) {
+	wantServer := ext.lark
+	wantServer.ApprovalInlinePreviewMaxChars = 8000 // every machine gets the effective preview cap
+	if got, err := s.assistantLark(ctx, "server"); err != nil || !reflect.DeepEqual(got, wantServer) {
 		t.Fatalf("assistant's machine: %+v %v", got, err)
 	}
 	// Another personal machine: the rules and lark-cli's name for its gate (#5479); never the command gates, the
 	// extensions' MCP servers or the manager computer's profile.
-	want := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{Bin: "lark-cli"}}
+	want := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{Bin: "lark-cli"}, ApprovalInlinePreviewMaxChars: 8000}
 	if got, err := s.assistantLark(ctx, "other"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("other machine: %+v %v", got, err)
 	}
@@ -83,7 +84,7 @@ func TestAssistantMachineAuthorization(t *testing.T) {
 	if got, _ := s.assistantLark(ctx, "other"); got.CLI == nil || got.CLI.Bin != "" {
 		t.Fatalf("other machine, default bin: %+v", got.CLI)
 	}
-	wantWork := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{}}
+	wantWork := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{}, ApprovalInlinePreviewMaxChars: 8000}
 	if got, err := s.assistantLark(ctx, "work"); err != nil || !reflect.DeepEqual(got, wantWork) {
 		t.Fatalf("legacy work machine: %+v %v", got, err)
 	}
@@ -112,12 +113,7 @@ func TestOtherMachineLarkRelaysWithoutCredentials(t *testing.T) {
 		Auth:    &proto.GateAuth{Header: "Authorization", Value: "${DIRECT_TOKEN}"},
 		Env:     map[string]string{"DIRECT_TOKEN": "direct-secret"},
 	}
-	incomplete := proto.CommandGate{
-		Command:   "incomplete-relay-cli",
-		Relay:     true,
-		SocketEnv: "EXAMPLE_SOCKET",
-		Env:       map[string]string{"EXAMPLE_TOKEN": "incomplete-secret"},
-	}
+	incomplete := proto.CommandGate{Command: "incomplete-relay-cli", Relay: true, SocketEnv: "EXAMPLE_SOCKET", Env: map[string]string{"EXAMPLE_TOKEN": "incomplete-secret"}}
 	ext.lark = proto.AssistantLark{Gates: []proto.CommandGate{direct, relay, incomplete}}
 	before, _ := json.Marshal(ext.lark)
 
@@ -128,7 +124,7 @@ func TestOtherMachineLarkRelaysWithoutCredentials(t *testing.T) {
 	wantRelay := relay
 	wantRelay.Env = nil
 	wantRelay.Auth = nil
-	want := proto.AssistantLark{Gates: []proto.CommandGate{wantRelay}}
+	want := proto.AssistantLark{Gates: []proto.CommandGate{wantRelay}, ApprovalInlinePreviewMaxChars: 8000}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("other machine:\n got: %+v\nwant: %+v", got, want)
 	}
@@ -338,7 +334,7 @@ func TestWorkMachineNotifyStillReachesHub(t *testing.T) {
 func TestCustomCwdHubStartedAssistantAuthorization(t *testing.T) {
 	s, d, f, ext := privacyService(t)
 	st, ctx, customCwd := &memStore{}, context.Background(), "/tmp/custom-workdir"
-	extReview := string(extwire.WebBundleReviewSessionID([10]byte{1}))
+	extReview := "77656272-6576-4100-8000-000000000000"
 	s.setStore(func() Store { return st })
 	d.machines["twin"].home = "" // remote machine before home directory is reported
 	for _, r := range [][3]string{

@@ -1,7 +1,6 @@
 import { t } from "../i18n";
 import { CONFIGURATION_VERSION, type ConfigurationDocument } from "./configuration/contract";
-import { uiLabSource } from "./ui-lab-source";
-import { verifyDrawerEnabledPreference } from "./labs";
+import { uiLabFormSource } from "./ui-lab-source";
 
 export const VERIFY_DRAWER_LABS_ID = "verify-drawer";
 export const VERIFY_DRAWER_FIELD = "enabled";
@@ -26,5 +25,5 @@ function document_(enabled: boolean, revision: string, shared: boolean): Configu
 }
 
 export function verifyDrawerLabsSource(manager?: string) {
-  return uiLabSource(manager, "verify_drawer", VERIFY_DRAWER_FIELD, verifyDrawerEnabledPreference, document_);
+  return uiLabFormSource(manager, "verify_drawer", VERIFY_DRAWER_FIELD, document_);
 }

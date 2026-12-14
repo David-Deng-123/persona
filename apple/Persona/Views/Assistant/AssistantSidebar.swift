@@ -932,7 +932,7 @@ struct AssistantSidebar: View {
                         conversations(all, archived: archived)
                     } else if ui.query.isEmpty {
                         // The main conversation first, once, in every layout (#2004): never again under Pin or Recent.
-                        mainItem(all)
+                        if showsEntry("assistant") { mainItem(all) }
                         overviewItem
                         VStack { Divider() }.padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s) // a row lays a bare Divider out upright
                         actions(all)
@@ -1003,7 +1003,7 @@ struct AssistantSidebar: View {
         let out = drawer?.isOut ?? true
         let all = shownConversations
         return VStack(spacing: 0) {
-            mainItem(all)
+            if showsEntry("assistant") { mainItem(all) }
             overviewItem
             Divider().padding(.horizontal, Theme.Space.m).padding(.top, Theme.Space.s)
         }
@@ -1164,8 +1164,8 @@ enum AssistantSidebarPart {
     #endif
     var ending: Session?
     var renaming: Session?
-    /// The chat whose Pin / Unpin confirmation is open (#6214): the menu asks before the hub call.
-    var leaderConfirm: Session?
+    /// The chat whose direction / conversion confirmation is open (#6214, #31269): the menu asks before the hub call.
+    var roleConfirm: ConversationRoleConfirm?
     var showArchived = false
     /// The conversation picked in Archived, Auto conversations or Search: opened when its sheet has gone.
     var picked: SessionKey?
@@ -1217,6 +1217,150 @@ private struct AskChatSearch: ViewModifier {
     }
 }
 
+/// Pending direction-role or direction-to-pin confirmation (#6214, #31269).
+/// Plain Pin / Unpin act immediately and never use this dialog.
+enum ConversationRoleConfirm: Identifiable {
+    case makeDirection(Session, wasPinned: Bool)
+    case endDirection(Session)
+    case endDirectionAndPin(Session)
+
+    var id: String {
+        switch self {
+        case .makeDirection(let s, _): "make:" + s.sessionID
+        case .endDirection(let s): "end:" + s.sessionID
+        case .endDirectionAndPin(let s): "end-and-pin:" + s.sessionID
+        }
+    }
+
+    var session: Session {
+        switch self {
+        case .makeDirection(let s, _), .endDirection(let s), .endDirectionAndPin(let s): s
+        }
+    }
+}
+
+/// Decoupled pin and direction context-menu items shared by `AssistantSidebar` and `AutoConversationsView` (#31269).
+/// Callers guard against main chat, background supervisor, and outside directions.
+struct ConversationRoleMenuItems: View {
+    @Environment(AppModel.self) private var model
+    let session: Session
+    @Binding var confirm: ConversationRoleConfirm?
+
+    var body: some View {
+        let isDirection = model.assistantLeaders.contains(session.sessionID)
+        let isPinned = model.conversationPinsSupported && model.isConversationPinned(session.sessionID)
+        let pending = model.isConversationPinPending(session.sessionID)
+        if isDirection {
+            if model.conversationPinsSupported {
+                Button {
+                    confirm = .endDirectionAndPin(session)
+                } label: {
+                    Label("Convert to Pinned… [Conversation Pins]", systemImage: Theme.Icon.pin)
+                }
+                .disabled(pending)
+            }
+            Button {
+                confirm = .endDirection(session)
+            } label: {
+                Label("End Direction… [Conversation Pins]", systemImage: Theme.Icon.unpin)
+            }
+            .disabled(pending)
+        } else if isPinned {
+            Button {
+                Task { await model.unpinConversation(session.sessionID) }
+            } label: {
+                Label("Unpin [Conversation Pins]", systemImage: Theme.Icon.unpin)
+            }
+            .disabled(pending)
+            Button {
+                confirm = .makeDirection(session, wasPinned: true)
+            } label: {
+                Label("Set as Direction… [Conversation Pins]", systemImage: Theme.Icon.directions)
+            }
+            .disabled(pending)
+        } else {
+            if model.conversationPinsSupported {
+                Button {
+                    Task { await model.pinConversation(session.sessionID, machineID: session.machineID) }
+                } label: {
+                    Label("Pin [Conversation Pins]", systemImage: Theme.Icon.pin)
+                }
+                .disabled(pending)
+            }
+            Button {
+                confirm = .makeDirection(session, wasPinned: false)
+            } label: {
+                Label("Set as Direction… [Conversation Pins]", systemImage: Theme.Icon.directions)
+            }
+            .disabled(pending)
+        }
+    }
+}
+
+private struct ConversationRoleConfirmationModifier: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var confirm: ConversationRoleConfirm?
+
+    func body(content: Content) -> some View {
+        content.accessibleConfirmationDialog(
+            confirm.map(dialogTitle) ?? "",
+            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+            titleVisibility: .visible, hasCancel: true, presenting: confirm
+        ) { action in
+            switch action {
+            case .makeDirection(let session, _):
+                Button(String(localized: "Set as Direction [Conversation Pins]")) {
+                    Task { await model.setDirectionLead(session.sessionID, true) }
+                }
+            case .endDirection(let session):
+                Button(String(localized: "End Direction [Conversation Pins]")) {
+                    Task { await model.setDirectionLead(session.sessionID, false) }
+                }
+            case .endDirectionAndPin(let session):
+                Button(String(localized: "Move to Pinned [Conversation Pins]")) {
+                    Task { await model.endDirectionAndPin(session.sessionID, machineID: session.machineID) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            Text(dialogMessage(for: action))
+        }
+    }
+
+    private func dialogTitle(_ action: ConversationRoleConfirm) -> String {
+        switch action {
+        case .makeDirection:
+            String(localized: "Set as Direction? [Conversation Pins]")
+        case .endDirection:
+            String(localized: "End Direction? [Conversation Pins]")
+        case .endDirectionAndPin:
+            String(localized: "Move to Pinned? [Conversation Pins]")
+        }
+    }
+
+    private func dialogMessage(for action: ConversationRoleConfirm) -> String {
+        let session = action.session
+        let title = session.title.isEmpty || session.title == "Claude Code"
+            ? String(localized: "New Chat [Quick Actions ea4b29]") : session.title
+        switch action {
+        case .makeDirection(_, wasPinned: false):
+            return String(localized: "Set as Direction Confirmation Message [Conversation Pins]")
+        case .makeDirection(_, wasPinned: true):
+            return String(localized: "Set Pinned as Direction Confirmation Message [Conversation Pins]")
+        case .endDirection:
+            return UnpinWords.message(String(localized: "End Direction Confirmation Message \(title) [Conversation Pins]"), model: model)
+        case .endDirectionAndPin:
+            return UnpinWords.message(String(localized: "Move to Pinned Confirmation Message \(title) [Conversation Pins]"), model: model)
+        }
+    }
+}
+
+extension View {
+    func conversationRoleConfirmation(_ confirm: Binding<ConversationRoleConfirm?>) -> some View {
+        modifier(ConversationRoleConfirmationModifier(confirm: confirm))
+    }
+}
+
 /// The sheets and dialogs an `AssistantSidebar`'s rows open, around the sidebar (or the Sidebar layout's column).
 struct AssistantSidebarPresenters: ViewModifier {
     @Environment(AppModel.self) private var model
@@ -1228,30 +1372,7 @@ struct AssistantSidebarPresenters: ViewModifier {
         .confirmClose(Bindable(ui).ending)
         .confirmPermanentDelete(ui.deleting)
         .renameSessionAlert(Bindable(ui).renaming)
-        .accessibleConfirmationDialog(
-            ui.leaderConfirm.map { session in
-                model.assistantLeaders.contains(session.sessionID)
-                    ? String(localized: "Unpin Confirmation Title [Leader Actions 6214]")
-                    : String(localized: "Pin Confirmation Title [Leader Actions 6214]")
-            } ?? "",
-            isPresented: Binding(get: { ui.leaderConfirm != nil }, set: { if !$0 { ui.leaderConfirm = nil } }),
-            titleVisibility: .visible, hasCancel: true, presenting: ui.leaderConfirm) { session in
-            // The hub stays the only state source: only the second choice calls make/end (#6214).
-            let lead = model.assistantLeaders.contains(session.sessionID)
-            Button(lead ? String(localized: "Unpin [Assistant Sidebar b7c40e]")
-                       : String(localized: "Pin [Assistant Sidebar 6d1f2a]")) {
-                Task { await model.setDirectionLead(session.sessionID, !lead) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { session in
-            if model.assistantLeaders.contains(session.sessionID) {
-                let title = session.title.isEmpty || session.title == "Claude Code"
-                    ? String(localized: "New Chat [Quick Actions ea4b29]") : session.title
-                Text(UnpinWords.message(String(localized: "Unpin Confirmation Message \(title) [Leader Actions 6214]"), model: model))
-            } else {
-                Text(String(localized: "Pin Confirmation Message [Leader Actions 6214]"))
-            }
-        }
+        .conversationRoleConfirmation(Bindable(ui).roleConfirm)
         // Tasks over the drawer: a conversation picked in one opens once its sheet is gone, so the sheet's dismissal and
         // the drawer's closing never run together (docs/design/sidebar-navigation.md).
         .sheet(item: Bindable(ui).autoList, onDismiss: openPicked) { route in
@@ -1540,6 +1661,7 @@ extension AssistantSidebar {
         let visible = SidebarNavigationCatalog.visiblePages(
             available,
             using: nav.confirmedArrangement,
+            sidebarOmitted: nav.snapshot.sidebarOmitted,
             hiddenFallback: model.hiddenNavigationPages,
             isLoaded: nav.isLoaded
         )
@@ -1608,6 +1730,15 @@ extension AssistantSidebar {
     }
     #endif
 
+    /// Fixed rows and the compact drawer live outside the editable page catalog.
+    private func showsEntry(_ key: String) -> Bool {
+        #if os(iOS) && canImport(PersonaNavigationSchedules)
+        SidebarNavigationCatalog.showsEntry(key, omitting: SidebarNavigationController.shared.snapshot.sidebarOmitted)
+        #else
+        true
+        #endif
+    }
+
     private var phoneActions: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !usesDrawerFooter {
@@ -1616,24 +1747,24 @@ extension AssistantSidebar {
             meetingRow
             publishedPagesRow
             starredRow
-            if showsRoutines {
+            if showsRoutines, showsEntry("routines") {
                 action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, run: openRoutines)
             }
-            action(String(localized: "Knowledge"), Theme.Icon.knowledge, run: openKnowledge)
-            if let openHealth, hasHealth { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
+            if showsEntry("kb") { action(String(localized: "Knowledge"), Theme.Icon.knowledge, run: openKnowledge) }
+            if let openHealth, hasHealth, showsEntry("health") { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
             extensionRows
         }
     }
 
     @ViewBuilder private var terminalRow: some View {
-        if let openTerminal, model.supportsHomeTerminal {
+        if let openTerminal, model.supportsHomeTerminal, showsEntry("terminal") {
             action(String(localized: "Terminal"), Theme.Icon.terminal, id: "sidebar-terminal", place: .terminal, run: openTerminal)
         }
     }
 
     @ViewBuilder private var starredRow: some View {
         #if os(iOS)
-        if let openStarred, let count = StarredStore.shared.count {
+        if let openStarred, let count = StarredStore.shared.count, showsEntry("starred") {
             action(String(localized: "Starred"), Theme.Icon.starredMessage, id: "sidebar-starred", count: count,
                    badgeLook: .neutral, place: .starred, run: openStarred)
         }
@@ -1641,7 +1772,7 @@ extension AssistantSidebar {
     }
 
     @ViewBuilder private var publishedPagesRow: some View {
-        if let openPublishedPages, WebPublishingAvailability.shared.isEnabled {
+        if let openPublishedPages, WebPublishingAvailability.shared.isEnabled, showsEntry("published-pages") {
             action(String(localized: "Published Pages [Web Publishing]"), Theme.Icon.web,
                    id: "sidebar-published-pages", place: .publishedPages, run: openPublishedPages)
         }
@@ -1652,7 +1783,7 @@ extension AssistantSidebar {
     /// what (`MeetingWords.running`) and opens it.
     @ViewBuilder private var meetingRow: some View {
         #if os(iOS)
-        if let openRecordingsPage {
+        if let openRecordingsPage, showsEntry("recordings") {
             action(MeetingWords.running ?? MeetingWords.place,
                    Theme.Icon.meeting, id: "sidebar-meeting-recording", place: .recordings, run: openRecordingsPage)
         }
@@ -1664,8 +1795,10 @@ extension AssistantSidebar {
     @ViewBuilder private var extensionRows: some View {
         if let onOpenExtension, let scope = ExtensionSlots.shared.scope {
             ForEach(ExtensionSlots.shared.pages, id: \.scopedID) { p in
-                let route = ExtensionNavRoute(p, scope: scope)
-                extensionRow(p, route: route) { onOpenExtension(route) }
+                if showsEntry("p:\(p.owner)/\(p.id)") {
+                    let route = ExtensionNavRoute(p, scope: scope)
+                    extensionRow(p, route: route) { onOpenExtension(route) }
+                }
             }
         }
     }
@@ -1720,7 +1853,7 @@ extension AssistantSidebar {
     @ViewBuilder private func tabPlaceRows(_ all: [Session]) -> some View {
         if let shell {
             let places = ShellTabBar.Item.places(messages: ShellTabBar.showsMessages(on: model))
-            ForEach(places.filter { $0 != .more }, id: \.self) { item in
+            ForEach(places.filter { $0 != .more && showsEntry(ShellTabBar.id($0)) }, id: \.self) { item in
                 if item == .assistant, let tree = model.sidebarConversationTree,
                    let node = tree.secretary(model.assistantMain?.sessionID) {
                     mainItem(all, tree: tree, node: node, selected: inFront(item, shell: shell)) {
@@ -1730,7 +1863,7 @@ extension AssistantSidebar {
                     placeRow(item, shell: shell)
                 }
             }
-            ForEach(TabPins.shown(model: model)) { pin in
+            ForEach(TabPins.shown(model: model).filter { showsEntry($0.id) }) { pin in
                 tabPlaceRow(symbol: pin.symbol, title: pin.title, selected: shell.pinShown == pin.id,
                             id: "pin-" + pin.id) {
                     drawer?.close()
@@ -1902,7 +2035,7 @@ extension AssistantSidebar {
 
     /// Morning Overview (#23301): pinned right below Main Chat in the sidebar.
     @ViewBuilder private var overviewItem: some View {
-        if let onOverview {
+        if let onOverview, showsEntry("home") {
             action(
                 String(localized: "Overview [Sidebar]", defaultValue: "Overview", comment: "Sidebar entry for the morning overview page"),
                 Theme.Icon.overview,
@@ -2059,7 +2192,7 @@ extension AssistantSidebar {
         if !directions.isEmpty {
             let directionIDs = directions.map(\.id)
             let canReorderDirections = directions.count > 1
-            heading(String(localized: "Directions")) { EmptyView() }
+            heading(String(localized: "Directions [Conversation Pins]")) { EmptyView() }
             // Each tappable direction folds open to its to-dos (#4352). A targetless outside direction is deliberately
             // plain content: no button, disclosure, conversation menu or swipe (#8236). The secretary group has no row.
             ForEach(directions) { entry in
@@ -2081,6 +2214,8 @@ extension AssistantSidebar {
             }
             .onMove { model.moveLeader(in: directionIDs, from: $0, to: $1) }
         }
+        // Ordinary pinned conversations sit between Directions and Waiting/Recent, hidden when empty (#31269).
+        pinnedSection(chats.pinned, tree: tree).stackSegment()
         let sections = chats.sections
         // A segment of its own (#28975): unoptimized, every slot of the list's chain above holds a copy of what is here,
         // and this section put the sidebar and the shell over their stack ceilings (`MainPagesStackTests`).
@@ -2235,6 +2370,15 @@ extension AssistantSidebar {
         .padding(.leading, Theme.Space.m)
         .padding(.top, Theme.Space.l)
         .padding(.bottom, Theme.Space.xs)
+    }
+
+    /// Ordinary pinned conversations (#31269): navigation-only pins ordered newest-pinned-first by the hub,
+    /// separate from Directions and hidden when empty or unsupported.
+    @ViewBuilder private func pinnedSection(_ pinned: [Session], tree: DirectionTree?) -> some View {
+        if !pinned.isEmpty {
+            heading(String(localized: "Pinned [Conversation Pins]")) { EmptyView() }
+            ForEach(pinned) { conversationRow($0, tree: tree) }
+        }
     }
 
     /// Waiting for You above Recent (#28606, as the web's sidebar has it): every chat waiting on you, none taking one of
@@ -2422,15 +2566,9 @@ extension AssistantSidebar {
             }
             if isMain { MainConversationMenu(key: s.key) } // Compact context, New Main Chat… (#1762)
             if !kept {
-                // A direction is the hub's, for every device (#4331): the long press makes a conversation one, or ends
-                // the direction there (#4331, `make` / `end`). It asks a second time first (#6214).
-                let lead = model.assistantLeaders.contains(s.sessionID)
-                Button {
-                    ui.leaderConfirm = s
-                } label: {
-                    lead ? Label("Unpin [Assistant Sidebar b7c40e]", systemImage: Theme.Icon.unpin)
-                        : Label("Pin [Assistant Sidebar 6d1f2a]", systemImage: Theme.Icon.pin)
-                }
+                // Ordinary navigation pins and direction role changes are separate (#31269):
+                // plain Pin / Unpin act immediately; direction changes and conversions confirm first (#6214).
+                ConversationRoleMenuItems(session: s, confirm: Bindable(ui).roleConfirm)
                 // File it under a direction, or on its own (#11516): only where the hub files sessions.
                 MoveToMenu(key: s.key, title: title, state: s.state)
             }
@@ -2889,6 +3027,25 @@ nonisolated enum AssistantSidebarGroups {
         }
     }
 
+    /// Ordinary pinned conversations in server order (newest-pinned-first), excluding main, background supervisor,
+    /// active directions, and archived/deleted sessions (#31269).
+    static func pinned(
+        _ sessions: [Session], pinnedIDs: [String], leaders: [String], main: SessionKey?, background: String?
+    ) -> [Session] {
+        guard !pinnedIDs.isEmpty else { return [] }
+        let lead = Set(leaders)
+        var byID: [String: Session] = [:]
+        for session in sessions where session.archived != true && session.deleted != true && byID[session.sessionID] == nil {
+            byID[session.sessionID] = session
+        }
+        var seen = Set<String>()
+        return pinnedIDs.compactMap { id in
+            guard !id.isEmpty, id != main?.sessionID, id != background, !lead.contains(id),
+                  seen.insert(id).inserted, let session = byID[id] else { return nil }
+            return session
+        }
+    }
+
     /// How many conversations the sidebar's Recent lists (#4873); the rest are in All Chats.
     static let recentLimit = 5
 
@@ -2929,10 +3086,10 @@ nonisolated enum AssistantSidebarGroups {
     }
 
     /// `open`: the rows past the limit are shown too (a tap on the fold row).
-    static func sections(_ sessions: [Session], leaders: [String], main: SessionKey?, background: String?,
+    static func sections(_ sessions: [Session], leaders: [String], pinned: [String] = [], main: SessionKey?, background: String?,
                          tasks: AssistantTaskChats = .none, withTasks: Bool = false, order: [String] = [],
                          limit: Int = attentionLimit, open: Bool = false, runningConversationHomes: Set<String> = []) -> Sections {
-        let listed = ordered(sessions, leaders: leaders, main: main, background: background, tasks: tasks,
+        let listed = ordered(sessions, leaders: leaders, pinned: pinned, main: main, background: background, tasks: tasks,
                              withTasks: withTasks, order: order)
         let waiting = listed.filter { attention(of: $0) == .waiting }
         let rest = listed.filter { attention(of: $0) != .waiting }
@@ -2964,27 +3121,29 @@ nonisolated enum AssistantSidebarGroups {
     /// `order`: the user's own order (#23285, `ConversationOrder`): the conversations it names first, in it, then the rest
     /// by time; Recent is the first `recentLimit` of that that neither waits on you, works nor is unread (#28606: those
     /// are `sections`' own), as on the web.
-    static func recent(_ sessions: [Session], leaders: [String], main: SessionKey?, background: String?, tasks: AssistantTaskChats = .none,
+    static func recent(_ sessions: [Session], leaders: [String], pinned: [String] = [], main: SessionKey?, background: String?, tasks: AssistantTaskChats = .none,
                        withTasks: Bool = false, order: [String] = []) -> [Session] {
-        sections(sessions, leaders: leaders, main: main, background: background, tasks: tasks, withTasks: withTasks, order: order).recent
+        sections(sessions, leaders: leaders, pinned: pinned, main: main, background: background, tasks: tasks, withTasks: withTasks, order: order).recent
     }
 
     /// Recent's list before any limit: the chats `recent` describes, in the user's order, then by time.
-    static func ordered(_ sessions: [Session], leaders: [String], main: SessionKey?, background: String?, tasks: AssistantTaskChats = .none,
+    static func ordered(_ sessions: [Session], leaders: [String], pinned: [String] = [], main: SessionKey?, background: String?, tasks: AssistantTaskChats = .none,
                         withTasks: Bool = false, order: [String] = []) -> [Session] {
         let lead = Set(leaders)
+        let pin = Set(pinned)
         let rest = sessions.filter {
-            $0.key != main && !lead.contains($0.sessionID)
+            $0.key != main && !lead.contains($0.sessionID) && !pin.contains($0.sessionID)
                 && (withTasks || ($0.sessionID != background && AutoConversations.source(of: $0, tasks: tasks) != .task))
         }
         return ConversationOrder.sorted(newestFirst(rest), by: order)
     }
 
-    /// The sidebar's Persona chats as it lists them (#28723): Directions, then Waiting for You and Recent (`sections`),
-    /// then the rest of Recent's list (`ordered`, All Chats' only). The sidebar draws Directions, Waiting for You and
-    /// Recent from it, and Forward To lists Persona's chats by it.
+    /// The sidebar's Persona chats as it lists them (#28723, #31269): Directions, then Pinned, then Waiting for You
+    /// and Recent (`sections`), then the rest of Recent's list (`ordered`, All Chats' only). The sidebar draws
+    /// Directions, Pinned, Waiting for You and Recent from it, and Forward To lists Persona's chats by it.
     struct Chats {
         var directions: [DirectionEntry]
+        var pinned: [Session]
         var sections: Sections
         var rest: [Session]
     }
@@ -2995,14 +3154,17 @@ nonisolated enum AssistantSidebarGroups {
         let main = model.assistantMain
         let background = model.assistantConfig?.backgroundSupervisor
         let running = Set((model.sidebarConversationTree?.conversations ?? []).lazy.filter(\.running).map(\.id))
-        let drawn = Self.sections(all, leaders: model.assistantLeaders, main: main, background: background, tasks: tasks,
+        let pinnedIDs = model.conversationPinsSupported ? model.pinnedConversationIDs : []
+        let pinnedRows = Self.pinned(all, pinnedIDs: pinnedIDs, leaders: model.assistantLeaders, main: main, background: background)
+        let shownPinnedIDs = pinnedRows.map(\.sessionID)
+        let drawn = Self.sections(all, leaders: model.assistantLeaders, pinned: shownPinnedIDs, main: main, background: background, tasks: tasks,
                                   withTasks: model.recentTaskChats, order: model.conversationOrder, open: open,
                                   runningConversationHomes: running)
         let shown = Set((drawn.waiting + drawn.recent).map(\.sessionID))
-        let list = ordered(all, leaders: model.assistantLeaders, main: main, background: background, tasks: tasks,
+        let list = ordered(all, leaders: model.assistantLeaders, pinned: shownPinnedIDs, main: main, background: background, tasks: tasks,
                            withTasks: model.recentTaskChats, order: model.conversationOrder)
         return Chats(directions: directions(all, leaders: model.assistantLeaders, main: main, outside: model.outsideDirections),
-                     sections: drawn, rest: list.filter { !shown.contains($0.sessionID) })
+                     pinned: pinnedRows, sections: drawn, rest: list.filter { !shown.contains($0.sessionID) })
     }
 
     /// Newest first, a fixed order for equal times (the sidebar's Recent).
