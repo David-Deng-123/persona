@@ -36,20 +36,24 @@ func (h *Manager) newIMessageRemote(cfg imessagewire.Config) (imessagewire.Remot
 	if newRemote == nil {
 		return nil, errNoIMessageModule
 	}
-	name := cfg.Machine
-	if m := h.localMachine(cfg.Machine); m != nil {
-		name = m.name()
-	}
-	c := newRemote(cfg, name, h.imessageCall(cfg.Machine))
+	c := newRemote(cfg, h.machineName(cfg.Machine), h.imessageCall(cfg.Machine))
 	c.SetZone(h.userLocation)
+	h.configureIMessageReader(c)
+	return c, nil
+}
+
+func (h *Manager) configureIMessageReader(reader interface {
+	Machine() string
+	SetAI(bool)
+}) {
+	h.rememberIMessageMac(reader.Machine())
 	on, err := h.imessageAI(context.Background())
 	if err != nil {
 		on = false
 		h.imessageAIPending.Store(true)
 	}
 	h.imessageArchive.init(on, h.store)
-	c.SetAI(on)
-	return c, nil
+	reader.SetAI(on)
 }
 
 func (h *Manager) addIMessage(cfg imessagewire.Config) error {
@@ -128,12 +132,31 @@ var errNotAMachine = errors.New("「信息」所在的 Mac 不在这台 Persona 
 
 // imessageCall asks the Mac's node, turning its failures into the connector's errors.
 func (h *Manager) imessageCall(machine string) imessagewire.Caller {
+	epoch := h.imessageEpoch.Load()
 	return func(ctx context.Context, method string, params, out any) error {
+		h.imessageReads.RLock()
+		defer h.imessageReads.RUnlock()
+		if epoch != h.imessageEpoch.Load() {
+			return errIMessageArchiveRetired
+		}
 		m := h.localMachine(machine)
 		if m == nil {
 			return errNotAMachine
 		}
+		m.mu.Lock()
+		system := m.info.OS
+		m.mu.Unlock()
+		if system != "darwin" {
+			if system == "" && !m.isOnline() {
+				return imessagewire.ErrOffline
+			}
+			return errNotAMachine
+		}
+		generation := h.imessageArchive.generation.Load()
 		err := m.callBuiltinProgram(ctx, imessageExtensionID, method, params, out)
+		if epoch != h.imessageEpoch.Load() || imessageContentMethod(method) && generation != h.imessageArchive.generation.Load() {
+			return errIMessageArchiveRetired
+		}
 		var re *rpc.Error
 		switch {
 		case err == nil:

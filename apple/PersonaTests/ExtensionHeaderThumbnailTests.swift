@@ -68,7 +68,7 @@ struct ExtensionHeaderThumbnailTests {
         let credentialed = ExtensionThumbnail(url: "https://user:pass@example.com/cover.jpg", aspect: ExtensionThumbnailAspect.square)
         #expect(CodeHeaderThumbnailSpec.source(for: credentialed, hasController: true) == nil)
 
-        let unsignedRef = ExtensionThumbnail(ref: "coast-cover", aspect: ExtensionThumbnailAspect.wide)
+        let unsignedRef = ExtensionThumbnail(aspect: ExtensionThumbnailAspect.wide, ref: "coast-cover")
         #expect(CodeHeaderThumbnailSpec.source(for: unsignedRef, hasController: true) == nil)
 
         let signedPath = ExtensionThumbnail(ref: "coast-cover", path: "/api/v1/extensions/audio/-/image/tok_1")
@@ -99,12 +99,12 @@ struct ExtensionHeaderThumbnailTests {
         #expect(missing == nil, "hub error must return nil so the header collapses to text")
     }
 
-    @Test func advertisesVersion16WhilePreservingStreamAndSharedBoundaries() {
-        #expect(ExtensionUIContext.pageVersion == 16)
-        #expect(ExtensionUIContext.cardVersion == 16)
-        #expect(ExtensionUIContext.here().forPage().uiVersion == 16)
-        #expect(ExtensionUIContext.here(size: "compact").drawnByApp().uiVersion == 16)
-        #expect(ExtensionPageStream.uiVersion == 8)
+    @Test func advertisesVersion18ForAppPagesAndCards() {
+        #expect(ExtensionUIContext.pageVersion == 18)
+        #expect(ExtensionUIContext.cardVersion == 18)
+        #expect(ExtensionUIContext.here().forPage().uiVersion == 18)
+        #expect(ExtensionUIContext.here(size: "compact").drawnByApp().uiVersion == 18)
+        #expect(ExtensionPageStream.uiVersion == 18)
         #expect(ExtensionSurfaceStreamReducer.uiVersion == 15)
         #expect(ExtensionUIContext.here().uiVersion == 3)
     }
@@ -125,7 +125,7 @@ struct ExtensionHeaderThumbnailTests {
         let unloadable = ExtensionHeaderComponent(
             title: "Fallback title",
             subtitle: "Degrades cleanly to pure text.",
-            thumbnail: ExtensionThumbnail(ref: "unsigned-cover", aspect: ExtensionThumbnailAspect.wide)
+            thumbnail: ExtensionThumbnail(aspect: ExtensionThumbnailAspect.wide, ref: "unsigned-cover")
         )
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {

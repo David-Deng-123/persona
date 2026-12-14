@@ -21,12 +21,15 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.domain.tasks.AssistantExtra
 import persona.core.domain.tasks.AssistantTaskCards
+import persona.core.domain.tasks.blockedViewAsk
 import persona.core.domain.tasks.decisionOptions
+import persona.core.domain.tasks.isBlockedDecision
 import persona.core.domain.tasks.reviewState
 import persona.core.domain.tasks.todoRuleCard
 
 /** Whether [TaskOwnerDecision] renders a primary action button for this task, so bottom sheet actions demote to secondary. */
 internal fun Todo.hasOwnerPrimaryAction(): Boolean {
+    if (isBlockedDecision) return !isDone && cancelledAt == null
     val active = ask ?: return false
     if (active.outcome == "decide") return !isDone && cancelledAt == null
     return active.askedAt.isNotBlank() && (active.outcome != "decide" || !active.recommend.isNullOrBlank())
@@ -36,7 +39,7 @@ internal fun Todo.hasOwnerPrimaryAction(): Boolean {
  * Suppresses stale or contradictory receipt cards inside Task Detail when the task already displays an active
  * owner acceptance/decision card, while preserving receipt cards and navigation when no owner ask supersedes them.
  */
-internal fun shouldShowTaskReceiptInDetail(todo: Todo): Boolean = todo.ask == null
+internal fun shouldShowTaskReceiptInDetail(todo: Todo): Boolean = todo.ask == null && !todo.isBlockedDecision
 
 /** Acceptance carries the exact round the user read, independently of any later task refresh. */
 @Composable
@@ -47,12 +50,21 @@ internal fun TaskOwnerDecision(
     enabled: Boolean = true,
     onOpen: (() -> Unit)? = null,
 ) {
+    if (todo.isBlockedDecision) {
+        TaskDecisionCard(todo, host, enabled, onOpen)
+        return
+    }
     val ask = todo.ask ?: return
     if (ask.outcome == "decide") {
         TaskDecisionCard(todo, host, enabled, onOpen)
         return
     }
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
+    val awaitingRecheckMap by host.tasks.awaitingAcceptanceRecheck.collectAsStateWithLifecycle()
+    val recheck = todo.supervision?.acceptanceRecheck
+    val localAwaitingRecheck = todo.id in awaitingRecheckMap &&
+        awaitingRecheckMap[todo.id].let { seen -> seen == null || todo.supervision?.updatedAt == null || todo.supervision?.updatedAt == seen }
+    val recheckWaiting = recheck != null || localAwaitingRecheck
     val resources = LocalResources.current
     val palette = PersonaTheme.palette
     val parsed = remember(ask.verdict) { parseTaskVerdict(ask.verdict) }
@@ -83,24 +95,26 @@ internal fun TaskOwnerDecision(
                     if (onOpen != null) {
                         Text(todo.title, style = PersonaTheme.type.bodyStrong, color = palette.ink)
                     }
-                    Text(
+                    CardLinkText(
                         parsed.text,
-                        style = if (onOpen != null) PersonaTheme.type.callout else PersonaTheme.type.bodyStrong,
-                        color = palette.ink,
+                        style = (if (onOpen != null) PersonaTheme.type.callout else PersonaTheme.type.bodyStrong).copy(color = palette.ink),
+                        inlineCodeStyle = true,
                     )
                     ask.summary?.takeIf(String::isNotBlank)?.let { summary ->
-                        Text(summary, style = PersonaTheme.type.caption, color = palette.ink2)
+                        CardLinkText(summary, style = PersonaTheme.type.caption.copy(color = palette.ink2))
                     }
                     ask.recommend?.takeIf(String::isNotBlank)?.let { recommendation ->
-                        Text(
+                        CardLinkText(
                             stringResource(R.string.chat_tray_recommended, recommendation),
-                            style = PersonaTheme.type.caption,
-                            color = palette.ink2,
+                            style = PersonaTheme.type.caption.copy(color = palette.ink2),
                         )
                     }
                 }
             }
             TodoCardLinks(ask.links, ask.link)
+            if (recheckWaiting) {
+                AcceptanceRecheckStatus(recheck = recheck, todoId = todo.id)
+            }
             if (ask.askedAt.isNotBlank() && (ask.outcome != "decide" || !ask.recommend.isNullOrBlank())) {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     JButton(
@@ -113,7 +127,7 @@ internal fun TaskOwnerDecision(
                         Modifier.fillMaxWidth().testTag("assistant-accept-${todo.id}"),
                         kind = JButtonKind.Primary,
                         size = JButtonSize.Medium,
-                        enabled = enabled,
+                        enabled = enabled && !recheckWaiting,
                         loading = "accept:${todo.id}" in busy,
                     )
                     if (onOpen != null) {
@@ -165,11 +179,26 @@ internal fun TaskDecisionCard(
     onOpen: (() -> Unit)? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
-    val ask = todo.ask?.takeIf { it.outcome == "decide" } ?: return
     if (todo.isDone || todo.cancelledAt != null) return
+    val viewBlocked = todo.blockedViewAsk()
+    val ask = todo.ask?.takeIf { it.outcome == "decide" || todo.isBlockedDecision }
+        ?: viewBlocked?.let { ownerAsk ->
+            TodoAsk(
+                outcome = "decide",
+                verdict = ownerAsk.text.orEmpty(),
+                question = ownerAsk.text,
+                askedAt = ownerAsk.round.orEmpty(),
+                delivery = ownerAsk.delivery,
+                chosen = ownerAsk.chosen,
+            )
+        }
+        ?: return
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (ask.decisionOptions.isNotEmpty()) TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
-        else TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)
+        if (todo.isBlockedDecision || ask.decisionOptions.isNotEmpty()) {
+            TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
+        } else {
+            TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)
+        }
         RuleSuggestionLine(todoRuleCard(todo.id, ask.askedAt), ask.suggestion, host.tasks, host.onError, todo.manager, enabled)
     }
 }
@@ -200,10 +229,10 @@ private fun TaskDecisionRecommendation(todo: Todo, ask: TodoAsk, host: Assistant
     JCard(Modifier.fillMaxWidth().testTag("assistant-task-decision-${todo.id}"), padding = Tokens.Space.l) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             if (onOpen != null) Text(todo.title, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
-            Text(parsed.text, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink)
+            CardLinkText(parsed.text, style = PersonaTheme.type.callout.copy(color = PersonaTheme.palette.ink), inlineCodeStyle = true)
             TodoCardLinks(ask.links, ask.link)
             ask.recommend?.takeIf(String::isNotBlank)?.let {
-                Text(stringResource(R.string.chat_tray_recommended, it), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                CardLinkText(stringResource(R.string.chat_tray_recommended, it), style = PersonaTheme.type.caption.copy(color = PersonaTheme.palette.ink2))
             }
             if (ask.forBriefing) ForBriefingMark()
             if (failed) Text(stringResource(R.string.chat_tray_finish_failed), style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)

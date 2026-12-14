@@ -25,7 +25,7 @@ registerHooks({
       if ([
         './Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore',
         './HubRepository', './MutationStore', './Compatibility', './InteractionDecision',
-        '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan',
+        '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan',
         '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent',
         '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity',
         '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention',
@@ -39,7 +39,7 @@ registerHooks({
         '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover',
         '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue',
-        '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder',
+        '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins',
         '../platform/NativeFormSync'
       ].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
@@ -806,6 +806,61 @@ test('Sidebar-only pushes leave the active page, route gates and modules availab
   model.applyNavigationConfig({ pages: { hidden: ['kb'] } });
   shell.hiddenPagesChanged();
   assert.deepEqual(opened, ['persona']);
+});
+
+test('sidebar recovery is a single authorized PATCH, never a page or start preference write', async () => {
+  const writes = [];
+  const model = makeMockClient((path, method, body) => {
+    writes.push({ path, method, body });
+    return { sidebar_omitted: body.op === 'restore_page' ? [] : ['kb'], pages: { hidden: ['kb'] }, start: 'home' };
+  });
+  const pages = { order: ['kb', 'inbox'], shown: ['kb'], hidden: ['health'] };
+  model.applyNavigationConfig({ start: 'kb', pages, sidebar_omitted: ['knowledge', 'settings'] });
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.features.push('navigation_sidebar_visibility_v1');
+  for (const key of ['settings', '', 'bad page']) assert.equal(await model.setSidebarOmitted(key, true), false);
+  model.viewerRole = 'answer';
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.viewerRole = 'full';
+  model.connected = false;
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.connected = true;
+  assert.equal(await model.setSidebarOmitted('knowledge', false), true);
+  assert.deepEqual(model.sidebarOmitted(), []);
+  assert.equal(await model.setSidebarOmitted('kb', true), true);
+  assert.deepEqual(model.sidebarOmitted(), ['kb']);
+  assert.deepEqual(writes, ['restore_page', 'omit_page'].map(op => ({
+    path: '/api/v1/navigation', method: 'PATCH', body: { op, page: 'kb' }
+  })));
+  assert.deepEqual(JSON.parse(model.sidebarConfig).pages, pages);
+  assert.equal(model.startPageKey, 'kb');
+  await model.saveNavigationPatch({ start: 'inbox' });
+  assert.deepEqual(writes[2].body, { start: 'inbox' });
+});
+
+test('sidebar PATCH keeps the latest push, rejects stale owners and exposes failed saves without replay', async () => {
+  let finish;
+  const model = makeMockClient(() => new Promise(resolve => { finish = resolve; }));
+  model.features.push('navigation_sidebar_visibility_v1');
+  model.applyNavigationConfig({ sidebar_omitted: ['inbox'] });
+  const pending = model.setSidebarOmitted('inbox', false);
+  assert.equal(await model.setSidebarOmitted('todos', true), false);
+  model.event(JSON.stringify({ type: 'navigation', sidebar_omitted: ['todos'], start: 'kb' }));
+  finish({ sidebar_omitted: [] });
+  await pending;
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
+  assert.equal(model.startPageKey, 'kb');
+  const invalid = model.setSidebarOmitted('todos', false);
+  finish({});
+  assert.equal(await invalid, false);
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
+  assert.equal(model.sidebarVisibilityError, 'conversation_layout_unconfirmed');
+  assert.equal(model.navPendingUpload, false);
+  const stale = model.setSidebarOmitted('todos', false);
+  model.generation++;
+  finish({ sidebar_omitted: [] });
+  assert.equal(await stale, false);
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
 });
 
 test('Navigation edits preserve the mask across assistant refresh, server replies and offline retries', async () => {

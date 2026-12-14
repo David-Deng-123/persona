@@ -24,16 +24,19 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/proc"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -41,6 +44,8 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/subscriptions"
 )
 
 // imessageCutoverHub is an imessageMarketHub with the fake darwin Mac "mac" answering the connector protocol, and an
@@ -525,11 +530,11 @@ func TestIMessageHandoffNotOfferedWhenBuiltinRowDisabledWithSavedMac(t *testing.
 	if now.Record.Enabled {
 		t.Fatal("precondition: the built-in row must be disabled")
 	}
-	if machines, on := h.imessageExtensionMachines(); on || len(machines) != 1 || machines[0] != "mac" {
-		t.Fatalf("precondition: saved machines must be [mac] while Enabled=false, got %v (on=%v)", machines, on)
+	if machine := imessageRowPickedMac(now); machine != "mac" {
+		t.Fatalf("precondition: saved machine must be mac, got %q", machine)
 	}
 	// The effective built-in reader still resolves to manager.json's Mac: the row's picked Mac is used only when on.
-	if got := h.imessageMachine(); got != managerMachine {
+	if got := h.imessageMachine(now); got != managerMachine {
 		t.Fatalf("imessageMachine() = %q, want the manager.json fallback %q", got, managerMachine)
 	}
 	if !h.imessageStaysBuiltin(now) {
@@ -628,23 +633,354 @@ func TestIMessageSuccessorKeepsYieldedBuiltinAfterRestart(t *testing.T) {
 	}
 }
 
-// (f) On a build without the imessage module the earlier built-in row is dormant (not listed); the official package
-// installed from the catalog adopts that same slot, keeping the Mac config and the predecessor markers, and the
-// module flag follows the package. A restart reads the adoption back.
-func TestIMessageOrphanBuiltinRowAdoptedByOfficialPackage(t *testing.T) {
-	withoutIMessageModule(t)
-	h, phone, _ := marketHub(t)
-	_, _ = imessageNode(t, h, imessageConnectorAnswer)
-	ctx := context.Background()
+func savedIMessageBuiltin() extension.Record {
 	orphanManifest := `{"manifest_version":1,"id":"imessage","name":"信息（iMessage）","version":"1.2.3",` +
 		`"contributes":{"connectors":[{"id":"imessage","name":"信息","capabilities":["status","tools","events","inbox","archive","machines"],"kinds":["dm","group"]}]},` +
 		`"configuration":` + string(imessageConfigSchema()) + `,"node":{"command":"builtin","machines":"machines"}}`
 	at := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
 	orphanConfig := json.RawMessage(`{"machines":["mac"]}`)
-	if err := h.store.(*marketTestStore).PutExtension(ctx, extension.Record{
+	return extension.Record{
 		ID: imessageExtensionID, Source: extension.SourceBuiltin, Version: "1.2.3", Manifest: json.RawMessage(orphanManifest),
 		Config: orphanConfig, Enabled: true, InstalledAt: at, UpdatedAt: at,
-	}); err != nil {
+	}
+}
+
+// Run the production Manager over stdio under the real manifest. The synthetic
+// Darwin node records the launch and answers reader calls over the RPC pipe.
+func standardIMessagePackage(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../extensions/imessage/manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := extension.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, command := range []extension.Command{m.Runtime.Command, m.Node.Command} {
+		for _, path := range command.ByPlatform {
+			file := filepath.Join(dir, path)
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			launcher := fmt.Sprintf("#!/bin/sh\nPERSONA_TEST_PLUGIN=imessage exec %q \"$@\"\n", self)
+			if err := os.WriteFile(file, []byte(launcher), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestIMessageSameSourcePostgres(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("keep=%t", keep), func(t *testing.T) {
+			ctx := t.Context()
+			store := isolatedExtensionStore(t)
+			before := savedIMessageBuiltin()
+			if err := store.PutExtension(ctx, before); err != nil {
+				t.Fatal(err)
+			}
+			subs := subscriptions.NewDBStore(store)
+			sub := subscriptions.Subscription{ID: "messages", Connector: before.ID, Source: "read", ToKB: true, Revision: 1,
+				CreatedAt: before.InstalledAt, UpdatedAt: before.UpdatedAt}
+			if err := subs.CreateSubscription(ctx, sub); err != nil {
+				t.Fatal(err)
+			}
+			sub.Continuation = &subscriptions.Continuation{Cursor: "17", Pages: 1}
+			item := subscriptions.Item{UID: "17", Thread: "imessage-0123456789ab", Body: "saved message"}
+			if _, err := subs.CommitRun(ctx, subscriptions.RunCommit{Sub: sub, Revision: sub.Revision, Items: []subscriptions.Item{item}, Now: before.UpdatedAt}); err != nil {
+				t.Fatal(err)
+			}
+			manager := newTestManager(t)
+			manager.store, manager.opts.Store = store, store
+			hub := hubOf(manager)
+			hub.mu.Lock()
+			hub.app = func(method string, _ json.RawMessage) (any, error) {
+				if method == extwire.HubMachinesStatus {
+					return map[string]any{"machine_id": "mac", "exists": true, "name": "Saved Mac"}, nil
+				}
+				return struct{}{}, nil
+			}
+			hub.mu.Unlock()
+			mac, calls := extensionNodeMachineServing(t, manager, "mac", "darwin", "arm64", imessageHistoryAnswer, false)
+			setBuiltinHandoffs(mac, before.ID)
+			assistant := withAssistant(manager)
+			var cursors []string
+			timestamp := time.Now().UTC().Format(time.RFC3339)
+			entered, release := make(chan struct{}), make(chan struct{})
+			other, _ := extensionNodeMachineServing(t, manager, "other", "darwin", "arm64", func(method string, raw json.RawMessage) (any, error) {
+				switch method {
+				case imessagewire.MethodSearch:
+					close(entered)
+					select {
+					case <-release:
+						return json.RawMessage(`{"messages":[]}`), nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				case imessagewire.MethodChats:
+					return json.RawMessage(fmt.Sprintf(`{"chats":[{"id":"imessage-abcdef012345","last":%q,"name":"Fixture"}]}`, timestamp)), nil
+				case imessagewire.MethodChanges:
+				default:
+					return imessageConnectorAnswer(method, raw)
+				}
+				var request struct{ Cursor string }
+				if err := json.Unmarshal(raw, &request); err != nil {
+					return nil, err
+				}
+				cursors = append(cursors, request.Cursor)
+				return json.RawMessage(`{"next":"3","batches":[]}`), nil
+			}, false)
+			setBuiltinHandoffs(other, before.ID)
+			startTestExtensions(t, manager)
+			t.Cleanup(manager.stopIMessageProviderForShutdown)
+			reg := manager.extensions.reg
+			phone := deviceToken("dev_phone", roleFull)
+			mid := stageOfficialIMessageMarket(t, manager, phone, standardIMessagePackage(t))
+			record, entry, err := manager.marketEntry(mid, before.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			market, err := manager.market(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			install := func() {
+				t.Helper()
+				upgrade := ""
+				if reg.CanHandoffBuiltin(before.ID) {
+					upgrade = before.ID
+				}
+				preview, err := reg.PreviewMarket(ctx, market, mid, entry, upgrade)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if upgrade == "" {
+					_, err = reg.InstallPlan(ctx, preview.ID, preview.Digest, nil, "test")
+				} else {
+					_, err = reg.UpgradePlan(ctx, upgrade, preview.ID, preview.Digest, nil, "test")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := reg.Preview(ctx, "dir:"+standardIMessagePackage(t), ""); err == nil || !strings.Contains(err.Error(), extension.TriageRulesField) {
+				t.Fatalf("unsigned local copy passed the official admission gate: %v", err)
+			}
+			install()
+			row := manager.imessageRow()
+			if row == nil || !row.Record.VerifiedBuiltinPredecessor() || !row.Record.InstalledAt.Equal(before.InstalledAt) ||
+				!sameValue(row.Record.Config, before.Config) || !manager.imessageContentHanded() || !imessageOneConnectorIs(manager, true) {
+				t.Fatalf("reader did not inherit its slot: %+v", row)
+			}
+			if err := manager.syncExtensionNodes(ctx, mac); err != nil {
+				t.Fatal(err)
+			}
+			var started bool
+			for _, call := range calls() {
+				if call.Method != "plugin.node.start" || call.Params["id"] != before.ID {
+					continue
+				}
+				var start proto.PluginNodeStart
+				var init extension.InitializeParams
+				if json.Unmarshal(must(json.Marshal(call.Params)), &start) != nil || json.Unmarshal(start.Init, &init) != nil ||
+					start.Version != row.Record.Version || init.Extension.ID != row.Record.ID || init.Extension.Version != row.Record.Version ||
+					!sameValue(init.Config, before.Config) || len(init.Secrets) != 0 || !localReaderPermissions(row.Full) {
+					t.Fatal("Node received a different reader, selection or authorization")
+				}
+				started = true
+			}
+			if !started {
+				t.Fatal("no reader started on the selected Mac")
+			}
+			readPage := func(machine, cursor string) assistantwire.ChangesResult {
+				t.Helper()
+				waitConnectorOK(t, manager, before.ID)
+				c := manager.connectors.Get(before.ID)
+				if st := connector.StatusOf(ctx, c); c.ID() != sub.Connector || machine == "mac" && st.Account != "Saved Mac" {
+					t.Fatalf("lost account: %s %+v", c.ID(), st)
+				}
+				params := json.RawMessage(fmt.Sprintf(`{"id":"imessage","cursor":%q,"fence_version":1}`, cursor))
+				raw, handled, err := manager.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges, Params: params})
+				var page assistantwire.ChangesResult
+				if err != nil || !handled || json.Unmarshal(raw, &page) != nil || page.Next == "" || page.Generation == "" {
+					t.Fatalf("reader did not resume at the saved cursor: %s %v", raw, err)
+				}
+				return page
+			}
+			first := readPage("mac", "17")
+			if first.Next != sub.Continuation.Cursor {
+				t.Fatalf("lost historical cursor: %q", first.Next)
+			}
+			generation := first.Generation
+			if err := reg.SetConfig(ctx, before.ID, json.RawMessage(`{"machines":[]}`), "test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.SetConfig(ctx, before.ID, before.Config, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := archiveReservation(t, manager, assistantwire.ConnectorsArchiveBegin, generation, randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+				t.Fatalf("previous reader admitted: %v", err)
+			}
+			second := readPage("mac", "17")
+			if generation == second.Generation {
+				t.Fatal("reselected reader reused the previous generation")
+			}
+			change := func(generation string, mutate func() error) {
+				t.Helper()
+				token := randomHex(16)
+				if err := archiveReservation(t, manager, assistantwire.ConnectorsArchiveBegin, generation, token); err != nil {
+					t.Fatal(err)
+				}
+				switchWithIMessageCommit(t, manager, generation, token, mutate)
+				if err := archiveReservation(t, manager, assistantwire.ConnectorsArchiveBegin, generation, randomHex(16)); err == nil {
+					t.Fatal("retired generation still admits commits")
+				}
+			}
+			manager.inbox.heldIMessage = manager.imessageArchive.generation.Load()
+			manager.inbox.held.Store(&assistantwire.InboxRound{Sources: []assistantwire.InboxSource{
+				{ID: before.ID, Things: []connector.InboxThing{{Thread: "retired"}}},
+			}})
+			previousCalls := len(calls())
+			change(second.Generation, func() error {
+				return reg.SetConfig(ctx, before.ID, json.RawMessage(`{"machines":["other"]}`), "test")
+			})
+			if !slices.ContainsFunc(calls()[previousCalls:], func(call browserCallSeen) bool {
+				return call.Method == "plugin.node.stop" && call.Params["id"] == before.ID
+			}) {
+				t.Fatal("old Mac reader was not stopped")
+			}
+			if err := manager.syncExtensionNodes(ctx, other); err != nil {
+				t.Fatal(err)
+			}
+			switched := readPage("other", second.Next)
+			other.mu.Lock()
+			other.online = false
+			other.mu.Unlock()
+			params := json.RawMessage(fmt.Sprintf(`{"id":"imessage","cursor":%q,"fence_version":1}`, switched.Next))
+			if raw, _, err := manager.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges, Params: params}); err == nil || len(raw) != 0 {
+				t.Fatalf("offline reader returned a checkpoint: %s %v", raw, err)
+			}
+			other.mu.Lock()
+			other.online = true
+			other.mu.Unlock()
+			manager.imessageProviderMachineOnline("other")
+			manager.connectors.MachineOnline("other")
+			reconnected := readPage("other", switched.Next)
+			if reconnected.Generation == switched.Generation || reconnected.Next != switched.Next || !slices.Equal(cursors, []string{"", "3"}) {
+				t.Fatalf("lost database boundary on reconnect: %q %q", cursors, reconnected.Next)
+			}
+			late := make(chan error, 1)
+			go func() {
+				_, err := manager.nodesCall(ctx, before.ID, json.RawMessage(`{"machine":"other","method":"connector.search","params":{"keep":"contacts"}}`))
+				late <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the selected reader never received the request")
+			}
+			state := proto.PluginNodeState{ID: proto.PluginNodeExtensionID(before.ID), Version: row.Record.Version, State: "lease_expired"}
+			manager.extensionNodeEvent(other, "plugin.node.state", must(json.Marshal(state)))
+			close(release)
+			if err := <-late; !errors.Is(err, errIMessageArchiveRetired) {
+				t.Fatalf("accepted a late reply after lease expiry: %v", err)
+			}
+			if err := manager.syncExtensionNodes(ctx, other); err != nil {
+				t.Fatal(err)
+			}
+			resumed := readPage("other", reconnected.Next)
+			if resumed.Generation == reconnected.Generation || resumed.Next != reconnected.Next {
+				t.Fatal("lease recovery reused the previous generation or lost the cursor")
+			}
+			waitLong(t, "current Inbox snapshot", func() bool {
+				for _, source := range manager.readConnectors(ctx, before.ID) {
+					if source.ID == before.ID && len(source.Things) != 0 {
+						return true
+					}
+				}
+				return false
+			})
+			if err := manager.collectInbox(ctx, roundPoll, before.ID); err != nil {
+				t.Fatal(err)
+			}
+			var delivered assistantwire.InboxRound
+			rounds := assistant.got(assistantwire.MethodInboxCollected)
+			if len(rounds) != 1 || json.Unmarshal(rounds[0], &delivered) != nil || len(delivered.Sources) != 1 || len(delivered.Sources[0].Things) != 1 || delivered.Sources[0].Things[0].Thread != "imessage-abcdef012345" {
+				t.Fatalf("expected one current conversation and no retired rows: %s", rounds)
+			}
+			change(resumed.Generation, func() error { return reg.SetEnabled(ctx, before.ID, false, "test") })
+			checkpoint, err := subs.GetSubscription(ctx, sub.ID)
+			if err != nil || checkpoint == nil || checkpoint.Continuation == nil || checkpoint.Continuation.Cursor != "17" {
+				t.Fatalf("lost checkpoint: %+v %v", checkpoint, err)
+			}
+			held, err := subs.HeldItem(ctx, sub.ID, item.UID)
+			if err != nil || held == nil || held.Thread != item.Thread || held.Body != item.Body {
+				t.Fatalf("lost saved history: %+v %v", held, err)
+			}
+			file := filepath.Join(reg.DataDir(before.ID), "checkpoint")
+			mustWrite(t, file, "17")
+			if err := reg.SetConfig(ctx, before.ID, before.Config, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.SetEnabled(ctx, before.ID, true, "test"); err != nil {
+				t.Fatal(err)
+			}
+			back := readPage("mac", reconnected.Next)
+			change(back.Generation, func() error { return reg.Uninstall(ctx, before.ID, keep, "test") })
+			if manager.imessageSurface() != nil || manager.imessageContentHanded() || manager.connectorByID(before.ID) != nil || len(manager.extensions.nodes.views(before.ID)) != 0 {
+				t.Error("uninstalled provider still active")
+			}
+			data, err := os.ReadFile(file)
+			if keep && (err != nil || string(data) != "17") || !keep && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retained files: %q %v", data, err)
+			}
+			if keep {
+				install()
+				if manager.imessageSurface() != nil || manager.imessageContentHanded() {
+					t.Fatal("reinstall revived the old machine grant")
+				}
+				if err := reg.SetConfig(ctx, before.ID, before.Config, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if err := reg.SetEnabled(ctx, before.ID, true, "test"); err != nil {
+					t.Fatal(err)
+				}
+				restored := readPage("mac", back.Next)
+				if restored.Generation == back.Generation || restored.Next != back.Next {
+					t.Fatal("explicit selection did not resume the retained checkpoint in a fresh generation")
+				}
+				retirement := extension.StorageScope{Owner: true, PublicID: before.ID, InstalledAt: manager.imessageRow().Record.InstalledAt}
+				if err := reg.Uninstall(ctx, before.ID, true, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if purged, err := reg.PurgeRetainedSpace(ctx, retirement, "settings", "test"); err != nil || !purged {
+					t.Fatalf("purging retained selection: %v, %v", purged, err)
+				}
+				if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("retained data not purged: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestIMessageOrphanBuiltinRowAdoptedByOfficialPackage(t *testing.T) {
+	withoutIMessageModule(t)
+	h, phone, _ := marketHub(t)
+	_, _ = imessageNode(t, h, imessageConnectorAnswer)
+	ctx := context.Background()
+	orphan := savedIMessageBuiltin()
+	if err := h.store.(*marketTestStore).PutExtension(ctx, orphan); err != nil {
 		t.Fatal(err)
 	}
 	if reg := restartExtensions(h); reg.Get(imessageExtensionID) != nil || reg.SnapshotExact(imessageExtensionID) != nil {
@@ -678,7 +1014,7 @@ func TestIMessageOrphanBuiltinRowAdoptedByOfficialPackage(t *testing.T) {
 		rec.PreviousOrigin != "builtin:imessage" || rec.PreviousVersion != "1.2.3" || rec.Version != imessageTestVersion {
 		t.Fatalf("the adoption did not take the built-in slot: %+v", rec)
 	}
-	if !sameValue(rec.Config, orphanConfig) {
+	if !sameValue(rec.Config, orphan.Config) {
 		t.Fatalf("the orphan's Mac config was not kept: %s", rec.Config)
 	}
 	if !rec.Enabled {
@@ -691,7 +1027,7 @@ func TestIMessageOrphanBuiltinRowAdoptedByOfficialPackage(t *testing.T) {
 	reg := restartExtensions(h)
 	reloadMarkets(h)
 	p2 := reg.SnapshotExact(imessageExtensionID)
-	if p2 == nil || p2.Record.Source != extension.SourceInstalled || !sameValue(p2.Record.Config, orphanConfig) {
+	if p2 == nil || p2.Record.Source != extension.SourceInstalled || !sameValue(p2.Record.Config, orphan.Config) {
 		t.Fatalf("the adoption did not survive a restart: %+v", p2)
 	}
 }
@@ -854,8 +1190,7 @@ func TestIMessageProviderModuleFlagFollowsRegistry(t *testing.T) {
 	if err := h.store.(extension.Store).PutExtension(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	reg := restartExtensions(h)
-	seedIMessageOfficialMarket(h)
+	reg := restartWithIMessageMarket(t, h)
 	h.applyIMessage()
 
 	flag := func() *extwire.ModuleProvider {
@@ -907,4 +1242,211 @@ func TestIMessageProviderModuleFlagFollowsRegistry(t *testing.T) {
 		t.Fatalf("switching connectors/imessage back on must report imessage on: %+v", h.reportModules())
 	}
 	waitForIMessageReport(reportsBeforeOn, true)
+}
+
+func imessageHistoryAnswer(method string, raw json.RawMessage) (any, error) {
+	var p struct{ ID, Chat, Keep, Before, Cursor string }
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	switch method {
+	case imessagewire.MethodOlder:
+		if p.ID != imessagewire.ID || p.Chat != "imessage-0123456789ab" || p.Before != "5.7" || p.Keep != "" {
+			return nil, fmt.Errorf("owner history request: %s", raw)
+		}
+		return json.RawMessage(imessageProviderMessagesPage), nil
+	case imessagewire.MethodChats:
+		return nil, imessagePageRPCError("no_permission")
+	case imessagewire.MethodChanges:
+		if p.ID != imessagewire.ID || p.Cursor != "17" || p.Keep != imessagewire.KeepContacts {
+			return nil, fmt.Errorf("archive request: %s", raw)
+		}
+		return json.RawMessage(`{"next":"17","batches":[]}`), nil
+	}
+	return imessageConnectorAnswer(method, raw)
+}
+
+// Exercise the same saved positions before migration, on the built-in extension
+// and with the official successor. The built-in still uses the module Remote.
+// Only nodes that announce the built-in program get the wrapped reader RPC.
+func TestIMessageReaderMatrix(t *testing.T) {
+	for _, mode := range []string{"legacy", "builtin", "official"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			const id = imessagewire.ID
+			var h *Manager
+			var mac *Machine
+			if mode == "official" {
+				h, mac, _ = imessageAIHoldHub(t, imessageHistoryAnswer)
+				waitConnectorOK(t, h, id)
+			} else {
+				needsIMessageModule(t)
+				h, _ = imessageMarketHub(t)
+				mac, _ = imessageNodeWithProgram(t, h, mode == "builtin", imessageHistoryAnswer)
+				if mode == "legacy" {
+					// A Mac still served from manager.json before the one-time migration.
+					h.cfg.IMessage = &imessagewire.Config{Machine: "mac"}
+					h.applyIMessage()
+				} else {
+					setUpBuiltinIMessageRow(t, h, []string{"mac"}, true)
+				}
+			}
+			row := h.imessageRow()
+			machine, legacy := h.imessageSelection(row)
+			if machine != "mac" || legacy != (mode == "legacy") || !imessageOneConnectorIs(h, mode == "official") {
+				t.Fatalf("wrong reader: machine=%q legacy=%t row=%+v", machine, legacy, row)
+			}
+			reader := h.imessageSurface()
+			if reader == nil || reader.Machine() != machine {
+				t.Fatal("owner and archive readers disagree")
+			}
+			page, err := reader.MessagesPage(ctx, "imessage-0123456789ab", 1, "5.7")
+			if err != nil || !reflect.DeepEqual(page, imessageCannedMessages(t, imessageProviderMessagesPage)) {
+				t.Fatalf("owner history: %+v %v", page, err)
+			}
+			if _, err := reader.ChatsPage(ctx, 1, ""); !errors.Is(err, imessagewire.ErrNoPermission) {
+				t.Fatalf("privacy denial: %v", err)
+			}
+			mac.mu.Lock()
+			mac.info.OS = "linux"
+			mac.mu.Unlock()
+			if _, err := reader.MessagesPage(ctx, "imessage-0123456789ab", 1, "5.7"); !errors.Is(err, errNotAMachine) {
+				t.Fatalf("non-Darwin history: %v", err)
+			}
+			mac.mu.Lock()
+			mac.info.OS = "darwin"
+			mac.mu.Unlock()
+
+			read := func() (json.RawMessage, error) {
+				raw, _, err := h.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges,
+					Params: json.RawMessage(`{"id":"imessage","cursor":"17","fence_version":1}`)})
+				return raw, err
+			}
+			raw, err := read()
+			var saved assistantwire.ChangesResult
+			if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Next != "17" || saved.More || len(saved.Batches) != 0 || saved.Generation == "" {
+				t.Fatalf("replayed or lost checkpoint: %s %v", raw, err)
+			}
+			// Reject a second Mac without replacing the reader or retiring its page.
+			other, calls := extensionNodeMachine(t, h, "other", "darwin", "arm64", false)
+			setBuiltinHandoffs(other, id)
+			code, out := putTestExtensionConfig(t, h.routes(), "/api/v1/extensions/imessage/-/config", h.cfg.Token, `{"config":{"machines":["mac","other"]}}`)
+			if code != 400 || out["code"] != "invalid_config" || out["field"] != "machines" || h.imessageMachine(h.imessageRow()) != "mac" {
+				t.Fatalf("second Mac: %d %+v", code, out)
+			}
+			begin := func(token string) error {
+				return archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, saved.Generation, token)
+			}
+			token := randomHex(16)
+			if err := begin(token); err != nil {
+				t.Fatal(err)
+			}
+			if err := begin(token); err == nil {
+				t.Fatal("duplicate reservation admitted")
+			}
+			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveEnd, saved.Generation, token); err != nil {
+				t.Fatal(err)
+			}
+			if code, out := imessagePutAI(t, h, false); code != 200 {
+				t.Fatalf("disable: %d %v", code, out)
+			}
+			if raw, err := read(); !errors.Is(err, errIMessageArchiveRetired) || len(raw) != 0 {
+				t.Fatalf("disabled reader returned history: %s %v", raw, err)
+			}
+			if code, out := imessagePutAI(t, h, true); code != 200 {
+				t.Fatalf("resume: %d %v", code, out)
+			}
+			if err := begin(randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+				t.Fatalf("re-authorized reader accepted the old page: %v", err)
+			}
+			resumed, err := h.imessageArchive.snapshot(ctx)
+			if err != nil || resumed == saved.Generation {
+				t.Fatalf("no fresh generation after resume: %v", err)
+			}
+			if err := h.extensions.reg.SetConfig(ctx, id, mustIMessageMachinesJSON(t, "other"), "test"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "legacy" {
+				if err := h.extensions.reg.SetEnabled(ctx, id, true, "test"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if next := h.imessageSurface(); next == nil || next.Machine() != "other" {
+				t.Fatal("the replacement Mac did not take over")
+			}
+			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, resumed, randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+				t.Fatalf("new Mac accepted the previous Mac's page: %v", err)
+			}
+			if mode == "official" {
+				checkIMessageLease(t, h, calls)
+			} else {
+				h.renewExtensionLeases(ctx)
+				if _, ok := h.leaseGrant("other", id); ok {
+					t.Fatal("built-in reader was leased as a package")
+				}
+			}
+		})
+	}
+}
+
+// A selected package must recover a stopped reader, then stop renewing it
+// when the owner disables the extension. Observe the RPCs on the fake Mac.
+func checkIMessageLease(t *testing.T, h *Manager, calls func() []browserCallSeen) {
+	t.Helper()
+	const id = imessagewire.ID
+	ctx := t.Context()
+	running := func() bool {
+		views := h.extensions.nodes.views(id)
+		return len(views) == 1 && views[0].MachineID == "other" && views[0].State == "running"
+	}
+	waitLong(t, "replacement Messages reader", running)
+	if _, ok := h.leaseGrant("other", id); !ok {
+		t.Fatal("reader started without a lease")
+	}
+	before := len(calls())
+	h.NodeEvent("other", "plugin.node.state", json.RawMessage(`{"id":"imessage","version":"1.0.0","state":"lease_expired"}`))
+	if running() {
+		t.Fatal("expiry report did not retire the running state")
+	}
+	h.renewExtensionLeases(ctx)
+	waitLong(t, "Messages reader after lease expiry", running)
+	var renewed, started int
+	for _, call := range calls()[before:] {
+		switch call.Method {
+		case "plugin.node.renew":
+			if !reflect.DeepEqual(call.Params["ids"], []any{id}) || call.Params["lease_seconds"] != float64(1800) {
+				t.Fatalf("unexpected renewal: %+v", call)
+			}
+			renewed++
+		case "plugin.node.start":
+			if call.Params["id"] == id {
+				if call.Params["keep"] != extension.KeepLease || call.Params["lease_seconds"] != float64(1800) {
+					t.Fatalf("restart lost its lease: %+v", call)
+				}
+				started++
+			}
+		}
+	}
+	if renewed != 1 || started != 1 {
+		t.Fatalf("lease recovery: %d renewals, %d starts", renewed, started)
+	}
+	before = len(calls())
+	if err := h.extensions.reg.SetEnabled(ctx, id, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	waitLong(t, "withdrawal of the disabled reader", func() bool {
+		return slices.ContainsFunc(calls()[before:], func(call browserCallSeen) bool {
+			programs, ok := call.Params["programs"].([]any)
+			return call.Method == "plugin.node.sync" && ok && len(programs) == 0
+		})
+	})
+	h.renewExtensionLeases(ctx)
+	if _, ok := h.leaseGrant("other", id); ok {
+		t.Fatal("disabled reader kept its lease")
+	}
+	for _, call := range calls()[before:] {
+		if call.Method == "plugin.node.renew" || call.Method == "plugin.node.start" && call.Params["id"] == id {
+			t.Fatalf("disabled reader: %+v", call)
+		}
+	}
 }
