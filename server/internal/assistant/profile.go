@@ -303,7 +303,6 @@ type Settings struct {
 	AgentsHighlights *bool `json:"agents_highlights,omitempty"`
 	// TimelineHighlights enables experimental important-turn markers on the chat timeline (#18813). nil is off (the default).
 	TimelineHighlights *bool `json:"timeline_highlights,omitempty"`
-	MainContextMenu    *bool `json:"main_context_menu,omitempty"`
 	ReadableWorkRows   *bool `json:"readable_work_rows,omitempty"`
 	// CollaborationRoles opts this assistant into collaboration roles and compact handoff (#26447).
 	CollaborationRoles   *bool  `json:"collaboration_roles,omitempty"`
@@ -1391,7 +1390,6 @@ type assistantView struct {
 	IntegrationsV2               bool     `json:"integrations_v2"`
 	AgentsHighlights             bool     `json:"agents_highlights"`
 	TimelineHighlights           bool     `json:"timeline_highlights"`
-	MainContextMenu              bool     `json:"main_context_menu"`
 	ReadableWorkRows             bool     `json:"readable_work_rows"`
 	CollaborationRoles           bool     `json:"collaboration_roles"`
 	VisualAnswersDensity         string   `json:"visual_answers_density"`
@@ -1598,7 +1596,6 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AgentsHighlights:                v.agentsHighlightsOn(),
 		UILabs:                          v.UILabs,
 		TimelineHighlights:              v.timelineHighlightsOn(),
-		MainContextMenu:                 settings.BoolOn(v.MainContextMenu),
 		ReadableWorkRows:                settings.BoolOn(v.ReadableWorkRows),
 		CollaborationRoles:              v.collaborationRolesOn(),
 		VisualAnswersDensity:            settings.VisualAnswersDensityMode(v.VisualAnswersDensity),

@@ -1644,7 +1644,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** Separate chats and dispatched/local work in the sidebar Labs toggle; off by default and absent from older managers. */
   sidebar_derived_nav?: boolean;
   /** Group main-chat context controls and prior main chats under Context in the main Assistant chat menu; off by default and absent from older managers. */
-  main_context_menu?: boolean;
+  main_context_menu?: boolean | null;
   /** More legible chat work rows Labs toggle (#30031); off by default and absent from older managers. */
   readable_work_rows?: boolean;
   /** Absent on older hubs, null until a shared choice is saved. */

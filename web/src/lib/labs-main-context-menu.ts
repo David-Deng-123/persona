@@ -6,11 +6,11 @@ import { onHubEvent, patchAssistant } from "./store";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
 
 const field = "main_context_menu";
-type Settings = { manager?: string; main_context_menu?: boolean };
+type Settings = { manager?: string; main_context_menu?: boolean | null };
 
 function document(manager: string, state: Settings, saved = false): ConfigurationDocument {
   if (state.manager !== manager) throw new ConfigurationError("configuration_unavailable");
-  const supported = typeof state.main_context_menu === "boolean";
+  const supported = state.main_context_menu !== undefined;
   return {
     schema_version: CONFIGURATION_VERSION,
     id: "assistant-main-context-menu",
@@ -47,19 +47,19 @@ export function mainContextMenuLabsSource(manager: string): ConfigurationSource 
     }),
     read: async (signal) => document(manager, await api<Settings>("/assistant", { headers, signal })),
     update: async (update, signal) => {
-      const expected = update.revision === "true";
+      const expected = update.revision === "null" ? null : update.revision === "true";
       const refused = checkUpdate(document(manager, { manager, main_context_menu: expected }), update);
       if (refused) throw refused;
-      const value = update.reset?.includes(field) ? false : update.changes?.[field];
+      const value = update.reset?.includes(field) ? null : update.changes?.[field];
       try {
         const state = await api<Settings>("/assistant", {
           method: "PUT",
           headers,
           signal,
-          json: { main_context_menu: value, expected_main_context_menu: expected },
+          json: { main_context_menu: value, expected_ui_labs: { main_context_menu: expected } },
         });
-        if (state.main_context_menu !== value) throw new ConfigurationError("configuration_unavailable");
-        if (sameManager(manager, shownManager())) patchAssistant({ main_context_menu: state.main_context_menu === true });
+        if (state.manager !== manager || state.main_context_menu !== value) throw new ConfigurationError("configuration_unavailable");
+        if (sameManager(manager, shownManager())) patchAssistant({ main_context_menu: state.main_context_menu });
         return document(manager, state, true);
       } catch (e) {
         if (e instanceof ApiError) throw ConfigurationError.fromBody(e.body, e.status);

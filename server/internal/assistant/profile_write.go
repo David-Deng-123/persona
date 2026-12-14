@@ -55,7 +55,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		ExpectedIntegrationsV2       *bool                             `json:"expected_integrations_v2"`
 		ExpectedAgentsHighlights     *bool                             `json:"expected_agents_highlights"`
 		ExpectedTimelineHighlights   *bool                             `json:"expected_timeline_highlights"`
-		ExpectedMainContextMenu      *bool                             `json:"expected_main_context_menu"`
 		ExpectedReadableWorkRows     *bool                             `json:"expected_readable_work_rows"`
 		ExpectedCollaborationRoles   *bool                             `json:"expected_collaboration_roles"`
 		ExpectedCoveredByTask        *bool                             `json:"expected_covered_by_task"`
@@ -131,19 +130,16 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-schedule.bad_permission_mode", i18n.Args{"mode": strconv.Quote(in.DefaultPermissionMode)}))
 		return
 	}
-	_, hasExpectedTabs := in.ExpectedUILabs["task_detail_tabs"]
-	resetTabs := hasExpectedTabs && in.TaskDetailTabs == assistantwire.LabUnset && jsonHasKey(raw, "task_detail_tabs")
-	_, hasExpectedIcons := in.ExpectedUILabs["rpg_role_icons"]
-	resetIcons := hasExpectedIcons && in.RPGRoleIcons == assistantwire.LabUnset && jsonHasKey(raw, "rpg_role_icons")
-	_, hasExpectedFocus := in.ExpectedUILabs["focused_directions"]
-	resetFocus := hasExpectedFocus && in.FocusedDirections == assistantwire.LabUnset && jsonHasKey(raw, "focused_directions")
+	resets := settings.UILabResets(in.UILabs, in.ExpectedUILabs, func(key string) bool {
+		return jsonHasKey(raw, key)
+	})
 	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
 		in.AgentNotesDispatch != nil || in.AgentNotesDispatchBytes != nil || in.AgentBackgroundSearch != nil ||
 		in.TodosV2 != nil || in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") || in.SettingsV2.isSet() ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
-		in.IntegrationsV2 != nil || in.UILabs != (assistantwire.UILabs{}) || resetFocus || resetTabs || resetIcons || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.MainContextMenu != nil || in.ReadableWorkRows != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
+		in.IntegrationsV2 != nil || in.UILabs != (assistantwire.UILabs{}) || resets != (settings.LabResets{}) || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.ReadableWorkRows != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
 		settings.VisualAnswersTouched(in.VisualAnswersDensityRaw, in.IntelligentUIV1, in.VisualAnswersLane2B) ||
 		in.WorktreeBuildCache != nil || in.HealthStrengthAtlas != nil || in.SidebarDerivedNav != nil ||
 		in.MemoryDreaming != nil || in.OutboundVoiceGate != nil || in.MemoryEntityNonMain != nil || in.MemoryApplicability != nil || in.MemoryHandoffStanding != nil || in.ApprovalPlainExplain != nil || in.PromptWorkerSlim != nil || in.WaitUntil != nil) && !s.explicitSettingsTarget(w, r) {
@@ -579,7 +575,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 		beforeTodoSettings = *v
-		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs, resetFocus, resetTabs, resetIcons); err != nil {
+		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs, resets); err != nil {
 			return err
 		}
 		if in.OwnerWordsTriagePatch != nil {
@@ -595,7 +591,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.BoolLock("work guide", in.WorkGuide, in.ExpectedWorkGuide, v.workGuideOn()),
 			settings.BoolLock("agents_highlights", in.AgentsHighlights, in.ExpectedAgentsHighlights, v.agentsHighlightsOn()),
 			settings.BoolLock("timeline_highlights", in.TimelineHighlights, in.ExpectedTimelineHighlights, v.timelineHighlightsOn()),
-			settings.BoolLock("main_context_menu", in.MainContextMenu, in.ExpectedMainContextMenu, settings.BoolOn(v.MainContextMenu)),
 			settings.BoolLock("readable_work_rows", in.ReadableWorkRows, in.ExpectedReadableWorkRows, settings.BoolOn(v.ReadableWorkRows)),
 			settings.BoolLock("collaboration_roles", in.CollaborationRoles, in.ExpectedCollaborationRoles, v.collaborationRolesOn()),
 			settings.BoolLock("covered_by_task", in.CoveredByTask, in.ExpectedCoveredByTask, coveredByTaskOn(*v)),
@@ -799,7 +794,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.TodosV2FoldChildren, in.TodosV2FoldChildren),
 			settings.CopyBool(&v.AgentsHighlights, in.AgentsHighlights),
 			settings.CopyBool(&v.TimelineHighlights, in.TimelineHighlights),
-			settings.CopyBool(&v.MainContextMenu, in.MainContextMenu),
 			settings.CopyBool(&v.ReadableWorkRows, in.ReadableWorkRows),
 			settings.CopyBool(&v.CollaborationRoles, in.CollaborationRoles),
 			settings.CopyBool(&v.HealthStrengthAtlas, in.HealthStrengthAtlas),

@@ -13,7 +13,7 @@ it("binds the Labs read, save, and reset to the manager whose form was opened", 
   const source = mainContextMenuLabsSource(manager);
   expect(source.key).toBe(`labs:assistant-main-context-menu:${manager}`);
   const request = vi.mocked(api);
-  request.mockResolvedValueOnce({ manager, main_context_menu: false });
+  request.mockResolvedValueOnce({ manager, main_context_menu: null });
   const { doc } = parseDocument(await source.read());
   expect(doc.id).toBe("assistant-main-context-menu");
   expect(doc.values.main_context_menu).toBe(false);
@@ -29,12 +29,12 @@ it("binds the Labs read, save, and reset to the manager whose form was opened", 
   expect(saved.values.main_context_menu).toBe(true);
   expect(saved.notices?.main_context_menu?.kind).toBe("info");
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    headers: { [MANAGER_HEADER]: manager }, json: { main_context_menu: true, expected_main_context_menu: false },
+    headers: { [MANAGER_HEADER]: manager }, json: { main_context_menu: true, expected_ui_labs: { main_context_menu: null } },
   }));
-  request.mockResolvedValueOnce({ manager, main_context_menu: false });
+  request.mockResolvedValueOnce({ manager, main_context_menu: null });
   expect(parseDocument(await source.update({ ...saved, reset: ["main_context_menu"] })).doc.values.main_context_menu).toBe(false);
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    json: { main_context_menu: false, expected_main_context_menu: true },
+    json: { main_context_menu: null, expected_ui_labs: { main_context_menu: true } },
   }));
 });
 
