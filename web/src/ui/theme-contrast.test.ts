@@ -47,6 +47,14 @@ it("marks quotes with a square accent rule on the page background", () => {
   expect(quote).not.toMatch(/border-radius|background/);
 });
 
+it("scopes stronger dividers, code borders and tree thumbs to dark surfaces", () => {
+  expect(css).toMatch(/\.dark \[data-sidebar-column\]\s*\{[^}]*border-right-color: var\(--line-strong\)/);
+  expect(css).toMatch(/\.dark \[data-app-shell\][^{]*> main\s*\{[^}]*border-left-color: var\(--line-strong\)/);
+  expect(css).toContain("--tree-thumb: color-mix(in srgb, var(--ink-3) 78%, var(--canvas))");
+  expect(css).toMatch(/:where\(\.dark\) \.prose-j :is\(pre, \.code-block\)\s*\{[^}]*border: 1px solid var\(--line\)/);
+  expect(css).toMatch(/\.code-block > pre\s*\{[^}]*border: 0;/);
+});
+
 describe("default palette contrast", () => {
   for (const scheme of ["light", "dark"] as const) {
     const t = tokens(scheme);
@@ -277,6 +285,13 @@ describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
     expect(contrast(t["ink-2"], t.field), "count").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
     expect(contrast(t["accent-ink"], t.inset), "file disclosure").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
   });
+
+  if (scheme === "dark") {
+    it("separates the sidebar and keeps the tree thumb visible on the canvas", () => {
+      expect(contrast(t["line-strong"], t.page)).toBeGreaterThan(contrast(t.line, t.page));
+      expect(contrast(mix(t["ink-3"], t.canvas, 0.22), t.canvas)).toBeGreaterThanOrEqual(3);
+    });
+  }
 
   it("keeps selected quote text legible and distinct from the quote background", () => {
     const selection = (/\.prose-j :is\(blockquote, blockquote \*\)::selection\s*\{([^}]+)\}/.exec(css)
