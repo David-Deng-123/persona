@@ -612,9 +612,9 @@ func TestReversibleSettingAllowlistIsExact(t *testing.T) {
 	s, _ := newReversibleSettingService(t, true)
 	for _, o := range s.ownSettings(t.Context()) {
 		want := o.Key == "assistant.main_background_folded" || o.Key == "assistant.recent_task_chats" || o.Key == "assistant.briefing_waits" ||
-			o.Key == "labs.todo_detail_layout" || o.Key == "labs.verify_drawer" || o.Key == "labs.review_report" ||
-			o.Key == "labs.sidebar_keep_place" || o.Key == "labs.code_projects" || o.Key == "labs.timeline_highlights" ||
-			o.Key == "labs.agents_highlights" || o.Key == "labs.visual_answers_density" || o.Key == "labs.intelligent_ui_v1"
+			o.Key == "labs.todo_detail_layout" || o.Key == "labs.verify_drawer" || o.Key == "labs.review_report" || o.Key == "labs.sidebar_keep_place" || o.Key == "labs.code_projects" ||
+			o.Key == "labs.kb_topic_tree" || o.Key == "labs.side_workspace" || o.Key == "labs.session_insights" || o.Key == "labs.selection_menu" ||
+			o.Key == "labs.timeline_highlights" || o.Key == "labs.agents_highlights" || o.Key == "labs.visual_answers_density" || o.Key == "labs.intelligent_ui_v1"
 		if got := reversibleSettingAutoApproved(o.Key); got != want {
 			t.Errorf("reversibleSettingAutoApproved(%q) = %v, want %v", o.Key, got, want)
 		}

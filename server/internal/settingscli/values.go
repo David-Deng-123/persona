@@ -35,7 +35,8 @@ func protected(key string) bool {
 // Only classify Labs advertised by the assistant profile. Browser preferences stay local.
 func labGroup(key string) string {
 	switch key {
-	case "focused_directions", "task_detail_tabs", "rpg_role_icons":
+	case "focused_directions", "task_detail_tabs", "rpg_role_icons",
+		"kb_topic_tree", "side_workspace", "session_insights", "selection_menu":
 		return "UI"
 	case "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b":
 		return "Visual answers"

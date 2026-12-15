@@ -76,11 +76,13 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 		if r.Method != "GET" {
 			t.Error("unexpected write")
 		}
-		io.WriteString(w, `{"focused_directions":null,"task_detail_tabs":null,"work_guide":true,"visual_answers_density":"auto","notes":"hello","minutes_days":7,"readonly_mode":"off","api_key":"fixture","nested":{"secret":"fixture"}}`)
+		io.WriteString(w, `{"focused_directions":null,"task_detail_tabs":null,"kb_topic_tree":null,"side_workspace":null,"session_insights":null,"selection_menu":null,"work_guide":true,"visual_answers_density":"auto","notes":"hello","minutes_days":7,"readonly_mode":"off","api_key":"fixture","nested":{"secret":"fixture"}}`)
 	})
 	for _, tc := range []struct{ args, want string }{
 		{"remote ls work --labs --bool-only --json", `"key":"work_guide"`},
 		{"labs", "unset (default)"}, {"labs --json", `"group":"UI"`},
+		{"labs --json", `"key":"kb_topic_tree"`}, {"labs --json", `"key":"side_workspace"`},
+		{"labs --json", `"key":"session_insights"`}, {"labs --json", `"key":"selection_menu"`},
 		{"get assistant.readonly_mode", "protected"}, {"get labs.work_guide --json", `"value":true`},
 		{"get api_key", "[redacted]"}, {"get nested --json", "[redacted]"},
 		{"set minutes_days 15", "7 -> 15"},
@@ -107,6 +109,10 @@ func TestSettingsApply(t *testing.T) {
 	for _, tc := range []struct{ args, initial, patch, saved, wantError string }{
 		{"enable labs.work_guide", `"work_guide":false`, `{"expected_work_guide":false,"work_guide":true}`, `{"work_guide":true}`, ""},
 		{"enable labs.rpg_role_icons", `"rpg_role_icons":null`, `{"expected_ui_labs":{"rpg_role_icons":null},"rpg_role_icons":true}`, `{"rpg_role_icons":true}`, ""},
+		{"enable labs.kb_topic_tree", `"kb_topic_tree":null`, `{"expected_ui_labs":{"kb_topic_tree":null},"kb_topic_tree":true}`, `{"kb_topic_tree":true}`, ""},
+		{"disable labs.side_workspace", `"side_workspace":true`, `{"expected_ui_labs":{"side_workspace":true},"side_workspace":false}`, `{"side_workspace":false}`, ""},
+		{"enable labs.session_insights", `"session_insights":null`, `{"expected_ui_labs":{"session_insights":null},"session_insights":true}`, `{"session_insights":true}`, ""},
+		{"disable labs.selection_menu", `"selection_menu":true`, `{"expected_ui_labs":{"selection_menu":true},"selection_menu":false}`, `{"selection_menu":false}`, ""},
 		{"enable labs.focused_directions", `"focused_directions":null`, `{"expected_ui_labs":{"focused_directions":null},"focused_directions":true}`, `{"focused_directions":true}`, ""},
 		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{"focused_directions":null}`, ""},
 		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{}`, "mismatch"},

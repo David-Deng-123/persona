@@ -12,7 +12,7 @@ import { ASSISTANT_LABS, TERMINAL_LABS_ID, TERMINAL_LOCAL_OUTPUT_LABS_ID, unseen
 import { labsProfileMatches, useLabsInputs } from "../../lib/labs-seen";
 import { markLabsSeen } from "../../lib/labs-seen-write";
 import { agentsHighlightsLabsSource } from "../../lib/labs-agents-highlights";
-import { KB_TOPIC_TREE_ID, kbTopicTreeLabsSource } from "../../lib/labs-kb-topic-tree";
+import { kbTopicTreeLabsSource } from "../../lib/labs-kb-topic-tree";
 import { collaborationRolesLabsSource } from "../../lib/labs-collaboration-roles";
 import { collaborationWorkspaceLabsSource } from "../../lib/labs-collaboration-workspace";
 import { coveredByTaskLabsSource } from "../../lib/labs-covered-by-task";
@@ -33,8 +33,8 @@ import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-at
 import { worktreeBuildCacheLabsSource } from "../../lib/labs-worktree-build-cache";
 import { useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
-import { WORKSPACE_LABS_ID, workspaceLabsSource } from "../../lib/labs-workspace";
-import { SELECTION_MENU_LABS_ID, selectionMenuLabsSource } from "../../lib/labs-selection-menu";
+import { workspaceLabsSource } from "../../lib/labs-workspace";
+import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
 import { Icon } from "../../ui/icons";
 import { Dialog, Loading } from "../../ui/atoms";
@@ -53,11 +53,7 @@ export interface LabsModule {
 
 const terminal = terminalLabsSource();
 const terminalLocalOutput = terminalLocalOutputLabsSource();
-const kbTopicTree = kbTopicTreeLabsSource();
-const sideWorkspace = workspaceLabsSource();
-const sessionInsights = sessionInsightsLabsSource();
 const graphNarrow = graphNarrowLabsSource();
-const selectionMenu = selectionMenuLabsSource();
 const assistantSources = {
   timeline_highlights: timelineHighlightsLabsSource,
   collaboration_roles: collaborationRolesLabsSource,
@@ -263,15 +259,15 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
       {card(TERMINAL_LABS_ID, terminal, TERMINAL_LABS_FIELD)}
       {card(TERMINAL_LOCAL_OUTPUT_LABS_ID, terminalLocalOutput, TERMINAL_LOCAL_OUTPUT_FIELD)}
       {card("sidebar_keep_place", sidebarKeepPlaceLabsSource(manager), "keep_place")}
-      <div key={KB_TOPIC_TREE_ID} className="mb-6"><ConfigurationForm source={kbTopicTree} tocTitle={labTocTitle} /></div>
+      {card("kb_topic_tree", kbTopicTreeLabsSource(manager), "topic_tree")}
       {card("code_projects", codeProjectsLabsSource(manager), "enabled")}
       <div key={`${SIDEBAR_DERIVED_NAV_ID}:${manager}`} className="mb-6"><ConfigurationForm source={sidebarDerivedNavLabsSource(manager)} tocTitle={labTocTitle} /></div>
       {card("verify_drawer", verifyDrawerLabsSource(manager), "enabled", "verify-drawer-lab")}
-      <div key={WORKSPACE_LABS_ID} data-settings-group="side-workspace-lab" className="mb-6"><ConfigurationForm source={sideWorkspace} tocTitle={labTocTitle} /></div>
+      {card("side_workspace", workspaceLabsSource(manager), "enabled", "side-workspace-lab")}
       {card("review_report", reviewReportLabsSource(manager), "review_report", "review-report-lab")}
-      <div key={sessionInsights.key} data-settings-group="session-insights-lab" className="mb-6"><ConfigurationForm source={sessionInsights} tocTitle={labTocTitle} /></div>
+      {card("session_insights", sessionInsightsLabsSource(manager), "session_insights", "session-insights-lab")}
       <div key={GRAPH_NARROW_ID} data-settings-group="graph-narrow-lab" className="mb-6"><GraphNarrowLab /></div>
-      <div key={SELECTION_MENU_LABS_ID} data-settings-group="selection-menu-lab" className="mb-6"><ConfigurationForm source={selectionMenu} tocTitle={labTocTitle} /></div>
+      {card("selection_menu", selectionMenuLabsSource(manager), "enabled", "selection-menu-lab")}
     </>
   );
 }

@@ -89,6 +89,7 @@ func displaySetting(key string) bool {
 	case "assistant.main_background_folded", "assistant.recent_task_chats", "assistant.briefing_waits",
 		"labs.todo_detail_layout", "labs.verify_drawer", "labs.review_report", "labs.sidebar_keep_place",
 		"labs.code_projects", "labs.timeline_highlights",
+		"labs.kb_topic_tree", "labs.side_workspace", "labs.session_insights", "labs.selection_menu",
 		"labs.agents_highlights", "labs.visual_answers_density", "labs.intelligent_ui_v1":
 		return true
 	default:

@@ -21,6 +21,10 @@ var toolLabs = []uiLabField{
 	{"review_report", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.ReviewReport }},
 	{"sidebar_keep_place", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SidebarKeepPlace }},
 	{"code_projects", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.CodeProjects }},
+	{"kb_topic_tree", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.KBTopicTree }},
+	{"side_workspace", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SideWorkspace }},
+	{"session_insights", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SessionInsights }},
+	{"selection_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SelectionMenu }},
 }
 
 var uiLabFields = append(toolLabs,

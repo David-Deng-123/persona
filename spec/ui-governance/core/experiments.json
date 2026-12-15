@@ -152,6 +152,17 @@
       "exit": "Confirm all topics remain accessible in the flat view."
     },
     {
+      "id": "lab:kb_topic_tree",
+      "classification": "experiment",
+      "owner": "labs",
+      "hosts": [
+        "web"
+      ],
+      "stage": "trial",
+      "requiresTriState": true,
+      "exit": "Restore the flat topic view without changing topic relationships."
+    },
+    {
       "id": "lab:main_context_menu",
       "classification": "experiment",
       "owner": "labs",
@@ -240,6 +251,17 @@
       "exit": "Compare the menu over selected words with the browser's own menu, including Shift + right click, before keeping either."
     },
     {
+      "id": "lab:selection_menu",
+      "classification": "experiment",
+      "owner": "labs",
+      "hosts": [
+        "web"
+      ],
+      "stage": "trial",
+      "requiresTriState": true,
+      "exit": "Restore the browser menu without changing the selected text."
+    },
+    {
       "id": "lab:session-insights",
       "classification": "experiment",
       "owner": "labs",
@@ -251,6 +273,17 @@
       "exit": "Confirm the original session view works without insights."
     },
     {
+      "id": "lab:session_insights",
+      "classification": "experiment",
+      "owner": "labs",
+      "hosts": [
+        "web"
+      ],
+      "stage": "trial",
+      "requiresTriState": true,
+      "exit": "Restore the original footer and retain local status line preferences."
+    },
+    {
       "id": "lab:side-workspace",
       "classification": "experiment",
       "owner": "labs",
@@ -260,6 +293,17 @@
       "stage": "trial",
       "requiresTriState": true,
       "exit": "Verify that switching back restores one side panel at a time without losing open panels or drafts."
+    },
+    {
+      "id": "lab:side_workspace",
+      "classification": "experiment",
+      "owner": "labs",
+      "hosts": [
+        "web"
+      ],
+      "stage": "trial",
+      "requiresTriState": true,
+      "exit": "Return to one panel while keeping open work and drafts."
     },
     {
       "id": "lab:sidebar-derived-nav",

@@ -19,13 +19,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var reversibleLabIDs = []string{
+var sharedUILabIDs = []string{
 	"todo_detail_layout", "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
-	"timeline_highlights", "agents_highlights", "visual_answers_density", "intelligent_ui_v1",
+	"kb_topic_tree", "side_workspace", "session_insights", "selection_menu",
 }
 
 func TestLabsSharedChoices(t *testing.T) {
-	for _, id := range reversibleLabIDs[:5] {
+	for _, id := range sharedUILabIDs {
 		t.Run(id, func(t *testing.T) { testSharedUILab(t, id) })
 	}
 }
@@ -46,7 +46,7 @@ func TestLabsProfileOptionalValuesAndConflict(t *testing.T) {
 	}
 	manager := assistantwire.AssistantID
 	view := request(http.MethodGet, "full", manager, "", http.StatusOK)
-	for _, id := range reversibleLabIDs[:5] {
+	for _, id := range sharedUILabIDs {
 		if string(view[id]) != "null" {
 			t.Fatalf("fresh %s must advertise support without a saved choice, got %s", id, view[id])
 		}
@@ -58,6 +58,10 @@ func TestLabsProfileOptionalValuesAndConflict(t *testing.T) {
 		request(http.MethodPut, "full", manager, on, http.StatusConflict)
 		if got := request(http.MethodPut, "full", manager, off, http.StatusOK)[id]; string(got) != "false" {
 			t.Fatalf("%s must retain explicit false: %s", id, got)
+		}
+		reset := fmt.Sprintf(`{%q:null,"expected_ui_labs":{%q:false}}`, id, id)
+		if got := request(http.MethodPut, "full", manager, reset, http.StatusOK)[id]; string(got) != "null" {
+			t.Fatalf("%s must reset to unset: %s", id, got)
 		}
 	}
 	if string(view["auto_approve_reversible_settings"]) != "false" || view["terminal_renderer"] != nil {
@@ -85,7 +89,7 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 	}
 	list := callSettingsTool(ctx, s, "conv1", map[string]string{"action": "list", "category": "labs"})
 	catalog := labResultText(list)
-	all := append(slices.Clone(reversibleLabIDs), "visual_answers_lane2b")
+	all := append(slices.Clone(sharedUILabIDs), "timeline_highlights", "agents_highlights", "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b")
 	if list.IsError || strings.Count(catalog, "- labs.") != len(all) ||
 		strings.Contains(catalog, "terminal_renderer") || strings.Contains(catalog, settings.AutoApproveReversibleSettingsKey) {
 		t.Fatalf("Labs catalog: %s", catalog)
