@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // AuthErrorWords are the words of a model service that refused a request because of sign-in, the key, billing, the
@@ -121,6 +123,28 @@ func InlineMediaBudgetCanonicalLine(text string) bool {
 		t = strings.TrimSpace(rest)
 	}
 	return inlineMediaBudgetCanonicalLineRe().MatchString(t)
+}
+
+// UserTurnErrorText reports whether text describes a user-actionable non-transient turn error
+// (authentication, inline media budget, image limit, or context overflow).
+func UserTurnErrorText(text string) bool {
+	return AuthErrorText(text) || InlineMediaBudgetErrorText(text) || ImageLimitErrorText(text) || ContextTooLongErrorText(text)
+}
+
+// ClassifyUserTurnErrorCode maps a user-actionable turn error's text to its proto turn_error_code, or "".
+func ClassifyUserTurnErrorCode(text string) string {
+	switch {
+	case AuthErrorText(text):
+		return proto.TurnErrorAuthFailed
+	case InlineMediaBudgetErrorText(text):
+		return proto.TurnErrorMediaBudgetExceeded
+	case ContextTooLongErrorText(text):
+		return proto.TurnErrorContextTooLong
+	case ImageLimitErrorText(text):
+		return proto.TurnErrorImagesTooLarge
+	default:
+		return ""
+	}
 }
 
 // contextTooLongPhraseRe matches the established wordings of an input context overflow: Claude Code's own

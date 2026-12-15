@@ -204,6 +204,31 @@ type LogicalSwitchRequest struct {
 	FollowsDefault bool `json:"follows_default,omitempty"`
 }
 
+// NeedsFreshSegmentExecution reports whether a fresh_segment request relies on server-first resolution
+// of the conversation's current execution (omitting machine_id or launcher/runtime/channel).
+func (r LogicalSwitchRequest) NeedsFreshSegmentExecution() bool {
+	return r.FreshSegment && (r.MachineID == "" || (r.Launcher == "" && r.Runtime == "" && r.Channel == ""))
+}
+
+// ApplyFreshSegmentExecution fills omitted target execution fields from the conversation's current execution.
+func (r *LogicalSwitchRequest) ApplyFreshSegmentExecution(cur models.ConversationExecution) {
+	if r.MachineID == "" {
+		r.MachineID = cur.Machine
+	}
+	if r.Launcher == "" && r.Runtime == "" && r.Channel == "" {
+		r.Runtime, r.Channel, r.Launcher = cur.Runtime, cur.Channel, cur.Launcher
+	}
+	if r.Model == "" {
+		r.Model = cur.Model
+	}
+	if r.Effort == "" {
+		r.Effort = cur.Effort
+	}
+	if r.PermissionMode == "" {
+		r.PermissionMode = cur.PermissionMode
+	}
+}
+
 func (a *ConversationsSwitchArgs) validate(status bool) error {
 	a.Machine = strings.TrimSpace(a.Machine)
 	a.TargetMachine = strings.TrimSpace(a.TargetMachine)

@@ -1,6 +1,10 @@
 package assistantwire
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 func TestSealedCompactionIsAFailedTurnNotAnAnswer(t *testing.T) {
 	text := "This conversation was compacted natively by <account>: the compaction is sealed (encrypted) to that account"
@@ -105,5 +109,11 @@ func TestInlineMediaBudgetErrorTextAndCanonicalLine(t *testing.T) {
 		if got := CutOff(tc.text); got != tc.wantLine {
 			t.Errorf("CutOff(%q) = %v, want %v", tc.text, got, tc.wantLine)
 		}
+	}
+	if !UserTurnErrorText(raw) || ClassifyUserTurnErrorCode(raw) != proto.TurnErrorMediaBudgetExceeded {
+		t.Fatalf("UserTurnErrorText/ClassifyUserTurnErrorCode(%q) mismatch", raw)
+	}
+	if UserTurnErrorText("API Error: 503 Service Unavailable") || ClassifyUserTurnErrorCode("API Error: 503 Service Unavailable") != "" {
+		t.Fatal("transient 503 misclassified as user turn error")
 	}
 }
