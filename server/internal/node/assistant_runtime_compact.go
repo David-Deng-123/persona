@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -133,7 +133,8 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		return nil, err
 	}
 	var agyCompaction *agyCompactionCursor
-	if (isAssistant || isInbox) && !isGuest && localAgyCompactionRuntime(host) {
+	localAgy := localAgyCompactionRuntime(host)
+	if (isAssistant || isInbox) && !isGuest && localAgy {
 		agyCompaction = n.observeAgyCompactionsLocked(id, false)
 		defer n.observeAgyCompactionsLocked(id, false)
 	}
@@ -142,19 +143,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	if (isAssistant || isInbox) && !isGuest {
 		compactText = n.assistantCompactCommand(id)
 	}
-	params := map[string]any{"session_id": id, "text": compactText}
-	if localAgyCompactionRuntime(host) && compactText != "/compact" {
-		// agy answers any text after /compact as a second request. The generated
-		// AGENTS.md normally supplies these exact instructions to the summarizer.
-		params["compact_only"] = true
-		if rules, err := os.ReadFile(filepath.Join(cwd, "AGENTS.md")); err == nil &&
-			strings.Contains(string(rules), strings.TrimPrefix(compactText, "/compact ")) {
-			params["text"] = "/compact"
-		}
-	}
-	if silent {
-		params["silent_compaction"] = true
-	}
+	params := nodekit.CompactParams(id, compactText, cwd, localAgy, silent)
 	if main && host != nil && host.agent() == agyAgent {
 		writeProfile.apply(params, host)
 	}
