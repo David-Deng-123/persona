@@ -571,12 +571,15 @@ func TestDistBudget(t *testing.T) {
 	// (c5fb8c92) measures 478,966 B, i.e. +247 B over the 478,719 ceiling once gzip-window reuse and archive ordering
 	// are shared; go1.27.1 (the pinned toolchain), go1.27.3 and go1.27.4 all report 478,966 B. Issue #32349 carries
 	// the accounting; this is the exact measured size, not a headroom raise.
+	// Awaiting an in-flight update and waking the idle-wait timer in `createLoader().stop()`
+	// (`integrations/runtime-sdk/lib/loader.js`, #32543) adds 86 B packed (478,966 B on main 70ef752de1 to
+	// 479,052 B, measured with Go 1.27.1).
 	// Extending `integrations/antigravity/{src,lib}/media-guard.js` to budget mixed inline media (QuickTime/MP4/WebM/
 	// audio/PDF alongside images), classifying `mediaresolve: request inline media budget exceeded` as non-transient
 	// `media_budget_exceeded` in `integrations/antigravity/{src,lib}/errors.js` and `lib/map.js`, and retaining
 	// completed live tool steps on failed turns in `integrations/antigravity/lib/runtime.js` (#32515) add 989 B packed
-	// over origin/main (478,966 B on b8eaab3dcd -> 479,955 B, exact measured size).
-	const budget = 479_955
+	// over origin/main (479,052 B on e799b76df8 -> 480,041 B, exact measured size).
+	const budget = 480_041
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
