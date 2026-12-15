@@ -14,25 +14,30 @@ type uiLabField struct {
 	field func(*assistantwire.UILabs) *assistantwire.LabChoice
 }
 
-// Only these preferences are exposed through persona_settings.
-var toolLabs = []uiLabField{
+var uiLabFields = []uiLabField{
 	{"todo_detail_layout", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TodoDetailLayout }},
 	{"verify_drawer", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.VerifyDrawer }},
 	{"review_report", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.ReviewReport }},
 	{"sidebar_keep_place", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SidebarKeepPlace }},
 	{"code_projects", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.CodeProjects }},
+	{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
+	{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
+	{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
+	{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }},
 	{"kb_topic_tree", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.KBTopicTree }},
 	{"side_workspace", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SideWorkspace }},
 	{"session_insights", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SessionInsights }},
 	{"selection_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.SelectionMenu }},
 }
 
-var uiLabFields = append(toolLabs,
-	uiLabField{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
-	uiLabField{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
-	uiLabField{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
-	uiLabField{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }},
-)
+// UILabIDs returns the shared UI preferences advertised by the assistant profile.
+func UILabIDs() []string {
+	ids := make([]string, len(uiLabFields))
+	for i, lab := range uiLabFields {
+		ids[i] = lab.id
+	}
+	return ids
+}
 
 // UILabResets distinguishes an explicit null with an expectation from an omitted field.
 func UILabResets(raw json.RawMessage, patch assistantwire.UILabs, expected map[string]*bool) map[string]bool {

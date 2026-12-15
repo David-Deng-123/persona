@@ -19,13 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var sharedUILabIDs = []string{
-	"todo_detail_layout", "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
-	"kb_topic_tree", "side_workspace", "session_insights", "selection_menu",
-}
-
 func TestLabsSharedChoices(t *testing.T) {
-	for _, id := range sharedUILabIDs {
+	for _, id := range settings.UILabIDs() {
 		t.Run(id, func(t *testing.T) { testSharedUILab(t, id) })
 	}
 }
@@ -46,7 +41,7 @@ func TestLabsProfileOptionalValuesAndConflict(t *testing.T) {
 	}
 	manager := assistantwire.AssistantID
 	view := request(http.MethodGet, "full", manager, "", http.StatusOK)
-	for _, id := range sharedUILabIDs {
+	for _, id := range settings.UILabIDs() {
 		if string(view[id]) != "null" {
 			t.Fatalf("fresh %s must advertise support without a saved choice, got %s", id, view[id])
 		}
@@ -89,7 +84,8 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 	}
 	list := callSettingsTool(ctx, s, "conv1", map[string]string{"action": "list", "category": "labs"})
 	catalog := labResultText(list)
-	all := append(slices.Clone(sharedUILabIDs), "timeline_highlights", "agents_highlights", "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b")
+	all := append(settings.UILabIDs(), "timeline_highlights", "agents_highlights", "visual_answers_density",
+		"intelligent_ui_v1", "visual_answers_lane2b", "workspace_checkpoint_rewind")
 	if list.IsError || strings.Count(catalog, "- labs.") != len(all) ||
 		strings.Contains(catalog, "terminal_renderer") || strings.Contains(catalog, settings.AutoApproveReversibleSettingsKey) {
 		t.Fatalf("Labs catalog: %s", catalog)
@@ -103,7 +99,7 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 		switch id {
 		case "visual_answers_density":
 			value, before, effective = `"compact"`, `""`, `"auto"`
-		case "visual_answers_lane2b":
+		case "visual_answers_lane2b", "workspace_checkpoint_rewind":
 			tier, reversible = 2, false
 		}
 		want := fmt.Sprintf("Current: %s. Default: %s. Tier: %d. Reversible: %t.", effective, effective, tier, reversible)
@@ -150,7 +146,7 @@ func TestLabsToolConfirmationBoundaries(t *testing.T) {
 	if got := callLabSetting(t.Context(), s, "get", settings.AutoApproveReversibleSettingsKey, "null"); got.IsError || labResultText(got) != "false" {
 		t.Fatal("denied card enabled automatic settings changes")
 	}
-	for _, key := range []string{settings.AutoApproveReversibleSettingsKey, "labs.visual_answers_lane2b"} {
+	for _, key := range []string{settings.AutoApproveReversibleSettingsKey, "labs.visual_answers_lane2b", "labs.workspace_checkpoint_rewind"} {
 		card := requireLabApproval(t, s, hub, key, "true", true)
 		if card.DecisionClass != proto.DecisionInPerson {
 			t.Fatalf("%s confirmation class = %s", key, card.DecisionClass)
