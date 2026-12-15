@@ -263,6 +263,12 @@ func IsEffortRefusal(err error) bool {
 	return errors.As(err, &refusal) && refusal.Code == assistantwire.LaunchFailEffortUnsupported
 }
 
+// IsReadonlyRefusal reports that the resolved launch cannot enforce read-only mode.
+func IsReadonlyRefusal(err error) bool {
+	var refusal *rpc.Error
+	return errors.As(err, &refusal) && refusal.Code == "readonly_unsupported"
+}
+
 type LaunchResolveReq struct {
 	Draft         assistantwire.LaunchDraftInput
 	DraftFn       func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
@@ -632,24 +638,41 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 
 // ResolveLaunch is the single unified server-side pipeline: draftFrom<entry> -> launch.Resolve -> ResolvedLaunchWire.
 func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
-	unpinned := !hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel)
-	allowTierEffortFallback := req.TaskDispatch && unpinned &&
+	noSelection := !hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel)
+	allowTierEffortFallback := req.TaskDispatch && noSelection &&
 		strings.TrimSpace(req.Draft.Model) == "" && strings.TrimSpace(req.Draft.Effort) == ""
+	allowTierReadonlyFallback := noSelection && (req.FailClosedReadonly || req.Draft.ReadonlyWork || req.Draft.Capability == "readonly")
 	var rejected map[int]error
+	var skippedReadonly []string
 	var refusals []error
+	var readonlyErr error
+	effortRejectedCount := 0
 	for {
-		wire, pick, err := c.resolveLaunch(ctx, req, allowTierEffortFallback, rejected)
-		if err == nil || !unpinned {
+		wire, pick, err := c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
+		if err == nil && len(skippedReadonly) > 0 {
+			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
+				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skippedReadonly, ", "),
+			})
+		}
+		if err == nil || (!allowTierEffortFallback && !allowTierReadonlyFallback) {
 			return wire, pick, err
 		}
-		// Only the role picker may advance past a pinned preset. Each new candidate
-		// goes through the same resolver, including the caller's authority checks.
-		var refusal *rpc.Error
-		readonly := pick != nil && pick.Policy == CandidatePolicyOrdered && pick.Of > 1 &&
-			errors.As(err, &refusal) && refusal.Code == "readonly_unsupported"
-		effort := allowTierEffortFallback && IsEffortRefusal(err)
-		if pick == nil || pick.Bypass || (!readonly && !effort) {
-			if len(refusals) > 0 && pick == nil {
+		retryEffort := allowTierEffortFallback && IsEffortRefusal(err) && pick != nil && !pick.Bypass
+		retryReadonly := allowTierReadonlyFallback && IsReadonlyRefusal(err) && pick != nil && !pick.Bypass && pick.Of > 1
+		if !retryEffort && !retryReadonly {
+			if pick == nil {
+				if effortRejectedCount == 0 && readonlyErr != nil {
+					return wire, pick, readonlyErr
+				}
+				if len(refusals) > 0 {
+					return wire, pick, errors.Join(refusals...)
+				}
+			}
+			if len(refusals) > 0 && pick != nil &&
+				pick.Candidate >= 0 && pick.Candidate < len(pick.Checks) && !pick.Checks[pick.Candidate].Available {
+				if effortRejectedCount == 0 && readonlyErr != nil {
+					return wire, pick, readonlyErr
+				}
 				return wire, pick, errors.Join(refusals...)
 			}
 			return wire, pick, err
@@ -658,22 +681,34 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 			rejected = make(map[int]error, pick.Of)
 		}
 		if _, alreadyRejected := rejected[pick.Candidate]; alreadyRejected {
+			if effortRejectedCount == 0 && readonlyErr != nil {
+				return wire, pick, readonlyErr
+			}
 			return wire, pick, errors.Join(refusals...)
+		}
+		if retryEffort {
+			effortRejectedCount++
+		} else if readonlyErr == nil {
+			readonlyErr = err
 		}
 		refusals = append(refusals, err)
 		rejected[pick.Candidate] = err
-		if readonly {
+		if retryReadonly {
+			skippedReadonly = append(skippedReadonly, pick.Tier.Launcher)
 			// Even if read-only came from this candidate's defaults, never retry writable.
-			req.Draft.ReadonlyWork = true
+			req.Draft.ReadonlyWork, req.FailClosedReadonly = true, true
 			req.Caller.Ceiling = "readonly"
 		}
 		if len(rejected) >= pick.Of {
+			if effortRejectedCount == 0 && readonlyErr != nil {
+				return wire, pick, readonlyErr
+			}
 			return wire, pick, errors.Join(refusals...)
 		}
 	}
 }
 
-func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, allowTierEffortFallback bool, rejected map[int]error) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, allowTierEffortFallback, hadEffortRejection bool, rejected map[int]error) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	lang, draftIn := cmp.Or(req.Lang, c.RequestCtxLang(ctx)), req.Draft
 	targetMachine, targetDev, hasTargetDev := strings.TrimSpace(draftIn.Machine), assistantwire.Device{}, false
 	if req.Target != nil && (targetMachine == "" || req.Target.ID == targetMachine || strings.EqualFold(req.Target.Name, targetMachine)) {
@@ -1004,23 +1039,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			}),
 		}
 	}
-	if pick != nil && len(rejected) > 0 {
-		var skipped []string
-		for _, check := range pick.Checks {
-			err := rejected[check.Index]
-			if IsEffortRefusal(err) {
-				effortAdjusted = true
-			} else if err != nil {
-				skipped = append(skipped, check.Launcher)
-			}
-		}
-		if len(skipped) > 0 {
-			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
-				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skipped, ", "),
-			})
-		}
-	}
-	if pick != nil && (effortAdjusted || allowTierEffortFallback && !pick.Bypass && wire.Effort == "none" && wire.WireEffort == "") {
+	if pick != nil && (effortAdjusted || hadEffortRejection || allowTierEffortFallback && !pick.Bypass && wire.Effort == "none" && wire.WireEffort == "") {
 		pick.Tier.Effort = wire.Effort
 		if pick.Args == nil {
 			pick.Args = make(map[string]any)
