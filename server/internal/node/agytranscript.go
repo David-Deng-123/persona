@@ -605,7 +605,9 @@ func agyUserText(text string) string {
 	}
 	if strings.Contains(text, "<USER_REQUEST>") {
 		if m := agyUserRequest.FindStringSubmatch(text); m != nil {
-			text = m[1]
+			// The companion sends live context as an embedded editor buffer. Only its paired
+			// mentions appear in the request. Leave ordinary file references alone.
+			text = strings.Replace(m[1], "@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]", "", 1)
 		}
 	}
 	for {

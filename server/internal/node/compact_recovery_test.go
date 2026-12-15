@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,29 +87,45 @@ func TestCompactRecoverySummaryInstructionsReachRuntimes(t *testing.T) {
 		t.Fatalf("Codex compact prompt: %q", config["compact_prompt"])
 	}
 
-	// External runtimes (e.g. Antigravity) also receive the aligned compact instructions.
-	rn, hub := runtimeNode(t)
-	assistantHub(hub)
-	rtID := agyAgent + "-" + id
-	cwd := filepath.Join(rn.home, ".persona", "assistant")
-	rn.state.put(rtID, sessionState{Launcher: agyAgent, Cwd: cwd, CompactInstructions: instructions})
-	host := dialAgyCompanionForStoppedTest(t, rn, rtID, time.Now().Add(-time.Minute))
-	var gotText string
-	setRuntimeAnswer(host, func(method string, raw json.RawMessage) (any, error) {
-		if method == "session.send" {
-			var p struct {
-				Text string `json:"text"`
+	for _, test := range []struct{ name, rules, want string }{
+		{"inline instructions", "Other rules", "/compact " + instructions},
+		{"native instructions", "Other rules\n" + instructions + "\n", "/compact"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rules, want := test.rules, test.want
+			// External runtimes (e.g. Antigravity) also receive the aligned compact instructions.
+			rn, hub := runtimeNode(t)
+			assistantHub(hub)
+			rtID := agyAgent + "-" + id
+			cwd := filepath.Join(rn.home, ".persona", "assistant")
+			if err := os.MkdirAll(cwd, 0700); err != nil {
+				t.Fatal(err)
 			}
-			_ = json.Unmarshal(raw, &p)
-			gotText = p.Text
-		}
-		return map[string]any{"ok": true}, nil
-	})
-	if err := rn.assistantCompactRuntime(context.Background(), rtID, false); err != nil {
-		t.Fatalf("assistantCompactRuntime: %v", err)
-	}
-	if gotText != "/compact "+instructions {
-		t.Fatalf("runtime compact text = %q, want %q", gotText, "/compact "+instructions)
+			if err := writeAssistantInstructionFiles(cwd, "Other rules", rules); err != nil {
+				t.Fatal(err)
+			}
+			rn.state.put(rtID, sessionState{Launcher: agyAgent, Cwd: cwd, CompactInstructions: instructions})
+			host := dialAgyCompanionForStoppedTest(t, rn, rtID, time.Now().Add(-time.Minute))
+			var gotText string
+			var only bool
+			setRuntimeAnswer(host, func(method string, raw json.RawMessage) (any, error) {
+				if method == "session.send" {
+					var p struct {
+						Text string `json:"text"`
+						Only bool   `json:"compact_only"`
+					}
+					_ = json.Unmarshal(raw, &p)
+					gotText, only = p.Text, p.Only
+				}
+				return map[string]any{"ok": true}, nil
+			})
+			if err := rn.assistantCompactRuntime(context.Background(), rtID, false); err != nil {
+				t.Fatalf("assistantCompactRuntime: %v", err)
+			}
+			if !only || gotText != want {
+				t.Fatalf("runtime compact text = %q, want %q, compact_only = %t", gotText, want, only)
+			}
+		})
 	}
 }
 
