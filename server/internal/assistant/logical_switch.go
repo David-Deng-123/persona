@@ -293,11 +293,46 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if !s.segmentsEnabled(ctx) {
 		return nil, logicalRefusal(ctx, "disabled")
 	}
+	if machine == "" || id == "" || p.OperationID == "" || len(p.OperationID) > 128 || p.ExpectedEpoch < 1 {
+		return nil, logicalRefusal(ctx, "unavailable")
+	}
+	var c *db.LogicalConversation
+	var cLoaded bool
+	var row proto.Session
+	var known bool
+	if p.FreshSegment && (p.MachineID == "" || (p.Launcher == "" && p.Runtime == "" && p.Channel == "")) {
+		var err error
+		c, err = s.physicalLogicalConversation(ctx, st, machine, id)
+		if err != nil {
+			return nil, err
+		}
+		cLoaded = true
+		row, known = s.session(ctx, machine, id)
+		if !known && (c == nil || c.Epoch <= 1) {
+			return nil, logicalRefusal(ctx, "unavailable")
+		}
+		cur := conversationExecutionNow(machine, row, c)
+		if p.MachineID == "" {
+			p.MachineID = cur.Machine
+		}
+		if p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
+			p.Runtime, p.Channel, p.Launcher = cur.Runtime, cur.Channel, cur.Launcher
+		}
+		if p.Model == "" {
+			p.Model = cur.Model
+		}
+		if p.Effort == "" {
+			p.Effort = cur.Effort
+		}
+		if p.PermissionMode == "" {
+			p.PermissionMode = cur.PermissionMode
+		}
+	}
 	p, err := s.specSwitchRequest(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if machine == "" || id == "" || p.MachineID == "" || p.Launcher == "" || p.OperationID == "" || len(p.OperationID) > 128 || p.ExpectedEpoch < 1 {
+	if p.MachineID == "" || p.Launcher == "" {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
 	request, err := json.Marshal(p)
@@ -327,11 +362,13 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		}
 		return map[string]any{"operation_id": old.OperationID, "phase": old.Phase}, nil
 	}
-	c, err := s.physicalLogicalConversation(ctx, st, machine, id)
-	if err != nil {
-		return nil, err
+	if !cLoaded {
+		c, err = s.physicalLogicalConversation(ctx, st, machine, id)
+		if err != nil {
+			return nil, err
+		}
+		row, known = s.session(ctx, machine, id)
 	}
-	row, known := s.session(ctx, machine, id)
 	offlineSource := p.AllowOfflineSource && s.machinePhysicallyOffline(ctx, machine)
 	if !known {
 		if !offlineSource || !s.isFailoverEligibleOffline(ctx, machine, id) {
@@ -1546,7 +1583,83 @@ func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items
 }
 
 func logicalHandoffTurn(item proto.Item) (prompts.HandoffTurn, bool, bool) {
+	if item.Kind == proto.KindText && assistantwire.InlineMediaBudgetErrorText(item.Text) {
+		return prompts.HandoffTurn{}, false, false
+	}
 	return segmentrotate.HandoffTurnFromItem(item)
+}
+
+func filterLogicalHandoffRecent(h *mainHandoff) {
+	if len(h.Recent) == 0 {
+		return
+	}
+	kept := h.Recent[:0]
+	for _, t := range h.Recent {
+		if assistantwire.InlineMediaBudgetErrorText(t.Text) {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(kept) == 0 {
+		h.Recent = nil
+		return
+	}
+	h.Recent = kept
+}
+
+// appendTrailingCompletedToolTurns appends bounded text-only summaries of completed tool calls/results
+// after the last non-error assistant reply (for example, when a turn ran tools and then failed on
+// inline media budget exhaustion) so the fresh segment preserves completed tool outputs and does not
+// repeat already-finished actions.
+func appendTrailingCompletedToolTurns(h *mainHandoff, items []proto.Item) {
+	if len(items) == 0 {
+		return
+	}
+	const maxTrailingToolTurns = 8
+	var tail []prompts.HandoffTurn
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Kind == proto.KindText {
+			if it.Role == "user" {
+				break
+			}
+			if it.Role == "assistant" && !assistantwire.InlineMediaBudgetErrorText(it.Text) && strings.TrimSpace(it.Text) != "" {
+				break
+			}
+			continue
+		}
+		if it.Kind != proto.KindToolUse && it.Kind != proto.KindToolResult {
+			continue
+		}
+		turn, ok, partial := logicalHandoffTurn(it)
+		if partial {
+			h.Partial = true
+		}
+		if !ok {
+			continue
+		}
+		tail = append(tail, turn)
+		if len(tail) >= maxTrailingToolTurns {
+			h.Partial = true
+			break
+		}
+	}
+	if len(tail) == 0 {
+		return
+	}
+	slices.Reverse(tail)
+	for _, t := range tail {
+		h.Recent = append(h.Recent, struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		}{Role: t.Role, Text: t.Text})
+	}
+}
+
+func needsTrailingToolHandoff(row proto.Session) bool {
+	return row.TurnErrorAfterWork ||
+		row.TurnErrorCode == proto.TurnErrorMediaBudgetExceeded ||
+		assistantwire.InlineMediaBudgetErrorText(row.TurnError)
 }
 
 func (s *Service) handoffOpenTodos(ctx context.Context, sid string) string {
@@ -1646,6 +1759,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 		return h, err
 	}
 	row, _ := s.session(ctx, c.MachineID, c.SessionID)
+	filterLogicalHandoffRecent(&h)
 	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
 	previousSummary := sanitizeLogicalHandoffText(h.Summary)
 	if len(previousSummary) > logicalHandoffSummaryMaxBytes {
@@ -1689,10 +1803,20 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 		}
 		if h.Summary != "" {
+			if needsTrailingToolHandoff(row) {
+				if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 40, LazyImages: true}); err == nil {
+					appendTrailingCompletedToolTurns(&h, tailPage.Items)
+				}
+			}
 			return boundLogicalHandoff(h), nil
 		}
 	}
 	if len(h.Recent) == 0 {
+		if needsTrailingToolHandoff(row) {
+			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 40, LazyImages: true}); err == nil {
+				appendTrailingCompletedToolTurns(&h, tailPage.Items)
+			}
+		}
 		h.SummarySource = proto.HandoffSummaryNone
 		return boundLogicalHandoff(h), nil
 	}
@@ -1700,6 +1824,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	if err != nil {
 		return h, err
 	}
+	appendTrailingCompletedToolTurns(&h, page.Items)
 	if h.FromLauncher == "" || h.FromModel == "" {
 		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
 	}

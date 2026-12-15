@@ -276,3 +276,34 @@ func TestClassifyAgyTurnErrorKindQuotaAndTransient(t *testing.T) {
 		t.Fatal("missing AGY pane row")
 	}
 }
+
+func TestAgyPaneMediaBudgetExceededClassifiesUserCodeAndPreservesToolOutputs(t *testing.T) {
+	const raw = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"
+	if got := classifyAgyTurnErrorKind(raw); got != proto.TurnErrorUser {
+		t.Fatalf("classifyAgyTurnErrorKind = %q, want %q", got, proto.TurnErrorUser)
+	}
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	a := agyTestAgent(agyTestPane, home, agyTestID)
+	a["agent_status"] = proto.StatusDone
+	seedAgents(t, n, f, a)
+	agyTestFile(t, n.agyDataRoot(), agyTestID,
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z","content":"Inspect clips"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2025-01-01T00:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"ffprobe clip.mov"}}]}`+"\n"+
+			`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2025-01-01T00:00:02Z","content":"duration=8.2s"}`+"\n"+
+			`{"step_index":3,"type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2025-01-01T00:00:03Z","error":"`+raw+`"}`+"\n")
+	var found bool
+	for _, row := range listSessions(t, n) {
+		if row.SessionID != agyTestRow {
+			continue
+		}
+		found = true
+		if row.TurnErrorKind != proto.TurnErrorUser || row.TurnErrorCode != proto.TurnErrorMediaBudgetExceeded || !row.TurnErrorAfterWork {
+			t.Fatalf("pane row = (kind=%q, code=%q, afterWork=%v, err=%q), want user / media_budget_exceeded / afterWork=true",
+				row.TurnErrorKind, row.TurnErrorCode, row.TurnErrorAfterWork, row.TurnError)
+		}
+	}
+	if !found {
+		t.Fatal("missing AGY pane row")
+	}
+}

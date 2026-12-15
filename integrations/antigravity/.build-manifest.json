@@ -25,9 +25,9 @@
       "outSha256": "34274cdd6fbe509510bf64fe826c85692b269043f7586f36c49f27277f4d9e80"
     },
     "src/errors.ts": {
-      "srcSha256": "51eef4c8a56bfadc360871a682895b780f735ca60ef56fc1f63d06eddf336020",
+      "srcSha256": "4070d8c6eef8fc286c76a41bce71227fc76db10078972420cbd52b4280c0ae65",
       "out": "lib/errors.js",
-      "outSha256": "3f15c9fbad8d35d968179130a691df78cfdd7ee0268d2f3c4bf15f33f656eb6c"
+      "outSha256": "f61e16097fadfae495279e20dc367f2f330bab6a3da1e344c763c92b15404686"
     },
     "src/file-links.ts": {
       "srcSha256": "cf7de4d7000fa95d034094102c3e796893266546fe2e270a70a0be80e63149b2",
@@ -40,9 +40,9 @@
       "outSha256": "10a242b57a79b6c0a6979f85c02d79d20cb0affa239c2dc21d674dc06d8e29e1"
     },
     "src/media-guard.js": {
-      "srcSha256": "63f9dd0bb0ad4ade18eaa03b12f5ef0681991a4dae0b22608bec02bba60e1280",
+      "srcSha256": "75228a54604698d93f807997098e8b77d712b3612155ad502656009879d9271a",
       "out": "lib/media-guard.js",
-      "outSha256": "6cb3a059bab04ef6f0d9feccab30a2e0936cd4a48ce302a511102901ad855018"
+      "outSha256": "5ce8489a8d89921f4faaf34ecfb2336de220b34c9de6e5f26bbb7d0e564b107f"
     },
     "src/media.ts": {
       "srcSha256": "9a126805e4c7595227baf140196ba1ac5c4002ca02e7398e4ecf16689f5f4597",

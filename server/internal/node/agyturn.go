@@ -72,8 +72,8 @@ func classifyAgyTurnErrorKind(text string) string {
 	switch {
 	case modelretry.Temporary(text):
 		return proto.TurnErrorTransient
-	case assistantwire.AuthErrorText(text), assistantwire.ImageLimitErrorText(text),
-		assistantwire.ContextTooLongErrorText(text):
+	case assistantwire.AuthErrorText(text), assistantwire.InlineMediaBudgetErrorText(text),
+		assistantwire.ImageLimitErrorText(text), assistantwire.ContextTooLongErrorText(text):
 		return proto.TurnErrorUser
 	case modelretry.Permanent(text):
 		lower := strings.ToLower(text)
@@ -221,6 +221,10 @@ func (out *agyTurnEvidence) noteTurnError(step *agyStep, afterWork bool) {
 	}
 	if out.turnErrorKind == "" {
 		out.turnErrorKind = classifyAgyTurnErrorKind(text)
+	}
+	if out.turnErrorCode == "" && assistantwire.InlineMediaBudgetErrorText(text) {
+		out.turnErrorKind = proto.TurnErrorUser
+		out.turnErrorCode = proto.TurnErrorMediaBudgetExceeded
 	}
 	if out.turnErrorCode == "" && out.turnErrorKind == proto.TurnErrorTransient && modelretry.CapacityUnavailable(text) {
 		out.turnErrorCode = proto.TurnErrorCapacityUnavailable

@@ -79,3 +79,31 @@ func TestToolSearchRefusedText(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineMediaBudgetErrorTextAndCanonicalLine(t *testing.T) {
+	const raw = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"
+	const compactHook = "pre-invocation hook: context summarization: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"
+	for _, tc := range []struct {
+		text      string
+		wantMatch bool
+		wantLine  bool
+	}{
+		{raw, true, true},
+		{"API Error: " + raw, true, true},
+		{compactHook, true, true},
+		{"mediaresolve: request inline media budget exceeded", true, true},
+		{"I saw mediaresolve: request inline media budget exceeded in the log.", true, false},
+		{"ordinary reply about video size limits", false, false},
+		{"", false, false},
+	} {
+		if got := InlineMediaBudgetErrorText(tc.text); got != tc.wantMatch {
+			t.Errorf("InlineMediaBudgetErrorText(%q) = %v, want %v", tc.text, got, tc.wantMatch)
+		}
+		if got := InlineMediaBudgetCanonicalLine(tc.text); got != tc.wantLine {
+			t.Errorf("InlineMediaBudgetCanonicalLine(%q) = %v, want %v", tc.text, got, tc.wantLine)
+		}
+		if got := CutOff(tc.text); got != tc.wantLine {
+			t.Errorf("CutOff(%q) = %v, want %v", tc.text, got, tc.wantLine)
+		}
+	}
+}

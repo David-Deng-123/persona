@@ -90,6 +90,39 @@ func ImageLimitErrorText(text string) bool {
 	return containsAny(strings.ToLower(text), ImageLimitErrorWords)
 }
 
+// inlineMediaBudgetRe matches Antigravity's pre-request inline media budget errors (#32515), where accumulated mixed
+// video/image/media history exceeds the 24 MiB (25,165,824 B) inline media limit and blocks both ordinary sends and
+// in-place /compact context summarization. Case-insensitive so callers like modelretry stay zero-allocation.
+var inlineMediaBudgetRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)mediaresolve:[^\n]*(?:inline media budget exceeded|request media exceeds limit)|request inline media budget exceeded|request media exceeds limit\s+\d+`)
+})
+
+// inlineMediaBudgetCanonicalLineRe matches an unprefixed runtime error line emitted directly as a turn's sole text,
+// without matching ordinary prose that merely quotes or discusses the error.
+var inlineMediaBudgetCanonicalLineRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)^(?:(?:pre-invocation hook:[^\n]*:\s*)?(?:resolving message\[\d+\]\s+media:\s*)?mediaresolve:|request inline media budget exceeded\b)[^\n]*(?:inline media budget exceeded|request media exceeds limit)[^\n]*$`)
+})
+
+// InlineMediaBudgetErrorText reports whether a failed turn's error text describes an inline media budget failure (#32515).
+func InlineMediaBudgetErrorText(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	return inlineMediaBudgetRe().MatchString(t)
+}
+
+// InlineMediaBudgetCanonicalLine reports whether text is a bare (or API Error:-prefixed) inline media budget error line rather than prose.
+func InlineMediaBudgetCanonicalLine(text string) bool {
+	t := strings.TrimSpace(text)
+	if rest, ok := strings.CutPrefix(t, "API Error:"); ok {
+		t = strings.TrimSpace(rest)
+	} else if rest, ok := strings.CutPrefix(t, "API 错误："); ok { // i18n-ignore: hub notice prefix
+		t = strings.TrimSpace(rest)
+	}
+	return inlineMediaBudgetCanonicalLineRe().MatchString(t)
+}
+
 // contextTooLongPhraseRe matches the established wordings of an input context overflow: Claude Code's own
 // "Prompt is too long" line (also with the "· automatic compaction failed" suffix), the machine code
 // context_length_exceeded, the provider's "maximum context/prompt length" sentences, "context window/length

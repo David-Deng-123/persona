@@ -2312,6 +2312,8 @@ func classifyCursorACPTurnError(err error) (text, kind, code string, cause proto
 	switch {
 	case assistantwire.AuthErrorText(text):
 		return text, proto.TurnErrorUser, proto.TurnErrorAuthFailed, proto.StopUnknown
+	case assistantwire.InlineMediaBudgetErrorText(text):
+		return text, proto.TurnErrorUser, proto.TurnErrorMediaBudgetExceeded, proto.StopUnknown
 	case assistantwire.ContextTooLongErrorText(text):
 		return text, proto.TurnErrorUser, proto.TurnErrorContextTooLong, proto.StopUnknown
 	case assistantwire.ImageLimitErrorText(text):
