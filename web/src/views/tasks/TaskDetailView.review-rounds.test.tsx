@@ -352,7 +352,8 @@ describe("TaskDetailView review rounds and inline expected duration", () => {
 
     const verdicts = [...disclosure!.querySelectorAll<HTMLElement>('[data-testid="task-review-verdict"]')];
     expect(verdicts).toHaveLength(2);
-    expect(verdicts[0].textContent).toBe(reviewVerdictLabel("rework", 1));
+    expect(verdicts[0].textContent).toBe(t("tasks-core.round_verdict_rework"));
+    expect(verdicts[0].textContent).not.toContain(t("tasks-core.round_label", { round: 1 }));
     expect(verdicts[0].getAttribute("data-tone")).toBe("orange");
     expect(verdicts[1].textContent).toBe(reviewVerdictLabel("accepted", 2));
     expect(verdicts[1].getAttribute("data-tone")).toBe("green");
@@ -371,13 +372,16 @@ describe("TaskDetailView review rounds and inline expected duration", () => {
     expect(disclosure!.textContent).toContain("Both light and dark screenshots verified.");
   });
 
-  it("keeps compatibility with legacy TaskRound fixtures while localizing verdict and avoiding orphan dots", async () => {
+  it("keeps compatibility with legacy TaskRound fixtures without mislabeling in_progress or unknown states as review", async () => {
     await renderDetail(
       makeDetail({
         task: {
           brief: { expect_minutes: 45 },
         },
-        rounds: [{ round: 1, estimate_minutes: 45, verdict: "in_progress", summary: "Initial pass" }],
+        rounds: [
+          { round: 1, estimate_minutes: 45, verdict: "in_progress", summary: "Initial pass" },
+          { round: 2, verdict: "draft_custom", note: "Unrecognized legacy status" },
+        ],
       }),
       false,
     );
@@ -389,9 +393,15 @@ describe("TaskDetailView review rounds and inline expected duration", () => {
     expect(disclosure).not.toBeNull();
     act(() => disclosure!.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
 
-    expect(disclosure!.querySelector('[data-testid="task-review-verdict"]')?.textContent).toBe(reviewVerdictLabel("in_progress", 1));
+    const verdicts = [...disclosure!.querySelectorAll<HTMLElement>('[data-testid="task-review-verdict"]')];
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0].textContent).toBe(t("tasks-core.phase_working"));
+    expect(verdicts[0].getAttribute("data-tone")).toBe("muted");
+    expect(disclosure!.textContent).not.toContain(t("assistant-tasks.review_line"));
     expect(disclosure!.querySelector('[data-testid="task-review-meta"]')?.textContent).toBe(t("tasks-core.brief_expect_minutes", { minutes: 45 }));
     expect(disclosure!.textContent).toContain("Initial pass");
+    expect(disclosure!.textContent).toContain("Unrecognized legacy status");
     expect(disclosure!.textContent).not.toContain("in_progress");
+    expect(disclosure!.textContent).not.toContain("draft_custom");
   });
 });

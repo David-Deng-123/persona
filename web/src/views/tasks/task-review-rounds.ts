@@ -24,12 +24,42 @@ function positiveMinutes(value: unknown): number | undefined {
 function reviewVerdictTone(verdict: string | undefined): ReviewRoundTone {
   switch (verdict) {
     case "accepted":
+    case "done":
+    case "completed":
       return "green";
     case "rework":
     case "needs_user":
       return "orange";
     default:
       return "muted";
+  }
+}
+
+/**
+ * Localizes a review round's verdict or legacy status without duplicating the leading
+ * "Round N" prefix or mislabeling unreviewed/unknown legacy states as "Review".
+ */
+function resolveReviewRoundVerdictLabel(verdict: string | undefined, round: number): string | undefined {
+  switch (verdict) {
+    case "rework":
+      return t("tasks-core.round_verdict_rework");
+    case "accepted":
+    case "needs_user":
+    case "parked":
+    case "cancelled":
+      return reviewVerdictLabel(verdict, round);
+    case "in_progress":
+    case "working":
+      return t("tasks-core.phase_working");
+    case "pending_review":
+      return t("tasks-core.phase_pending_review");
+    case "waiting":
+      return t("tasks-core.phase_waiting");
+    case "done":
+    case "completed":
+      return t("tasks-core.phase_done");
+    default:
+      return undefined;
   }
 }
 
@@ -133,7 +163,7 @@ export function deriveTaskReviewRounds(
         key: `review-${idx}-${round}-${at ?? ""}`,
         round,
         verdict: review.verdict,
-        verdictLabel: reviewVerdictLabel(review.verdict, round),
+        verdictLabel: resolveReviewRoundVerdictLabel(review.verdict, round),
         verdictTone: reviewVerdictTone(review.verdict),
         actualMinutes,
         at,
@@ -152,7 +182,7 @@ export function deriveTaskReviewRounds(
       key: `legacy-${idx}-${round}-${at ?? ""}`,
       round,
       verdict: rawVerdict || undefined,
-      verdictLabel: rawVerdict ? reviewVerdictLabel(rawVerdict, round) : undefined,
+      verdictLabel: resolveReviewRoundVerdictLabel(rawVerdict || undefined, round),
       verdictTone: reviewVerdictTone(rawVerdict),
       estimateMinutes: positiveMinutes(item.estimate_minutes),
       actualMinutes: positiveMinutes(item.actual_minutes),
