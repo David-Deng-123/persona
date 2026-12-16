@@ -701,18 +701,19 @@ items:
           single-home to Core Tasks. Unsupported older hubs show a read-only upgrade notice and unknown capabilities forbid
           blind writes. Core Tasks details render timeline, actions, and blocker/dependent relationships by task title.
       harmony:
-        status: experiment
+        status: shipped
         note: >-
-          With `tasks_kernel` on, Core Tasks uses `tasks_contracts_v1` and has every to-do until the selected manager
-          announces `module.personal-todos`. The Personal To-dos tab then uses manager-scoped `/api/v1/modules/personal-todos`
+          Core Tasks uses the selected Manager's `tasks_contracts_v1` for reads and `tasks_write_routes_v1` for writes.
+          The Labs switch is retired (#32390). Tasks has every to-do until the Manager announces `module.personal-todos`.
+          The Personal To-dos tab uses manager-scoped `/api/v1/modules/personal-todos`
           for items, due groups, Someday, restore, calendar and delegation to a Core Task. The client also supports the
-          handoff offers and receipts contract (#27129). Opt-out or an older hub returns to standard `/todos` (#25612).
+          handoff offers and receipts contract (#27129). Older Managers without the read contract retain standard `/todos` (#25612).
           Core Tasks includes `CoreTaskIdle` and localized idle reasons, "Waiting on you for" and "Decisions made",
           Agent handoff, read-only criterion expiry and observations, progress `entry_count`, and `directDetailOnly` routing.
           Task dependencies show linked task titles and follow the single-home routing rule (#26775).
     exit_bar: Server and Web pass the GA fixtures for fresh installs, unseeded upgrades and mixed Manager versions. Legacy API clients remain supported through Phase 5.
     evidence:
-      issues: [19908, 23118, 23382, 24893, 25201, 26775, 27128, 27129, 27130, 27236, 31885]
+      issues: [19908, 23118, 23382, 24893, 25201, 26775, 27128, 27129, 27130, 27236, 31885, 32390]
       paths:
         - server/internal/assistant/profile.go
         - server/internal/assistant/modules_task_workspace.go
@@ -743,11 +744,10 @@ items:
         - android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTaskDetailScreen.kt
         - android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/PersonalTodosScreen.kt
         - android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/PersonalTodoDetailScreen.kt
-        - harmony/entry/src/main/ets/core/LabsSettings.ts
         - harmony/entry/src/main/ets/core/TasksKernel.ts
         - harmony/entry/src/main/ets/core/PersonalTodos.ts
         - harmony/entry/src/main/ets/core/TodoScopeFilter.ts
-        - harmony/entry/src/main/ets/components/LabsSettingsPage.ets
+        - harmony/entry/src/main/ets/models/TodoWorkspace.ets
         - harmony/entry/src/main/ets/components/CoreTasksView.ets
         - harmony/entry/src/main/ets/components/TodoWorkspacePage.ets
         - docs/assistant/todos.md
@@ -2483,18 +2483,18 @@ items:
         - harmony/entry/src/main/ets/components/MentionReferences.ets
         - harmony/tests/direction-mentions.test.mjs
   - id: assistant-conversation-pins
-    title: Pin ordinary Assistant chats without making them directions
+    title: Pin Assistant chats independently of direction supervision
     priority: P2
     kind: feature
     client_changes:
-      - Show Directions and Pinned separately. Resolve pins in manager order before Recent limits, without changing filings or tags.
-      - Apply Pin and Unpin immediately. Confirm direction changes and use only `end-and-pin` to convert a direction to a pinned chat.
+      - Resolve pins in manager order before Recent limits. Show each chat once, retaining the direction role on pinned and unpinned leads.
+      - Apply Pin and Unpin immediately. Confirm direction changes separately. Older clients can still convert a direction with `end-and-pin`.
     impact: People can keep a chat handy across devices without changing who supervises their tasks.
-    rollout: "No Labs switch. Only the selected manager's `conversation_pins_supported: true` enables pin changes and conversion. Older hubs or managers keep existing direction actions."
+    rollout: "Require `conversation_pins_supported: true` for writes. Require `conversation_pins_orthogonal: true` for lead pins and the combined list. Keep separate sections on older profiles. Client updates are tracked in #32533."
     clients:
       server:
         status: shipped
-        note: "Stores up to 50 ordinary pins per manager, retains their sessions and commits direction conversion atomically (#31313)."
+        note: "Supports independent direction pins, migrates existing leads once and keeps legacy conversion atomic (#31313, #32533)."
       web:
         status: shipped
         note: "Sidebar, All Chats and Forward use manager pins instead of browser-local pins (#31358)."
@@ -2510,7 +2510,7 @@ items:
     desktop_note: "Standalone macOS shipped separate Directions and Pinned sections in the Loom sidebar (#31365). Electron follows Web (#31358)."
     exit_bar: Pins sync within one manager without changing supervision. Existing leaders stay directions on upgrade, and a failed conversion never falls back to ending a direction.
     evidence:
-      issues: [31269, 31313, 31358, 31365, 31372, 31350]
+      issues: [31269, 31313, 31358, 31365, 31372, 31350, 32533]
       paths:
         - server/internal/assistant/convpins/integration/service_test.go
         - server/internal/assistant/convpins/integration/postgres_test.go

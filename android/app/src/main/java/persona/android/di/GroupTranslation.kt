@@ -601,6 +601,8 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
         override suspend fun pinConversation(session: SessionKey) = source.pinConversation(names.raw(session))
         override suspend fun unpinConversation(session: SessionKey) = source.unpinConversation(names.raw(session))
         override suspend fun endDirectionAndPin(session: SessionKey) = source.endDirectionAndPin(names.raw(session))
+        override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) =
+            source.fileSessionToDirection(names.raw(session), direction)
         override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
             source.newMainConversation(carrySummary, expect)
         override suspend fun clearMainConversation(expect: String?) = source.clearMainConversation(expect)
@@ -905,6 +907,23 @@ internal fun SessionFiles.inGroup(names: GroupNames): SessionFiles {
             source.diff(names.rawMachine(machineId), cwd, path, staged)
         override suspend fun log(machineId: String, cwd: String, skip: Int, limit: Int) = source.log(names.rawMachine(machineId), cwd, skip, limit)
         override suspend fun pull(machineId: String, cwd: String) = source.pull(names.rawMachine(machineId), cwd)
+        override fun writesGit(machineId: String) = source.writesGit(names.rawMachine(machineId))
+        override suspend fun branches(machineId: String, cwd: String) = source.branches(names.rawMachine(machineId), cwd)
+        override suspend fun pullRequest(machineId: String, cwd: String) = source.pullRequest(names.rawMachine(machineId), cwd)
+        override suspend fun stage(machineId: String, cwd: String, paths: List<String>, unstage: Boolean) =
+            source.stage(names.rawMachine(machineId), cwd, paths, unstage)
+        override suspend fun commit(machineId: String, cwd: String, message: String) =
+            source.commit(names.rawMachine(machineId), cwd, message)
+        override suspend fun push(machineId: String, cwd: String, setUpstream: Boolean) =
+            source.push(names.rawMachine(machineId), cwd, setUpstream)
+        override suspend fun switchBranch(machineId: String, cwd: String, branch: String, create: Boolean, from: String?) =
+            source.switchBranch(names.rawMachine(machineId), cwd, branch, create, from)
+        override suspend fun stash(machineId: String, cwd: String, request: SessionGitStashRequest) =
+            source.stash(names.rawMachine(machineId), cwd, request)
+        override suspend fun createPullRequest(machineId: String, cwd: String, request: SessionGitPrCreateRequest) =
+            source.createPullRequest(names.rawMachine(machineId), cwd, request)
+        override suspend fun mergePullRequest(machineId: String, cwd: String, request: SessionGitPrMergeRequest) =
+            source.mergePullRequest(names.rawMachine(machineId), cwd, request)
         override suspend fun show(machineId: String, cwd: String, hash: String) = source.show(names.rawMachine(machineId), cwd, hash)
         override suspend fun stat(machineId: String, cwd: String, paths: List<String>) = source.stat(names.rawMachine(machineId), cwd, paths)
         override fun readsFileInfo(machineId: String) = source.readsFileInfo(names.rawMachine(machineId))

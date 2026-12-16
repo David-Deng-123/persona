@@ -549,9 +549,7 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
   through the kernel, never imported. Each module directory has a `module.json` whose id is the directory's name.
   Known exceptions are debt in `testdata/module_services.txt`, which only shrinks (a stale line fails): `<module id>
   <core package>` for any of the module's files, `<module id> (test) <core package>` for its tests only, no wildcards.
-  The Health module exercises the real water intake SQL in tests (`health (test) internal/db`). Recording
-  still uses the knowledge base's storage handle (`recording internal/kb`). The assistant, hub and extension
-  host are never listed.
+  The list is empty. The assistant, hub and extension host are never listed.
 - **`TestLibrariesAreLeaves`**: the leaf libraries (`testdata/libraries.txt`) are the core's packages a module may use
   that hold no state and own no feature (localization, the extension SDK, small helpers). Each depends only on the
   standard library, third-party packages, the contracts and the other libraries, so a module that uses one reaches no
@@ -710,7 +708,7 @@ manifest declares `feature: module.recording`, which the kernel announces while 
 - **The host is the surface to shrink**: about 75 methods (`recordinghost.Host`: settings rows, conversations and
   their origins, guests, the computers, pushes and channels, to-dos, models, the transcription choice, tracks). Each
   group becomes a narrower port as the core serves one.
-- **Shared with the core**: the knowledge base (`recording internal/kb`, above), the transcription job's socket
+- **Shared with the core**: the knowledge base (through `recordingwire` interfaces), the transcription job's socket
   (`server/internal/transcribejob`, a leaf library the core's transcription for extensions uses too) and the meeting
   transcription choice, which stays in the core (`meeting_transcription_settings.go`, the extension host's
   `transcription` point).
@@ -720,8 +718,9 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   tuning knob of the code that builds the manager, never a user setting, read from no settings, `hub.json` or route.
   `Layer.Wait` ends the live hub runs and waits for the module's background work; the manager calls it when it stops
   (`kbEnd`).
-- **Tests**: the module's own tests run on a fake core (`fakecore_test.go`, with the assistant's fake hub ported as
-  `fakehub_test.go` and a real knowledge base on the test's directory); the core's tests of how the module meets the
+- **Tests**: the module's own tests use a fake core (`fakecore_test.go`), a fake hub (`fakehub_test.go`) and an
+  in-memory knowledge base (`memory_kb_test.go`). Storage integration tests use the real knowledge base in
+  `internal/modules/all`. The core's tests of how the module meets the
   rest of the manager (day-recap pushes over the channels, the evening facts, `kb_get`, the fleet's attendee facts,
   meeting turns against tool calls, hub transcription end to end) stay in `internal/assistant` and skip without the
   module (`needsRecordingModule`).
@@ -799,9 +798,11 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   provider is `writers.Writers`: all of them are its own code but the summary round, which it carries to the
   knowledge base's own (`recordingwire.WritersInCore`, `kb.RecordingWriters`, `server/internal/kb/recordings_summary.go`):
   that round names the retry book, the tag and project machinery and a project's log, none of them about recordings,
-  so it stays in Core and runs only with the module. The audio touch points take a `recordingwire.ID`. The module's
-  `Hook` gives it to the knowledge base (`kb.Engine.SetRecordingProvider`); without the module the knowledge base
-  holds `recordingwire.NoProvider`, a value whose methods do nothing, so no call site checks for the module. The
+  so it stays in Core and runs only with the module. The audio touch points take a `recordingwire.ID`.
+  On a writable open, `kb.Engine.HookRecording` passes the storage port, summary round and a reader for the day's
+  other recaps to `recordinghost.Layer.Hook`. The host installs the returned provider on the engine and store,
+  then sets `MeetingChanged` and `DayRecordingName` before publishing the engine. Read-only opens and opens
+  without the module skip this step. Their engines return `recordingwire.NoProvider`, whose methods do nothing. The
   assistant's lanes and its retention tick call the rounds through `kb.Engine.RecordingProvider()`
   (`internal/assistant/knowledge/kb_lanes.go`, `kb.go`). Before this split the lanes ran whether or not the module was loaded;
   they now stop with it.
@@ -811,7 +812,7 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   when read and never written, so the files do not change and the module resumes from the stored state.
 - **Checked** by `TestRecordingsStayReadableWithoutTheModule`, `TestRecordingInFlightIsPausedWithoutTheModule` and
   `TestRecordingDeleteAndRetentionWithoutTheModule` (`internal/kb`, black-box over the stored files with no
-  provider), `TestMinutesResumeWhenTheModuleIsBack` (`internal/modules/recording/writers`),
+  provider), `TestMinutesResumeWhenTheModuleIsBack` (`internal/modules/all`),
   `TestStoredRecordingsOutliveTheirModule` (`internal/assistant`, in every build), and on running hubs by the two gates above, which compare every file under
   `recordings/` before and after the module is off.
 
@@ -837,8 +838,10 @@ which the kernel announces while it is loaded (it left `modapi.ClientModules` wi
   Tell Health (#14714, `server/internal/assistant/healthtell`) also belongs to the core, alongside workout uploads:
   it stores receipts and controls Health conversations, their delivery and their training-chat pointer. Its route
   and `health_tell` capability remain available when the Health data module is absent or switched off.
-- **Tests**: the module's tests run on a fake core (`fakecore_test.go`); the water import's acceptance also runs on the
-  real SQL (`health (test) internal/db` in `module_services.txt`). The core's tests of how the module meets the rest of
+- **Tests**: the module's tests run on a fake core (`fakecore_test.go`). The composition root in
+  `server/internal/modules/all` tests the registered Health layer against PostgreSQL for archive uploads, strength
+  training, item settings and water imports. Both suites run the same water import and unknown item checks from
+  `server/internal/modules/health/intaketest`. The core's tests of how the module meets the rest of
   the manager (the tool's space guard, the intake page fitted for older apps, the push outbox, the module's absence)
   stay in `server/internal/assistant/health_module_test.go` and skip without the module (`needsHealthModule`).
 - **With the module absent** (`persona_without_health`, `persona_core_only`, or switched off in the `modules` row) the

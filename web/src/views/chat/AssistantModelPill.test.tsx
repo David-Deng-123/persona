@@ -494,7 +494,7 @@ describe("an older hub and the new-conversation page", () => {
 
     expect(await act(() => panel.props!.onPick({ provider: "codex", model: "gpt-fast" }))).toBe(true);
     expect(await act(() => panel.props!.onApplyCurrent!({ speed: "ultrafast" }))).toBe(false);
-    expect(pickedServiceTier()).toBeUndefined();
+    expect(pickedServiceTier()).toBe("default");
     expect(pill().querySelector("[data-pill-speed]")).toBeNull();
   });
 
@@ -528,7 +528,7 @@ describe("an older hub and the new-conversation page", () => {
     expect(pickedLauncher(NEW_CONVERSATION)).toBe("codex");
     expect(pickedModel(NEW_CONVERSATION)).toBe("gpt-fast");
     expect(pickedEffort(NEW_CONVERSATION)).toBe("low");
-    expect(pickedServiceTier()).toBeUndefined();
+    expect(pickedServiceTier()).toBe("default");
     await act(async () => strip()!.querySelector("button")!.click());
     expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual([undefined, undefined, undefined]);
     expect(pickedServiceTier()).toBeUndefined();
@@ -551,6 +551,26 @@ describe("an older hub and the new-conversation page", () => {
     expect(recent?.setup).toEqual({ provider: "codex", model: "gpt-fast", effort: "low", speed: "fast" });
     expect(await act(() => panel.props!.onPick(recent!.setup))).toBe(true);
     expect(pickedServiceTier()).toBe("priority");
+    expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual(["codex", "gpt-fast", "low"]);
+  });
+
+  it("a Recent row for a fast-capable Codex model at Standard speed sends default service_tier (#32546)", async () => {
+    await show(undefined);
+    await open();
+    const recent = panelSections({
+      providers: panel.props!.providers,
+      state: panel.props!.state,
+      view: { kind: "recent" },
+      query: "",
+      favorites: [],
+      recent: [{ provider: "codex", model: "gpt-fast", effort: "low" }],
+      overrides: {},
+    }).flatMap((s) => s.rows).find((r) => r.kind === "recent");
+    expect(recent?.provider.unavailable).toBeUndefined();
+    expect(recent?.setup).toEqual({ provider: "codex", model: "gpt-fast", effort: "low", speed: "standard" });
+    expect(await act(() => panel.props!.onPick(recent!.setup))).toBe(true);
+    expect(pickedServiceTier()).toBe("default");
+    expect(pill().querySelector("[data-pill-speed]")).toBeNull();
     expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual(["codex", "gpt-fast", "low"]);
   });
 
@@ -1011,6 +1031,39 @@ it("never fetches /launchers/execution:... models or quota when a session holds 
   });
   await flush();
   expect(calls.some((c) => c.url.includes("/launchers/execution"))).toBe(false);
+});
+
+it("renders the neutral direct API globe mark and display_name when the selected provider exists only in info.unavailable", async () => {
+  defaultSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  mainSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  const original = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/launchers?purpose=assistant") && !url.includes("purpose=assistant.main") && !url.includes("purpose=assistant.supervise")) {
+      return json({
+        launchers: [{ name: "claude", source: "builtin" }],
+        default: defaultSetup,
+        unavailable: [
+          { name: "opencode", display_name: "OpenCode Direct", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API" },
+        ],
+      });
+    }
+    return original(input, init);
+  }));
+
+  await show(chat());
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().querySelector('[data-agent-mark="api"] svg')).not.toBeNull();
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
+  expect(pill().textContent).toContain("GPT-5.4");
+
+  await show(undefined);
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
 });
 
 describe("the model pill on a cold main conversation", () => {

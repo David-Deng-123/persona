@@ -29,8 +29,8 @@
     <string name="assistant_cap_surface_scope_main">Applies to the main chat.</string>
     <string name="assistant_cap_surface_scope_directions">Applies to the main chat and direction chats.</string>
     <string name="assistant_cap_surface_active">%1$s is active.</string>
-    <string name="assistant_cap_surface_compact">Compact loading</string>
-    <string name="assistant_cap_surface_legacy">Standard loading</string>
+    <string name="assistant_cap_surface_compact">Compact tool loading</string>
+    <string name="assistant_cap_surface_legacy">Standard tool loading</string>
     <string name="assistant_cap_surface_paused">Loading all tools is on, so compact loading is paused.</string>
     <string name="assistant_cap_surface_file">Managed by the server configuration file.</string>
     <string name="assistant_cap_surface_confirm_title">Change Assistant tool loading?</string>
@@ -59,6 +59,7 @@
     <string name="assistant_cap_tab_mcp">External MCP</string>
     <string name="assistant_cap_tools_search_placeholder">Filter tools</string>
     <string name="assistant_cap_tools_empty">No matching tools in this view.</string>
+    <string name="assistant_cap_tools_unsupported">This Persona server does not support capability usage analytics or pinning yet. Update the server to unlock these controls.</string>
     <string name="assistant_cap_tools_load_failed">Couldn\'t load capability usage. Try again.</string>
     <string name="assistant_cap_forbidden">Only full-access devices can manage capabilities.</string>
 
@@ -72,12 +73,12 @@
 
     <string name="assistant_cap_state_eager">Always loaded</string>
     <string name="assistant_cap_state_folded">On demand</string>
-    <string name="assistant_cap_state_excluded">Not loaded</string>
+    <string name="assistant_cap_state_excluded">Scene excluded</string>
     <string name="assistant_cap_state_aggregate">Cross-scene</string>
     <string name="assistant_cap_state_unknown">Other</string>
 
-    <string name="assistant_cap_recommend_pin">Suggest pin</string>
-    <string name="assistant_cap_recommend_fold">Suggest fold</string>
+    <string name="assistant_cap_recommend_pin">Suggest always-loaded</string>
+    <string name="assistant_cap_recommend_fold">Suggest on-demand</string>
     <string name="assistant_cap_disabled_badge">Disabled</string>
     <string name="assistant_cap_sensitive_locked_hint">High-sensitivity tool — stays on demand and cannot be pinned.</string>
     <string name="assistant_cap_metric_calls">%1$d calls (%2$d direct · %3$d on demand)</string>
@@ -86,7 +87,7 @@
     <string name="assistant_cap_metric_error_rate">Error %1$s</string>
     <string name="assistant_cap_tool_enabled_label">Enabled for this scene</string>
     <string name="assistant_cap_pin_default">Default</string>
-    <string name="assistant_cap_pin_pinned">Pin</string>
+    <string name="assistant_cap_pin_pinned">Always</string>
     <string name="assistant_cap_pin_folded">Fold</string>
     <string name="assistant_cap_detail_default_policy">Default policy: %1$s</string>
     <string name="assistant_cap_detail_avg_duration">Avg duration: %1$s</string>
@@ -101,6 +102,7 @@
     <string name="assistant_cap_mcp_add">Add MCP Server</string>
     <string name="assistant_cap_mcp_search_placeholder">Filter MCP servers</string>
     <string name="assistant_cap_mcp_empty">No managed MCP servers configured yet.</string>
+    <string name="assistant_cap_mcp_unsupported">This Persona server does not support external MCP server management yet. Update the server to unlock these controls.</string>
     <string name="assistant_cap_mcp_load_failed">Couldn\'t load MCP servers. Try again.</string>
     <string name="assistant_cap_mcp_extensions_unavailable">Extension MCP catalog is currently unavailable; custom servers remain editable.</string>
     <string name="assistant_cap_mcp_source_custom">Custom</string>

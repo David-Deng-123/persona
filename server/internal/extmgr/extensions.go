@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/githubwire"
@@ -444,10 +445,10 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 	hp := ps.byID[p.Record.ID]
 	ps.mu.Unlock()
 	switch {
+	case p.Problem != "":
+		v.Status, v.Error = extensionIncompatible, p.ProblemText(l)
 	case !p.Record.Enabled:
 		v.Status = extensionDisabled
-	case p.Problem != "":
-		v.Status, v.Error = extensionIncompatible, p.ProblemText(ps.h.contextLang(ctx))
 	case hp == nil:
 		v.Status = host.StateStarting
 	case hp.proc == nil:
@@ -455,7 +456,7 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 	default:
 		v.Status, v.Error = hp.proc.Status()
 	}
-	if v.Status == extensionNeedsSetup || (hp == nil && p.Record.Enabled) {
+	if v.Status == extensionNeedsSetup || (hp == nil && p.Record.Enabled && p.Problem == "") {
 		v.NeedsSetup = ps.reg.Missing(ctx, p)
 		if len(v.NeedsSetup) > 0 {
 			v.Status = extensionNeedsSetup
@@ -486,7 +487,7 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 			}
 		}
 	}
-	if p.Record.Enabled && ps.h != nil && ps.h.hubJSONWaitsForTriageModel(ctx, p) { // runs, but its inbox waits
+	if p.Problem == "" && p.Record.Enabled && ps.h != nil && ps.h.hubJSONWaitsForTriageModel(ctx, p) { // runs, but its inbox waits
 		v.Status, v.NeedsSetup = extensionNeedsSetup, append(v.NeedsSetup, needsTriageModelSetup(ps.h.contextLang(ctx)))
 	}
 	if ps.h != nil {
@@ -686,9 +687,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	ps.reg = reg
 	ps.mu.Unlock()
 	// Adopt the host and proxy before either program can ask for a credential.
-	if p := reg.SnapshotExact(githubwire.ID); p != nil && h.trustedGitHub(p.Record, p.Full) {
-		h.migrateGitHubConfig(ctx, githubwire.ID)
-	}
+	h.migrateGitHubConfig(ctx)
 	reg.OnChange = ps.changed
 	go ps.refreshLeaseReadiness(ctx)        // the plugins' lease round answers from memory from the start (#18578)
 	ps.loadSandboxes(ctx)                   // before any of them starts (extension_sandbox.go)
@@ -745,6 +744,15 @@ func (ps *extensions) changed(c extension.Change) {
 		ps.h.scheduleRegistryChanged(ps.runtimeContext(nil), c)
 	}
 	if ps.h != nil {
+		ps.h.guestDM.CancelWorkspace(c.ID)
+		if c.Old != nil && c.Old.Record.ID != c.ID {
+			ps.h.guestDM.CancelWorkspace(c.Old.Record.ID)
+		}
+		if c.ID == guestdm.Channel || c.ID == guestdm.WorkspaceProviderID ||
+			(c.Old != nil && (c.Old.Record.ID == guestdm.Channel || c.Old.Record.ID == guestdm.WorkspaceProviderID)) {
+			// Off the registry change path: the assistant rechecks revisions and stops native guest processes.
+			go ps.h.notifyLarkxWorkspaceRevoked()
+		}
 		prune := c.Old != nil && c.Old.Full != nil && len(c.Old.Full.WebBundleItems()) != 0
 		if c.Kind == "enabled" && !prune {
 			next := ps.reg.Snapshot(c.ID)
@@ -1103,10 +1111,10 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	}
 	var published chan struct{}
 	switch missing := ps.reg.Missing(ctx, p); {
-	case !p.Record.Enabled:
-		hp.status = extensionDisabled
 	case p.Problem != "":
 		hp.status, hp.err = extensionIncompatible, p.Problem
+	case !p.Record.Enabled:
+		hp.status = extensionDisabled
 	case needsMac:
 		hp.status = extensionNeedsSetup
 	case len(missing) > 0:
@@ -2131,12 +2139,8 @@ func (h *Manager) syncGitHubConnector() bool {
 		return false
 	}
 	reg.HoldModule(githubwire.ID, off)
-	if !off {
-		// A config write invokes the registry's runtime callback synchronously.
-		p := reg.SnapshotExact(githubwire.ID)
-		if p != nil && h.trustedGitHub(p.Record, p.Full) && h.migrateGitHubConfig(h.ctx, githubwire.ID) {
-			return true
-		}
+	if !off && h.migrateGitHubConfig(h.ctx) {
+		return true // SaveConfig already invoked the runtime callback.
 	}
 	h.extensions.apply(h.ctx, githubwire.ID)
 	return true

@@ -325,6 +325,59 @@ func (identifiedCatalogConnector) ExtensionIdentity() (connector.ExtensionIdenti
 	return connector.ExtensionIdentity{Extension: "example-provider", Source: extension.SourceHubJSON}, true
 }
 
+func TestCapabilityCatalogStandardModuleConnectors(t *testing.T) {
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
+	h.store = newExtensionStore()
+	startTestExtensions(t, h)
+	installForTest(t, h, notesPackage(t, "1.0.0"))
+	for _, id := range []string{"github", mailID} {
+		if _, compiled := builtinext.LookupProgram(id); compiled {
+			checkModuleConnectorCatalog(t, h, id, extension.SourceBuiltin)
+		}
+	}
+	if row := capabilityExtensionAt(t, h, "example-notes"); row.Origin != assistantwire.IntegrationOriginInstalledExtension {
+		t.Fatalf("ordinary connector extension lost its catalog entry: %+v", row)
+	}
+}
+
+// The connector keeps its settings address. Only a built-in program shares
+// that card. A separately installed package keeps its own extension entry.
+func checkModuleConnectorCatalog(t *testing.T, h *Manager, id, source string) {
+	t.Helper()
+	connectors, err := h.CapabilityConnectors(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensions, err := h.CapabilityExtensions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cards, packages int
+	for _, row := range connectors {
+		if row.ID.String() == id {
+			cards++
+			if !row.Builtin || row.Module.String() != id || row.OwnerExtension != "" {
+				t.Fatalf("%s connector lost its module address: %+v", source, row)
+			}
+		}
+	}
+	for _, row := range extensions {
+		if row.ID.String() == id {
+			packages++
+			if row.Origin != assistantwire.IntegrationOriginInstalledExtension || row.Dormant {
+				t.Fatalf("unexpected %s extension projection: %+v", source, row)
+			}
+		}
+	}
+	wantPackages := 0
+	if source == extension.SourceInstalled {
+		wantPackages = 1
+	}
+	if cards != 1 || packages != wantPackages {
+		t.Fatalf("%s (%s): got %d connector and %d extension entries, want 1 and %d", id, source, cards, packages, wantPackages)
+	}
+}
+
 func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 	h := newTestManagerWithModules(t, moduleswitch.Set{})
 	startTestExtensions(t, h)
@@ -342,7 +395,8 @@ func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 		t.Fatal("GitHub connector is absent")
 		return assistantwire.IntegrationConnectorRead{}
 	}
-	if _, compiled := builtinext.LookupProgram("github"); compiled {
+	_, compiled := builtinext.LookupProgram("github")
+	if compiled {
 		if row := readGitHub(); !row.Builtin || row.OwnerExtension != "" || row.Module != "github" {
 			t.Fatalf("built-in GitHub was not recognized: %+v", row)
 		}
@@ -352,5 +406,8 @@ func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 	}
 	if row := readGitHub(); row.OwnerExtension != "example-provider" || row.Module != "" || row.Builtin {
 		t.Fatalf("the live extension registration was mistaken for the built-in: %+v", row)
+	}
+	if compiled {
+		capabilityExtensionAt(t, h, "github")
 	}
 }

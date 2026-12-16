@@ -1,8 +1,13 @@
-import { isAuthenticationRequired, nativeAuthError } from "./errors.js";
+import { hash, randomUUID } from "node:crypto";
+import { acpErrorLog, acpModelId, acpResourceError, isAuthenticationRequired, nativeAuthError } from "./errors.js";
 import { NativeOAuthRecovery, isNativeOAuthChannel, profileIdOf } from "./pool.js";
 import { fileSignInEnv } from "./sign-in.js";
 import{RpcError}from"../../runtime-sdk/index.js";
-import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,dirname,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,MCP_PRELOAD_TIMEOUT_MARKER="Failed to preload the session's MCP servers",GOOGLE_UNREACHABLE_MARKER="failed to get load code assist response",GOOGLE_REACHED_MARKER="loadCodeAssist Trace",DEFAULT_MCP_PRELOAD_RETRY_LIMIT=2,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS=15e3,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]),abortError=signal=>signal?.reason instanceof Error?signal.reason:new RpcError("request cancelled","cancelled",{delivered:"none"}),awaitSignal=(promise,signal)=>{if(!signal)return promise;if(signal.aborted)return Promise.reject(abortError(signal));let onAbort;const aborted=new Promise((_,reject)=>{onAbort=()=>reject(abortError(signal));signal.addEventListener("abort",onAbort,{once:!0})});return Promise.race([promise,aborted]).finally(()=>signal.removeEventListener("abort",onAbort))},formatKillReason=reason=>{const raw=reason instanceof Error?reason.message:typeof reason=="string"?reason:"",clean=raw.replace(/[\r\n]+/g," ").trim();return clean?clean.length>120?`${clean.slice(0,117)}...`:clean:"unknown"};class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimit=Number.isInteger(options.mcpPreloadRetryLimit)&&options.mcpPreloadRetryLimit>=0?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=Number.isFinite(options.mcpPreloadRecoveryBudgetMs)&&options.mcpPreloadRecoveryBudgetMs>=0?Math.floor(options.mcpPreloadRecoveryBudgetMs):DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS,this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=new WeakMap,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(timeoutMs = 0, callerSignalOrOpts = null) {
+import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,dirname,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,MCP_PRELOAD_TIMEOUT_MARKER="Failed to preload the session's MCP servers",GOOGLE_UNREACHABLE_MARKER="failed to get load code assist response",GOOGLE_REACHED_MARKER="loadCodeAssist Trace",DEFAULT_MCP_PRELOAD_RETRY_LIMIT=2,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS=15e3,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]),abortError=signal=>signal?.reason instanceof Error?signal.reason:new RpcError("request cancelled","cancelled",{delivered:"none"}),awaitSignal=(promise,signal)=>{if(!signal)return promise;if(signal.aborted)return Promise.reject(abortError(signal));let onAbort;const aborted=new Promise((_,reject)=>{onAbort=()=>reject(abortError(signal));signal.addEventListener("abort",onAbort,{once:!0})});return Promise.race([promise,aborted]).finally(()=>signal.removeEventListener("abort",onAbort))},formatKillReason=reason=>{const raw=reason instanceof Error?reason.message:typeof reason=="string"?reason:"",clean=raw.replace(/[\r\n]+/g," ").trim();return clean?clean.length>120?`${clean.slice(0,117)}...`:clean:"unknown"};const DIAGNOSTIC_STAGES = new Set([
+  "session/new", "session/resume", "session/load", "session/set_model", "session/set_mode",
+  "session/set_config_option", "session/prompt",
+]);
+class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimit=Number.isInteger(options.mcpPreloadRetryLimit)&&options.mcpPreloadRetryLimit>=0?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=Number.isFinite(options.mcpPreloadRecoveryBudgetMs)&&options.mcpPreloadRecoveryBudgetMs>=0?Math.floor(options.mcpPreloadRecoveryBudgetMs):DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS,this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=new WeakMap,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(timeoutMs = 0, callerSignalOrOpts = null) {
   const signal=callerSignalOrOpts&&typeof callerSignalOrOpts==="object"&&"aborted"in callerSignalOrOpts?callerSignalOrOpts:callerSignalOrOpts?.signal??null;
   if(signal?.aborted)throw abortError(signal);
   if(this.proxy&&!this.closed)await awaitSignal(this._checkProxy(),signal);
@@ -129,6 +134,7 @@ async _start(startupSignal) {
   const launchDirectory = isAbsolute(directory) ? directory : parent + sep + directory;
   const nativeLog = join(launchDirectory, "native.log");
   const paths = { directory: launchDirectory, file: nativeLog, id: launchDirId(launchDirectory) };
+  if (this.verifyPersonaMcp) childEnv.PERSONA_AGY_RECEIPT_DIR = launchDirectory;
   trackLaunchDir(paths);
   let child, startedAt = 0;
   try {
@@ -192,6 +198,9 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
   if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
   if ((this.inbox || this.guest) && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
   const child = this.proc, recovery = this.authRecovery, generation = recovery.generation;
+  const loaded = this.loadedSessions.get(params?.sessionId);
+  const model = method === "session/set_model" && this.availableModels?.some(entry => entry?.id === params.modelId || entry?.modelId === params.modelId)
+    ? params.modelId : loaded?.acpModel;
   const attempt = method === "session/prompt" ? { sessionId: params?.sessionId, started: false, cancelled: false } : null;
   if (attempt) this.promptAttempts.add(attempt);
   let sentOnce = false;
@@ -207,19 +216,46 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
         }
         const requestParams = opts?.prepareParams?.(params, child) ?? params;
         const result = await this._rawCall(method, requestParams, timeoutMs, opts?.keepPendingOnAbort ? undefined : signal, opts?.late, onSent);
+        if (loaded && this.loadedSessions.get(params.sessionId) === loaded && this.proc === child) {
+          const selected = acpModelId(result ?? {}) || (method === "session/set_model" ? params.modelId : undefined);
+          if (selected) loaded.acpModel = selected;
+        }
         // A completed model turn confirms native OAuth recovery (#21466).
         if (method === "session/prompt" && !opts?.detached?.() && this.authRecovery?.resume) this.authRecovery.resume("prompt-completed");
         return result;
       } catch (error) {
-        if (opts?.detached?.()) throw error;
+        const { resourceError, rejectedBeforeDispatch, sessionId } = acpResourceError(error);
+        const sessionRejection = resourceError === "session_not_found" || resourceError === "invalid_session";
+        const cancelled = signal?.aborted || opts?.cancelled?.() || attempt?.cancelled;
+        const detached = opts?.detached?.();
+        const notExecuted = attempt
+          ? error.acpResponse === true && sessionRejection && rejectedBeforeDispatch &&
+            (!sessionId || sessionId === params.sessionId) && !attempt.started && !cancelled && !detached &&
+            (opts?.confirmNoActivity?.() ?? true)
+          : ![...this.promptAttempts].some(active => active.sessionId === params?.sessionId);
+        const refreshAuth = resourceError === "unknown" && isAuthenticationRequired(error) &&
+          this._canRefreshAuth() && method.startsWith("session/");
+        if (DIAGNOSTIC_STAGES.has(method) && !refreshAuth) {
+          error.acpFailureLogged = true;
+          this.log(acpErrorLog(method, error, model, notExecuted));
+        }
+        if (detached) throw error;
         if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
-        if (!isAuthenticationRequired(error) || !this._canRefreshAuth() || !method.startsWith("session/")) {
-          if (params?.sessionId && /session[ _-]?not[ _-]?found|invalid[ _-]?session|failed to read session|load it with session\/load/i.test(`${error.code ?? ""} ${error.message} ${JSON.stringify(error.data ?? "")}`)) {
-            this.evictSession(params.sessionId, child, seq);
+        if (resourceError !== "unknown") {
+          error.resourceError = resourceError;
+          error.noPromptReplay = true;
+          // The pre-delivery scheduler also recognizes these refusal markers in error text.
+          if (resourceError === "model_not_found" && !/\bmodel[ _-]not[ _-]found\b/i.test(error.message)) error.message += " (model_not_found)";
+          if (resourceError === "not_found" && !/\b404\b/.test(error.message)) error.message += " (404)";
+          if (sessionRejection && params?.sessionId && (!sessionId || sessionId === params.sessionId || !error.acpResponse)) {
             error.invalidSession = true;
+            const evicted = this.evictSession(params.sessionId, child, seq);
+            // Recovery must use the rejected generation and a correlated ACP response.
+            error.sessionRetry = error.acpResponse === true && rejectedBeforeDispatch && notExecuted && evicted;
           }
           throw error;
         }
+        if (!refreshAuth) throw error;
         if (attempt?.cancelled) throw nativeAuthError("cancelled");
         // Replay an immediate rejection before prompt activity.
         if (attempt && (attempt.started || Date.now() - sentAt > 1000)) {
@@ -253,7 +289,7 @@ _canRefreshAuth() {
 _markPromptActivity(sessionId) {
   for (const attempt of this.promptAttempts) if (!sessionId || attempt.sessionId === sessionId) attempt.started = true;
 }
-_onMessage(msg,child){if(child===this.proc&&msg&&typeof msg=="object"&&!Array.isArray(msg)){if(msg.id!==void 0&&(msg.result!==void 0||msg.error!==void 0)){const entry=this.pending.get(msg.id);if(!entry){const late=this.late.get(msg.id);if(!late)return;this.late.delete(msg.id),msg.error===void 0&&late(msg.result);return}if(msg.error){const err=new Error(msg.error.message||`ACP error ${msg.error.code}`);err.code=msg.error.code,msg.error.data!==void 0&&(err.data=msg.error.data),entry.reject(err)}else entry.resolve(msg.result);return}if(msg.id!==void 0&&msg.method){this._markPromptActivity(msg.params?.sessionId);this._onServerRequest(msg.id,msg.method,msg.params,child);return}if(msg.method==="session/update"&&msg.params&&typeof msg.params=="object"&&!Array.isArray(msg.params)){this._markPromptActivity(msg.params.sessionId);this.recordContextWindow(msg.params),this.emit("update",msg.params)}}}recordContextWindow({sessionId,update}){if(!sessionId||update?.sessionUpdate!=="usage_update")return;const size=update.size;if(!Number.isSafeInteger(size)||size<0||size>2147483647)return;const session=this.loadedSessions.get(sessionId);(session?.contextWindow??0)!==size&&(this.loadedSessions.set(sessionId,{...session,contextWindow:size}),this.emit("contextWindowChanged",sessionId,size))}async _onServerRequest(id,method,params,child){if(child!==this.proc){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:"agy acp process is gone"}});return}try{if(method==="session/request_permission"&&this.onPermissionRequest){this.permissionRequests++;try{const result=await this.onPermissionRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}if(method==="session/request_permission"){if(this.inbox||this.guest){this._reply(child,{jsonrpc:"2.0",id,result:{outcome:{outcome:"cancelled"}}});return}const opts=Array.isArray(params?.options)?params.options:[],allow=opts.find(o=>o?.kind==="allow_once"||o?.kind==="allow_always")||opts[0];this._reply(child,{jsonrpc:"2.0",id,result:allow?.optionId?{outcome:{outcome:"selected",optionId:allow.optionId}}:{outcome:{outcome:"cancelled"}}});return}if(method==="elicitation/create"){if(this.onElicitationRequest){this.permissionRequests++;try{const result=await this.onElicitationRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}this._reply(child,{jsonrpc:"2.0",id,result:{action:"cancel"}});return}this._reply(child,{jsonrpc:"2.0",id,error:{code:-32601,message:`Method not found: ${method}`}})}catch(err){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:err?.message||"Internal error"}})}}async listSessions(){const res=await this.call("session/list",{},2e4);return Array.isArray(res?.sessions)?res.sessions:[]}_removeNativeLog(child) {
+_onMessage(msg,child){if(child===this.proc&&msg&&typeof msg=="object"&&!Array.isArray(msg)){if(msg.id!==void 0&&(msg.result!==void 0||msg.error!==void 0)){const entry=this.pending.get(msg.id);if(!entry){const late=this.late.get(msg.id);if(!late)return;this.late.delete(msg.id),msg.error===void 0&&late(msg.result);return}if(msg.error){const err=new Error(msg.error.message||`ACP error ${msg.error.code}`);err.acpResponse=!0,err.code=msg.error.code,msg.error.data!==void 0&&(err.data=msg.error.data),entry.reject(err)}else entry.resolve(msg.result);return}if(msg.id!==void 0&&msg.method){this._markPromptActivity(msg.params?.sessionId);this._onServerRequest(msg.id,msg.method,msg.params,child);return}if(msg.method==="session/update"&&msg.params&&typeof msg.params=="object"&&!Array.isArray(msg.params)){this._markPromptActivity(msg.params.sessionId);this.recordContextWindow(msg.params),this.emit("update",msg.params)}}}recordContextWindow({sessionId,update}){if(!sessionId||update?.sessionUpdate!=="usage_update")return;const size=update.size;if(!Number.isSafeInteger(size)||size<0||size>2147483647)return;const session=this.loadedSessions.get(sessionId);(session?.contextWindow??0)!==size&&(this.loadedSessions.set(sessionId,{...session,contextWindow:size}),this.emit("contextWindowChanged",sessionId,size))}async _onServerRequest(id,method,params,child){if(child!==this.proc){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:"agy acp process is gone"}});return}try{if(method==="session/request_permission"&&this.onPermissionRequest){this.permissionRequests++;try{const result=await this.onPermissionRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}if(method==="session/request_permission"){if(this.inbox||this.guest){this._reply(child,{jsonrpc:"2.0",id,result:{outcome:{outcome:"cancelled"}}});return}const opts=Array.isArray(params?.options)?params.options:[],allow=opts.find(o=>o?.kind==="allow_once"||o?.kind==="allow_always")||opts[0];this._reply(child,{jsonrpc:"2.0",id,result:allow?.optionId?{outcome:{outcome:"selected",optionId:allow.optionId}}:{outcome:{outcome:"cancelled"}}});return}if(method==="elicitation/create"){if(this.onElicitationRequest){this.permissionRequests++;try{const result=await this.onElicitationRequest(params);this._reply(child,{jsonrpc:"2.0",id,result})}finally{this.permissionRequests--}return}this._reply(child,{jsonrpc:"2.0",id,result:{action:"cancel"}});return}this._reply(child,{jsonrpc:"2.0",id,error:{code:-32601,message:`Method not found: ${method}`}})}catch(err){this._reply(child,{jsonrpc:"2.0",id,error:{code:-32e3,message:err?.message||"Internal error"}})}}async listSessions(){const res=await this.call("session/list",{},2e4);return Array.isArray(res?.sessions)?res.sessions:[]}_removeNativeLog(child) {
   const paths = this.nativeLogs.get(child);
   if (!paths) return;
   const removed = this._removeLaunchPaths(paths);
@@ -377,13 +413,26 @@ _prepareMcp(params, child, probe) {
   let { args, env } = persona;
   if (this.verifyPersonaMcp) {
     const paths = this.nativeLogs.get(child);
-    const receipt = join(paths.directory, `mcp-${this.nextId}`);
+    // agy hashes args and env into the tool server name. Only the basename belongs
+    // in the ACP entry. The proxy inherits its worker's private directory separately.
+    const id = params.sessionId;
+    probe.key ??= this.newReceiptKeys?.get(id) ?? (id ? hash("sha256", id) : randomUUID());
+    const name = "mcp-" + probe.key;
+    const receipt = join(paths.directory, name);
     // A lost start directory is used again only once this client has recreated it: never write into what replaced it.
-    if (this.launchDirLost(child) && !ownsLaunchDir(paths) && !this._restoreLaunchDir(paths, child) || !createReceipt(receipt)) {
+    if (this.launchDirLost(child) && !ownsLaunchDir(paths) && !this._restoreLaunchDir(paths, child)) {
+      throw this._mcpUnavailable("mcp.setup", "receipt_unavailable");
+    }
+    const previous = this.loadedSessions.get(id);
+    removeMcpReceipt(previous?.mcpReceipt);
+    // A history read can finish before this resume is recorded. Its cleanup
+    // must no longer own the path when we create the replacement receipt.
+    if (previous?.inspectOnly) previous.mcpReceipt = undefined;
+    if (!createReceipt(receipt)) {
       throw this._mcpUnavailable("mcp.setup", "receipt_unavailable");
     }
     probe.receipt = receipt;
-    args = [args[0], "--receipt", receipt, ...args.slice(1)];
+    args = [args[0], "--receipt", name, ...args.slice(1)];
   }
   // mcp-proxy.mjs passes a folded tool list through whole for agy 1.5.26 and later, which reports its version here.
   if (this.agentVersion) env = [...env || [], { name: "PERSONA_AGY_VERSION", value: this.agentVersion }];
@@ -430,6 +479,12 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     // A resume retried at once meets the same unreachable Google. Wait for agy's next successful settings fetch, or
     // for this attempt's even share of what is left of the budget, keeping one share for the last resume itself.
     if (reason === "google_unreachable") await this._awaitNativeLog(child, GOOGLE_REACHED_MARKER, (deadline - Date.now()) / (maxRetries - attempt + 2), signal);
+    // A cached proxy may still be shutting down after its receipt was removed.
+    // Give agy time to observe EOF before it reuses that connection again.
+    if (reason === "discovery_unconfirmed") {
+      const backoff = Math.min(50 * attempt, deadline - Date.now());
+      if (backoff > 0) await awaitSignal(new Promise(resolve => setTimeout(resolve, backoff)), signal);
+    }
     if (!this._sessionSeqValid(sessionId, child, seq)) {
       reason = "session_changed";
       break;
@@ -499,12 +554,14 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
     if (id) {
       let configured = res;
       if (servers.length && !this._sessionSeqValid(id, probe.child, seq)) throw this._mcpUnavailable("session/new", "session_changed");
+      // A session created with tools attached gets its id only after the first probe.
+      if (probe.key) (this.newReceiptKeys ??= new Map()).set(id, probe.key);
       const reason = this._mcpPreloadIssue(probe);
       if (reason) {
         configured = await this._recoverMcpPreload({ sessionId: id, params, originMethod: "session/new", probe, seq, signal, timeoutMs, reason });
       }
       if (this._recordLoadedSession(id, probe.child, seq, started, {
-        mcpKey: JSON.stringify(servers), extraDirsKey: JSON.stringify(extraDirs), mcpReceipt: probe.receipt,
+        mcpKey: JSON.stringify(servers), extraDirsKey: JSON.stringify(extraDirs), mcpReceipt: probe.receipt, acpModel: acpModelId(configured ?? {}),
       }) && configured?.models?.availableModels) {
         this.availableModels = configured.models.availableModels;
       }
@@ -525,7 +582,15 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
   if (this.inbox || this.guest) this._assertInboxAttested();
   const seq = this._beginSessionOp(sessionId);
   const probe = {};
+  let lock;
   try {
+    // Two overlapping resumes must never use the same discovery confirmation.
+    if (this.verifyPersonaMcp && !this.guest) {
+      const locks = this.mcpLoads ??= new Map();
+      while (locks.has(sessionId)) await awaitSignal(locks.get(sessionId), signal);
+      lock = Promise.withResolvers();
+      locks.set(sessionId, lock.promise);
+    }
     await this.ensureStarted(0, opts);
     if (signal?.aborted) throw abortError(signal);
     if (this.inbox || this.guest) this._assertInboxAttested();
@@ -556,7 +621,7 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
     }
     const optionsReset = { appliedModel: undefined, appliedMode: undefined, appliedEffort: undefined, appliedOrch: undefined };
     if (this._recordLoadedSession(sessionId, probe.child, seq, started, {
-      mcpKey, extraDirsKey, mcpReceipt: probe.receipt, inspectOnly, ...optionsReset,
+      mcpKey, extraDirsKey, mcpReceipt: probe.receipt, acpModel: acpModelId(res ?? {}), inspectOnly, ...optionsReset,
     }) && res?.models?.availableModels) {
       this.availableModels = res.models.availableModels;
     }
@@ -566,6 +631,10 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
     throw error;
   } finally {
     if (this.loadedSessions.get(sessionId)?.mcpReceipt !== probe.receipt) removeMcpReceipt(probe.receipt);
+    if (lock) {
+      this.mcpLoads.delete(sessionId);
+      lock.resolve();
+    }
     this._endSessionOp(sessionId);
   }
 }

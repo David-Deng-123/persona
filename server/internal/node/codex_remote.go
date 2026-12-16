@@ -296,13 +296,16 @@ func (c *codexRemote) run() {
 		c.n.codices.setRemoteDiag(c.spec.Endpoint, diag)
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	socket, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: client})
-	cancel()
-	if resp != nil && resp.Body != nil {
-		resp.Body.Close()
-	}
+	socket, status, returned, err := dialCodex(c.ctx, target, client)
 	if err != nil {
+		if status != 0 {
+			c.n.codices.mu.Lock()
+			lines := c.n.codices.noteRejected(c.spec.Endpoint, status, returned)
+			c.n.codices.mu.Unlock()
+			for _, l := range lines {
+				fmt.Fprintf(os.Stderr, "node: %s\n", l)
+			}
+		}
 		diag := codexDiagUnreachable
 		if c.spec.Endpoint == codexControlEndpoint(c.spec.Home) && codexDaemonSocketGone(c.spec.Home) != nil {
 			diag = codexDiagSocketGone
@@ -312,8 +315,11 @@ func (c *codexRemote) run() {
 	}
 	socket.SetReadLimit(64 << 20)
 	c.mu.Lock()
-	c.socket = socket
+	c.socket = socket // before any other wait, so a concurrent close() closes it
 	c.mu.Unlock()
+	c.n.codices.mu.Lock()
+	c.n.codices.noteReached(c.spec.Endpoint) // the handshake was accepted: later refusals start a new count
+	c.n.codices.mu.Unlock()
 	wire := &codexConn{pending: map[int64]chan codexReply{}, ended: c.done}
 	wire.writeMessage = func(b []byte) error {
 		ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
@@ -337,7 +343,7 @@ func (c *codexRemote) run() {
 			}
 		}
 	}()
-	ctx, cancel = context.WithTimeout(c.ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	var init struct {
 		CodexHome string `json:"codexHome"`
 	}
@@ -1286,20 +1292,83 @@ func (n *Node) attachCodex(ctx context.Context, id string) error {
 	return c.join(ctx, id, true)
 }
 
+func (c *codexRemote) hasThreadAsk(thread string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, ask := range c.asks {
+		if ask.thread == thread {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *codexConn) queueInput(ctx context.Context, thread string, input []map[string]any) error {
+	clientID, _ := ctx.Value(sendTraceKey{}).(string)
+	if clientID == "" {
+		clientID = newUUID()
+	}
+	params := map[string]any{"threadId": thread, "input": input, "clientUserMessageId": clientID}
+	var ack struct {
+		QueuedSubmission struct {
+			ID string `json:"id"`
+		} `json:"queuedSubmission"`
+	}
+	err := c.call(ctx, "thread/queue/add", params, &ack)
+	var rejected *codexError
+	if errors.As(err, &rejected) {
+		return rejected
+	}
+	if err != nil {
+		return uncertain(err)
+	}
+	if ack.QueuedSubmission.ID == "" {
+		return uncertain(errors.New("Codex returned no queued message receipt"))
+	}
+	markSendQueued(ctx)
+	return nil
+}
+
+// Only an explicit rejection because the turn ended permits turn/start.
+// A lost steer response could follow a successful delivery.
+func codexNoActiveTurn(err error) bool {
+	var re *codexError
+	return errors.As(err, &re) && strings.Contains(strings.ToLower(re.Message), "no active turn")
+}
+
+func codexSendError(err error) error {
+	var re *codexError
+	if conflict := codexWriterConflict(err); conflict != nil {
+		return conflict
+	}
+	if errors.As(err, &re) {
+		if re.Code == -32601 || re.Code == -32602 {
+			return refusal("codex_refused", re.Error(), nil)
+		}
+		return uncertain(re)
+	}
+	return uncertain(err)
+}
+
+type codexInputOptions struct {
+	steer   bool
+	literal bool // a card answer never selects skills
+}
+
 func (n *Node) sendCodex(ctx context.Context, id, text string, images []proto.Image) error {
-	return n.sendCodexInput(ctx, id, text, images, false)
+	return n.sendCodexInput(ctx, id, text, images, codexInputOptions{})
 }
 
 // A question answer belongs to the current turn, not a new turn behind it.
 // Use the protocol directly; never type into the app-server client's composer.
 func (n *Node) sendCodexInterjection(ctx context.Context, id, text string) error {
-	return n.sendCodexInput(ctx, id, text, nil, true)
+	return n.sendCodexInput(ctx, id, text, nil, codexInputOptions{steer: true, literal: true})
 }
 
-func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []proto.Image, interjection bool) error {
+func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []proto.Image, opts codexInputOptions) error {
 	decision, planDecision := ctx.Value(codexPlanDecisionKey{}).(codexPlanDecision)
 	selectionText := text
-	if interjection {
+	if opts.literal {
 		selectionText = ""
 	} // a question answer is literal data, not a skill selection
 	selected, err := n.sessionSelectedSkills(ctx, id, selectionText)
@@ -1312,7 +1381,7 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 	}
 	if !planDecision && errors.Is(err, errCodexNoOwner) {
 		if src, ok := n.codexSource(id); ok && codexDesktopChat(src) {
-			return n.sendCodexDesktop(ctx, src, text, images)
+			return n.sendCodexDesktopFollowup(ctx, id, src, text, images, opts.steer && !opts.literal)
 		}
 	}
 	if err != nil {
@@ -1359,7 +1428,6 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 		return skillSelectionError(assistantskills.ErrReference)
 	}
 	params := map[string]any{"threadId": t.id, "input": input}
-	method := "turn/start"
 	if t.status == proto.StatusWorking || t.status == proto.StatusBlocked {
 		if planDecision {
 			return errCodexPlanSuperseded
@@ -1367,32 +1435,23 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 		if _, a2a := ctx.Value(a2aIdleKey{}).(bool); a2a {
 			return a2aBusy()
 		}
-		if !interjection {
-			clientID, _ := ctx.Value(sendTraceKey{}).(string)
-			if clientID == "" {
-				clientID = newUUID()
-			}
-			queueParams := map[string]any{"threadId": t.id, "input": input, "clientUserMessageId": clientID}
-			var ack struct {
-				QueuedSubmission struct {
-					ID string `json:"id"`
-				} `json:"queuedSubmission"`
-			}
-			queueErr := c.wire.call(ctx, "thread/queue/add", queueParams, &ack)
-			if queueErr == nil && ack.QueuedSubmission.ID != "" {
-				markSendQueued(ctx)
+		blocked := !opts.literal && (t.status == proto.StatusBlocked || t.plan != nil || c.hasThreadAsk(t.id) || n.steerBlocked(id))
+		if !opts.steer || blocked {
+			err := c.wire.queueInput(ctx, t.id, input)
+			if err == nil {
 				n.appendCodexQueueText(t.id, text)
 				n.refreshCodexQueueFromWire(c, t.id)
 				n.notifyCodex()
 				return nil
 			}
 			var rejected *codexError
-			if !errors.As(queueErr, &rejected) {
-				// Without an explicit rejection, steering could deliver the same message twice.
-				if queueErr == nil {
-					queueErr = errors.New("Codex returned no queued message receipt")
-				}
-				return uncertain(queueErr)
+			if !errors.As(err, &rejected) {
+				return err
+			}
+			// Only legacy sends without a waiting card can fall back to
+			// steer on servers that lack the queue method.
+			if blocked || explicitQueue(ctx) {
+				return refusal("codex_refused", rejected.Error(), nil)
 			}
 		}
 		if t.turn == "" {
@@ -1401,20 +1460,25 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 		if t.turn == "" {
 			return refusal("codex_busy", "这个轮次仍在运行，但尚未收到轮次标识：稍后再发", nil)
 		}
-		method = "turn/steer"
 		params["expectedTurnId"] = t.turn
+		err = c.wire.call(ctx, "turn/steer", params, nil)
+		if err == nil {
+			n.notifyCodex()
+			return nil
+		}
+		if !codexNoActiveTurn(err) || opts.literal {
+			return codexSendError(err)
+		}
+		delete(params, "expectedTurnId")
 	}
 	// Model and/or effort the phone chose that its app-server could not take on its own (codex_effort.go): a turn
 	// takes them for itself and the turns after; a steer cannot, so they wait for the next turn.
-	var pModel, pEffort string
-	if method == "turn/start" {
-		pModel, pEffort = n.codexPendingTurn(id, c, t)
-		if pModel != "" {
-			params["model"] = pModel
-		}
-		if pEffort != "" {
-			params["effort"] = pEffort
-		}
+	pModel, pEffort := n.codexPendingTurn(id, c, t)
+	if pModel != "" {
+		params["model"] = pModel
+	}
+	if pEffort != "" {
+		params["effort"] = pEffort
 	}
 	var reply struct {
 		Turn struct {
@@ -1459,27 +1523,25 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 			}
 		}
 	}
-	if method == "turn/start" && (!planDecision || decision.afterMode == "") && n.state != nil {
+	if (!planDecision || decision.afterMode == "") && n.state != nil {
 		if st, ok := n.state.get(id); ok && codexModeIsReadOnly(st.AppMode) {
 			spec := codexPolicySpec(st.AppMode)
 			params["approvalPolicy"], params["sandboxPolicy"] = spec.approval, spec.sandboxPolicy("")
 		}
 	}
-	if method == "turn/start" {
-		c.mu.Lock()
-		cur := c.threads[t.id]
-		if planDecision {
-			if !c.planCurrent(cur, decision.plan) || ctx.Err() != nil {
-				c.mu.Unlock()
-				return errCodexPlanSuperseded
-			}
-			cur.plan = nil // this decision's own turn should not cancel its in-flight reply
+	c.mu.Lock()
+	cur := c.threads[t.id]
+	if planDecision {
+		if !c.planCurrent(cur, decision.plan) || ctx.Err() != nil {
+			c.mu.Unlock()
+			return errCodexPlanSuperseded
 		}
-		cur.startingPersonaTurn = true
-		c.threads[t.id] = cur
-		c.mu.Unlock()
+		cur.plan = nil // this decision's own turn should not cancel its in-flight reply
 	}
-	err = c.wire.call(ctx, method, params, &reply)
+	cur.startingPersonaTurn = true
+	c.threads[t.id] = cur
+	c.mu.Unlock()
+	err = c.wire.call(ctx, "turn/start", params, &reply)
 	if err == nil && planDecision && reply.Turn.ID == "" {
 		err = errors.New("Codex returned no turn ID for the plan continuation")
 	}
@@ -1488,24 +1550,13 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 		// Codex refused a turn that carried the choice: drop it, so it does not fail every message after this one.
 		n.dropCodexPending(id, c.generation, t.id)
 	}
-	if err != nil && method == "turn/start" {
+	if err != nil {
 		c.mu.Lock()
 		cur := c.threads[t.id]
 		cur.startingPersonaTurn = false
 		c.threads[t.id] = cur
 		c.mu.Unlock()
-	}
-	if conflict := codexWriterConflict(err); conflict != nil {
-		return conflict
-	}
-	if errors.As(err, &re) {
-		if re.Code == -32601 || re.Code == -32602 {
-			return refusal("codex_refused", re.Error(), nil)
-		}
-		return uncertain(re)
-	}
-	if err != nil {
-		return uncertain(err)
+		return codexSendError(err)
 	}
 	if leavingPlan {
 		n.state.update(id, func(st *sessionState) bool {
@@ -1519,24 +1570,18 @@ func (n *Node) sendCodexInput(ctx context.Context, id, text string, images []pro
 	if pModel != "" || pEffort != "" {
 		n.codexTurnSettingsTaken(id, c, t.id, pModel, pEffort)
 	}
-	if method == "turn/start" || reply.Turn.ID != "" {
-		c.mu.Lock()
-		t = c.threads[t.id]
-		if method == "turn/start" {
-			t.startingPersonaTurn = false
-			t.externalTurn = false
-			if reply.Turn.ID != "" {
-				t.personaTurn = reply.Turn.ID
-			}
-		}
-		if reply.Turn.ID != "" {
-			t.turn = reply.Turn.ID
-			t.status = proto.StatusWorking
-			t.revision++
-		}
-		c.threads[t.id] = t
-		c.mu.Unlock()
+	c.mu.Lock()
+	t = c.threads[t.id]
+	t.startingPersonaTurn = false
+	t.externalTurn = false
+	if reply.Turn.ID != "" {
+		t.personaTurn = reply.Turn.ID
+		t.turn = reply.Turn.ID
+		t.status = proto.StatusWorking
+		t.revision++
 	}
+	c.threads[t.id] = t
+	c.mu.Unlock()
 	n.notifyCodex()
 	return nil
 }
@@ -1869,4 +1914,24 @@ func (c *codexRemote) message(m codexMessage) {
 func remoteInteractionID(machine, instance, generation, thread string, id json.RawMessage) string {
 	h := sha256.Sum256([]byte(machine + "\x00" + instance + "\x00" + generation + "\x00" + thread + "\x00" + codexRequestKey(id)))
 	return "codex-" + hex.EncodeToString(h[:])
+}
+
+// dialCodex opens the WebSocket to an app-server endpoint through validateCodexEndpoint's target and client. status is
+// the HTTP status of a refused handshake (0 when none came back); returned is when the dial returned, taken before any
+// lock so a refusal is dated when it happened. The client is made per attempt, so its idle connections are closed
+// here: a refused handshake's connection would otherwise sit in that unreachable pool for the life of the process,
+// one per retry (5 s for a WebSocket endpoint, codex_backoff.go).
+func dialCodex(ctx context.Context, target string, client *http.Client) (socket *websocket.Conn, status int, returned time.Time, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	socket, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: client})
+	returned = time.Now()
+	cancel()
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	client.CloseIdleConnections() // a hijacked (successful) WebSocket is not idle, so it is kept
+	if err != nil && resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		status = resp.StatusCode
+	}
+	return socket, status, returned, err
 }
