@@ -25,6 +25,7 @@ import { runShortcut } from "../../lib/shortcuts";
 import { resumeInTerminal, terminalResume } from "../../lib/agent-resume";
 import { openLink } from "../../lib/links";
 import { closePanel, getPanel, openPanel, preloadSidePanel, togglePanel, usePanel, useSidePanelHeader, type Panel } from "../../lib/panel";
+import { usePhoneNavMode } from "../../lib/phone-nav";
 import { backgroundPanelOf, isWorkflowsCommand, latestWorkflowRun, openBackgroundPanel, provideBackgroundChat, WORKFLOWS_COMMAND } from "../../lib/background-panel";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib/mesh";
 import { sidebarRail, sidebarShown, useLayout } from "../../lib/layout";
@@ -5465,7 +5466,7 @@ export const Header = memo(function Header({
   onManageReviews,
   onImportantTurns,
   onActivity,
-  topCenter,
+  topCenter: navigation,
   view,
   onView,
   onTerminal,
@@ -5544,6 +5545,8 @@ export const Header = memo(function Header({
 }) {
   const preferTab = useHerdrTabName();
   const rpgIcons = useRpgRoleIcons();
+  // With bottom tabs the title already names the page. Only reserve space for an actual switch.
+  const topCenter = usePhoneNavMode() === "switch" ? navigation : undefined;
   const headerRpgRole: RpgRole | undefined = !rpgIcons
     ? undefined
     : assistant && main

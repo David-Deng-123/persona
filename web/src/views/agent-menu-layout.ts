@@ -106,7 +106,7 @@ export function listAgentMenu(items: MenuItem[], panelItems: MenuItem[] = []): M
   ];
 }
 
-function contextMenuItem(
+function mainContextItem(
   contextControls: MenuItem[],
   priorMains: readonly MenuItem[] = [],
   priorMainsLoading = false,
@@ -163,7 +163,7 @@ export function groupMainSidebarMenu(
     out.push(item);
   }
 
-  const contextItem = contextMenuItem(contextControls, priorMains, priorMainsLoading);
+  const contextItem = mainContextItem(contextControls, priorMains, priorMainsLoading);
   const developerItem = developerMenuItem(developerItems);
   if (developerItem) {
     const at = developerSlot >= 0 ? developerSlot : out.findIndex((item) => item.key === "end");
@@ -209,7 +209,7 @@ export function groupAssistantMenu(items: MenuItem[], options?: AssistantMenuLay
   const developer = take("info", "cwd", "copyinfo", "sid", "resume");
   const context = take("side-chat");
   const controls = take("compact", "clear", "new-segment", "newmain").map((item) => ({ ...item, divider: false }));
-  const submenu = contextMenuItem(controls, options?.priorMains, options?.priorMainsLoading);
+  const submenu = mainContextItem(controls, options?.priorMains, options?.priorMainsLoading);
   if (submenu) context.push(submenu);
   const session = take("rename", "export", "stop");
   const back = take("main");

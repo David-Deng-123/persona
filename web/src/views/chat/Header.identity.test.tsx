@@ -12,6 +12,7 @@ import { useAssistantTitle } from "../ManagerParts";
 import { setRoster, resetRoster } from "../../lib/managers";
 import { resetManagerChoice } from "../../lib/manager-choice";
 import { getLayout, setSidebarCollapsed, toggleMaximized } from "../../lib/layout";
+import { setPhoneNavMode } from "../../lib/phone-nav";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 import "../../test/agent-menu";
@@ -21,7 +22,7 @@ const session: Session = { machine_id: "demo", session_id: "main", title: "Perso
 let root: Root;
 let host: HTMLDivElement;
 function ChatHeader() {
-  return <Header session={session} title={useAssistantTitle()} machineName="Example computer" assistant main siblings={[]} onInterrupt={() => {}} />;
+  return <Header session={session} title={useAssistantTitle()} machineName="Example computer" assistant main topCenter={<nav />} siblings={[]} onInterrupt={() => {}} />;
 }
 const draw = () => act(() => root.render(<ChatHeader />));
 beforeEach(() => {
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount()); host.remove(); resetRoster(); resetManagerChoice();
+  setPhoneNavMode("switch");
   setSidebarCollapsed(false); if (getLayout().maximized) toggleMaximized();
 });
 describe("the main conversation header identity", () => {
@@ -48,6 +50,15 @@ describe("the main conversation header identity", () => {
     await act(async () => more.click());
     expect(document.querySelector('[role="menu"]')?.textContent).toContain(t("assistant-assistantchat.details"));
     expect(document.querySelector('[role="menu"]')?.textContent).toContain(t("assistant-assistantchat.knowledge"));
+  });
+  it("keeps one title when the phone switches to bottom tabs", () => {
+    viewport.narrow = true;
+    draw();
+    expect(host.querySelector("nav")).not.toBeNull();
+    act(() => setPhoneNavMode("tabs"));
+    expect(host.querySelector("nav")).toBeNull();
+    expect(host.querySelectorAll("h1")).toHaveLength(1);
+    expect(host.querySelector("h1[data-chat-title]")?.textContent).toBe("Example assistant");
   });
   it("restores the face in the rail and full-screen layouts and removes it on expanding", () => {
     draw();
