@@ -67,7 +67,7 @@ func managersDo(t *testing.T, h *Hub, srv *httptest.Server, method, path string,
 	}
 	req, _ := http.NewRequest(method, srv.URL+path, rd)
 	if path != bus.JoinPath {
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
