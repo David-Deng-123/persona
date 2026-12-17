@@ -86,29 +86,16 @@ export function useContinueInNewChat(session: Session, assistant: boolean | unde
   return { start, starting };
 }
 
-type NoticeProps = { session: Session; assistant?: boolean; isMain: boolean; isDirectionLeader?: boolean };
-
-export function ContextRestartNotice(props: NoticeProps) {
-  const canNewSegment = useStore((s) => hubHas(s.features, "assistant_new_segment"));
-  if (props.isDirectionLeader && canNewSegment) return <DirectionRestartNotice {...props} />;
-  return <RestartNotice {...props} />;
-}
-
-// The menu owns the in-place dialog and its busy state. Older clients may have no action even on a newer hub.
-function DirectionRestartNotice(props: NoticeProps) {
-  const { newSegment, dialogs } = useAssistantMenu(props.session);
-  return (
-    <>
-      <RestartNotice {...props} onNewSegment={newSegment?.open} segmentBusy={newSegment?.disabled} />
-      {newSegment && dialogs}
-    </>
-  );
-}
-
-function RestartNotice({ session, assistant, isMain, isDirectionLeader, onNewSegment, segmentBusy }: NoticeProps & {
-  onNewSegment?: () => void;
-  segmentBusy?: boolean;
+export function ContextRestartNotice({ session, assistant, isMain, isDirectionLeader }: {
+  session: Session;
+  assistant?: boolean;
+  isMain: boolean;
+  isDirectionLeader?: boolean;
 }) {
+  // The menu owns the in-place dialog. A newer hub alone cannot supply the client action.
+  const canNewSegment = useStore((s) => isDirectionLeader && hubHas(s.features, "assistant_new_segment"));
+  const { newSegment, dialogs } = useAssistantMenu(canNewSegment ? session : undefined);
+  const onNewSegment = canNewSegment ? newSegment?.open : undefined;
   const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
@@ -120,12 +107,13 @@ function RestartNotice({ session, assistant, isMain, isDirectionLeader, onNewSeg
     setDismissed(true);
     try { localStorage.setItem(key, "1"); } catch { /* The notice stays dismissed while this chat is open. */ }
   };
-  const { start: continueInNewChat, starting } = useContinueInNewChat(session, assistant, dismiss);
+  const { start: continueInNewChat, starting: continuing } = useContinueInNewChat(session, assistant, dismiss);
   if (dismissed || session.archived || session.is_subagent || session.read_only_reason ||
       session.space === "health" || supervisor ||
       session.compaction?.state === "running" || (isMain && !canNewMain)) return null;
 
   const start = isMain ? () => setNewMain(true) : isDirectionLeader ? onNewSegment : continueInNewChat;
+  const starting = isDirectionLeader ? !onNewSegment || newSegment?.disabled : continuing;
   const action = isMain ? t("assistant-assistantchat.new_main_ellipsis")
     : isDirectionLeader ? t("chat-contextrestart.new_segment")
     : starting ? t("chat-contextrestart.starting") : t("chat-contextrestart.continue");
@@ -137,9 +125,10 @@ function RestartNotice({ session, assistant, isMain, isDirectionLeader, onNewSeg
     <>
       <div data-context-restart-notice role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-orange-tint px-3 py-1.5 text-xs text-ink">
         <span className="min-w-32 flex-1">{message}</span>
-        {start && <Button tone="quiet" className="touch-hit shrink-0 whitespace-nowrap" onClick={start} disabled={starting || segmentBusy}>{action}</Button>}
-        <IconButton icon="x" label={t("chat-contextrestart.dismiss")} onClick={dismiss} disabled={starting} />
+        <Button tone="quiet" className="touch-hit shrink-0 whitespace-nowrap" onClick={start} disabled={starting}>{action}</Button>
+        <IconButton icon="x" label={t("chat-contextrestart.dismiss")} onClick={dismiss} disabled={continuing} />
       </div>
+      {onNewSegment && dialogs}
       {newMain && isMain && <NewMainDialog open onClose={() => setNewMain(false)} session={session} />}
     </>
   );

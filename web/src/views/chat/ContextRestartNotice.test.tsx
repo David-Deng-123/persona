@@ -104,9 +104,13 @@ describe("post-compaction context usage notice", () => {
       segment.available = false;
     }
     await showDirection();
-    expect(notice()?.textContent).toBe(t("chat-contextrestart.direction_unavailable"));
-    expect(notice()?.querySelectorAll("button")).toHaveLength(1);
-    await act(async () => notice()!.querySelector<HTMLButtonElement>("button")!.click());
+    expect(notice()?.textContent).toContain(t("chat-contextrestart.direction_unavailable"));
+    expect(action(t("chat-contextrestart.continue"))).toBeUndefined();
+    const start = action(t("chat-contextrestart.new_segment"));
+    expect(start.disabled).toBe(true);
+    await act(async () => start.click());
+    expect(host.querySelector("[data-segment-host]")).toBeNull();
+    await act(async () => notice()!.querySelector<HTMLButtonElement>("button[aria-label]")!.click());
     expect(notice()).toBeNull();
     expect(segment.open).not.toHaveBeenCalled();
     expect(apiOp).not.toHaveBeenCalled();
