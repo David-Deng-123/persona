@@ -923,6 +923,7 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 			Managers []struct {
 				ID       string `json:"id"`
 				Segments *bool  `json:"assistant_segments"`
+				Fresh    *bool  `json:"assistant_new_segment"`
 				Clear    *bool  `json:"assistant_direction_clear"`
 			} `json:"managers"`
 		}
@@ -931,8 +932,8 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		}
 		for _, m := range roster.Managers {
 			if m.ID == assistantwire.AssistantID {
-				if m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
-					t.Fatalf("expected both live conversation flags to be %t", enabled)
+				if m.Fresh == nil || *m.Fresh != enabled || m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
+					t.Fatalf("expected all live conversation flags to be %t", enabled)
 				}
 				return
 			}
@@ -944,11 +945,9 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		peer := dialRawBus(t, srv, tok)
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if enabled {
-			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear)
+			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear)
 		}
-		if err := peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil))
 		check(enabled)
 	}
 }

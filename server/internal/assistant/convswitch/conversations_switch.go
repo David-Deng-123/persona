@@ -223,6 +223,7 @@ type LogicalSwitchRequest struct {
 	ConfigDir          string `json:"config_dir,omitempty"`
 	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
 	FreshSegment       bool   `json:"fresh_segment,omitempty"`
+	Carry              string `json:"carry,omitempty"`              // Explicit in-place rotation only. Older switches always hand off.
 	AutoFreshSegment   bool   `json:"auto_fresh_segment,omitempty"` // manager-owned receipt metadata
 	// Manager-owned evidence for rechecking an offline handoff after a restart.
 	MachineFallback *ConversationSwitchMachineFallback `json:"machine_fallback,omitempty"`

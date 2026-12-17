@@ -6085,6 +6085,8 @@ export const Header = memo(function Header({
     if (action.key === CONVERSATION_ARCHIVE && !assistant && session) return [];
     // Session delete keeps its danger row inside chatArchiveItems when placed in More.
     if (action.key === CONVERSATION_DELETE && session) return [];
+    // New segment follows Compact context in its existing overflow placement.
+    const segment = action.key === CONVERSATION_COMPACT ? assistantItems.find((item) => item.key === "new-segment") : undefined;
     return [{
       key: action.menuKey ?? action.key,
       label: action.menuLabel ?? action.label,
@@ -6094,7 +6096,7 @@ export const Header = memo(function Header({
       danger: action.danger,
       detail: action.detail,
       onSelect: action.onSelect,
-    }];
+    }, ...(segment ? [segment] : [])];
   });
 
   const menuLayout = agentMenuLayout.useModule(Boolean(session && menu.anchor));
