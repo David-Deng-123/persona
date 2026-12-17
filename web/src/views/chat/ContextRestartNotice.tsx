@@ -14,6 +14,7 @@ import { navigate, parse, showsSession } from "../../lib/router";
 import { hubHas, upsertSession, useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { Button, IconButton, toast } from "../../ui/atoms";
+import { useAssistantMenu } from "../assistant/AssistantChat";
 import { lazyDialog } from "../LazyOverlay";
 
 const NewMainDialog = lazyDialog(() => import("../assistant/NewMainDialog").then((m) => m.NewMainDialog));
@@ -85,7 +86,29 @@ export function useContinueInNewChat(session: Session, assistant: boolean | unde
   return { start, starting };
 }
 
-export function ContextRestartNotice({ session, assistant, isMain }: { session: Session; assistant?: boolean; isMain: boolean }) {
+type NoticeProps = { session: Session; assistant?: boolean; isMain: boolean; isDirectionLeader?: boolean };
+
+export function ContextRestartNotice(props: NoticeProps) {
+  const canNewSegment = useStore((s) => hubHas(s.features, "assistant_new_segment"));
+  if (props.isDirectionLeader && canNewSegment) return <DirectionRestartNotice {...props} />;
+  return <RestartNotice {...props} />;
+}
+
+// The menu owns the in-place dialog and its busy state. Older clients may have no action even on a newer hub.
+function DirectionRestartNotice(props: NoticeProps) {
+  const { newSegment, dialogs } = useAssistantMenu(props.session);
+  return (
+    <>
+      <RestartNotice {...props} onNewSegment={newSegment?.open} segmentBusy={newSegment?.disabled} />
+      {newSegment && dialogs}
+    </>
+  );
+}
+
+function RestartNotice({ session, assistant, isMain, isDirectionLeader, onNewSegment, segmentBusy }: NoticeProps & {
+  onNewSegment?: () => void;
+  segmentBusy?: boolean;
+}) {
   const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
@@ -102,23 +125,19 @@ export function ContextRestartNotice({ session, assistant, isMain }: { session: 
       session.space === "health" || supervisor ||
       session.compaction?.state === "running" || (isMain && !canNewMain)) return null;
 
-  const start = async () => {
-    if (isMain) {
-      setNewMain(true);
-      return;
-    }
-    await continueInNewChat();
-  };
+  const start = isMain ? () => setNewMain(true) : isDirectionLeader ? onNewSegment : continueInNewChat;
   const action = isMain ? t("assistant-assistantchat.new_main_ellipsis")
+    : isDirectionLeader ? t("chat-contextrestart.new_segment")
     : starting ? t("chat-contextrestart.starting") : t("chat-contextrestart.continue");
+  const message = isMain ? t("chat-contextrestart.main")
+    : !isDirectionLeader ? t("chat-contextrestart.regular")
+    : onNewSegment ? t("chat-contextrestart.direction") : t("chat-contextrestart.direction_unavailable");
 
   return (
     <>
       <div data-context-restart-notice role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-orange-tint px-3 py-1.5 text-xs text-ink">
-        <span className="min-w-32 flex-1">
-          {isMain ? t("chat-contextrestart.main") : t("chat-contextrestart.regular")}
-        </span>
-        <Button tone="quiet" className="touch-hit shrink-0 whitespace-nowrap" onClick={start} disabled={starting}>{action}</Button>
+        <span className="min-w-32 flex-1">{message}</span>
+        {start && <Button tone="quiet" className="touch-hit shrink-0 whitespace-nowrap" onClick={start} disabled={starting || segmentBusy}>{action}</Button>}
         <IconButton icon="x" label={t("chat-contextrestart.dismiss")} onClick={dismiss} disabled={starting} />
       </div>
       {newMain && isMain && <NewMainDialog open onClose={() => setNewMain(false)} session={session} />}
