@@ -306,12 +306,12 @@ export function chooseTab(page: WorkspacePage, tab: WorkspaceTab, fallback?: Pan
   const m = memoryOf(page);
   if (getPanel() && m.active) m.stacks[m.active] = drain();
   const kept = m.stacks[tab];
-  let stack = kept?.length ? kept : fallback ? [fallback] : undefined;
+  const stack = kept?.length ? kept.slice() : fallback ? [fallback] : undefined;
   if (!stack) return;
   // Selecting Tasks is explicit even when the saved panel came from the Workspace button.
   const top = stack.at(-1);
   if (top?.kind === "conversation-tasks" && top.workspaceDefault) {
-    stack = [...stack.slice(0, -1), { ...top, workspaceDefault: false }];
+    stack[stack.length - 1] = { ...top, workspaceDefault: false };
   }
   // A first click from Tasks pins the suggested worker even if the roster is reordered later.
   if (page.persona && SUBJECT_STACKS.has(tab)) m.subject ??= subject ?? subjectOf(stack[0]!);
