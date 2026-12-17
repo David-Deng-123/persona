@@ -287,7 +287,7 @@ func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
 // restart it, and a preparation the node refuses puts back the notes the source still holds.
 func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 	const notes = "Report every measurement with its unit."
-	setup := func(t *testing.T, carry string) (*Service, *fakeHub, *db.DB, *db.LogicalConversation) {
+	setup := func(t *testing.T, carry assistantwire.SegmentCarry) (*Service, *fakeHub, *db.DB, *db.LogicalConversation) {
 		t.Helper()
 		s, f, d, _ := logicalPair(t, "codex", "codex")
 		ctx := t.Context()
@@ -306,7 +306,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		}
 		mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
 		f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
-			if carry == "none" {
+			if carry == assistantwire.SegmentCarryNone {
 				t.Error("clean run read previous messages")
 			}
 			return mainHandoff{Summary: "saved summary", NativeSessionID: "previous-thread"}, nil
@@ -321,8 +321,8 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		return s, f, d, c
 	}
 
-	for _, carry := range []string{"summary", "none"} {
-		t.Run(carry, func(t *testing.T) {
+	for _, carry := range []assistantwire.SegmentCarry{assistantwire.SegmentCarrySummary, assistantwire.SegmentCarryNone} {
+		t.Run(string(carry), func(t *testing.T) {
 			s, f, d, c := setup(t, carry)
 			ctx := t.Context()
 			todo, err := s.createTodo(ctx, "Choose herbs", "", "side-chat", "")
@@ -352,7 +352,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 					t.Fatalf("input did not reach the prepared target: %s (%v)", raw, err)
 				}
 				text := p["text"].(string)
-				wantSummary := carry == "summary" && len(policies) == 0
+				wantSummary := carry == assistantwire.SegmentCarrySummary && len(policies) == 0
 				if strings.Contains(text, "saved summary") != wantSummary || strings.Contains(text, "previous-thread") != wantSummary || (!wantSummary && text != "first" && text != "second") {
 					t.Fatalf("unexpected handoff: %s", text)
 				}
@@ -374,7 +374,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		})
 	}
 	t.Run("refused preparation", func(t *testing.T) {
-		s, f, d, c := setup(t, "summary")
+		s, f, d, c := setup(t, assistantwire.SegmentCarrySummary)
 		before := notesInEffectOf(s, "side-chat")
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Message: "start failed", Data: json.RawMessage(`{"delivered":"none"}`)}

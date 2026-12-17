@@ -76,7 +76,7 @@ func (c *Component) LogicalRoutes(begin func(context.Context, string, string, Lo
 		var body assistantwire.NewSegmentRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || (body.Carry != "summary" && body.Carry != "none") {
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || !body.Carry.Valid() {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-conversation_segments.unavailable"))
 			return
 		}
@@ -105,7 +105,7 @@ func (c *Component) LogicalRoutes(begin func(context.Context, string, string, Lo
 			return
 		}
 		p.AllowOfflineSource, p.MachineFallback, p.FollowsDefault = false, nil, false
-		if p.Carry != "" {
+		if p.Carry != assistantwire.SegmentCarryUnset {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-conversation_segments.unavailable"))
 			return
 		}

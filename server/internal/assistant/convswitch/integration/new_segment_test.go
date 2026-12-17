@@ -1,12 +1,18 @@
 package integration_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -58,7 +64,7 @@ func TestNewSegment(t *testing.T) {
 				t.Fatalf("start: %d %s %+v", w.Code, w.Body, ops)
 			}
 			req := decodeSwitchReq(t, ops[0])
-			if !req.FreshSegment || req.Carry != tc.name || req.Launcher != row.Launcher || req.Model != row.Model || req.Effort != row.Effort || req.MachineID != row.MachineID {
+			if !req.FreshSegment || string(req.Carry) != tc.name || req.Launcher != row.Launcher || req.Model != row.Model || req.Effort != row.Effort || req.MachineID != row.MachineID {
 				t.Fatalf("lost current execution: %+v", req)
 			}
 			if retry := post(tc.body); retry.Code != http.StatusOK || len(store.startedSwitches()) != 1 {
@@ -68,5 +74,58 @@ func TestNewSegment(t *testing.T) {
 				t.Fatal("operation reused with a different carry mode")
 			}
 		})
+	}
+}
+
+// A lost response can be retried after preparation supplied a default permission mode.
+func TestNewSegmentReplayAfterActivation(t *testing.T) {
+	ctx := t.Context()
+	store, _, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+	hub := newHandoffTestHub()
+	hub.sessions[[2]string{"server", "chat"}] = proto.Session{MachineID: "server", SessionID: "chat", Assistant: true, Agent: "codex", Launcher: "codex", Status: proto.StatusIdle}
+	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+	const body = `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"summary"}`
+	post := func(request string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations/chat/new-segment", strings.NewReader(request)))
+		return w
+	}
+	check := func(phase string) {
+		t.Helper()
+		w := post(body)
+		var receipt map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt["phase"] != phase || receipt["operation_id"] != "rotate" {
+			t.Fatalf("want %s receipt, got %d %s", phase, w.Code, w.Body)
+		}
+	}
+	check("preparing")
+	op, err := store.ConversationSwitch(ctx, "server", "chat", "rotate")
+	if err != nil || op == nil {
+		t.Fatalf("initial operation: %+v, %v", op, err)
+	}
+	req := decodeSwitchReq(t, *op)
+	if req.PermissionMode != "" {
+		t.Fatalf("expected an omitted source permission mode, got %q", req.PermissionMode)
+	}
+	next := logwire.Segment{ID: "second", MachineID: "server", SessionID: "target", Engine: "codex", Launcher: req.Launcher, PermissionMode: "default"}
+	if err := store.PrepareConversationSegment(ctx, "server", "chat", "rotate", next, db.SegmentRoute{Runtime: req.Runtime, Channel: req.Channel}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ActivateConversationSegment(ctx, "server", "chat", "rotate", 1); err != nil {
+		t.Fatal(err)
+	}
+	check("active")
+	if ok, err := store.AcceptIdleConversationSwitch(ctx, "server", "chat", "rotate", 1); err != nil || !ok {
+		t.Fatalf("accept: %v, %v", ok, err)
+	}
+	check("accepted")
+	for _, changed := range []string{strings.Replace(body, "summary", "none", 1), strings.Replace(body, `epoch":1`, `epoch":2`, 1)} {
+		if w := post(changed); w.Code < 400 {
+			t.Fatalf("accepted changed intent: %s", changed)
+		}
+	}
+	c, err := store.LogicalConversation(ctx, "server", "chat")
+	if err != nil || c == nil || c.Epoch != 2 || len(c.Segments) != 2 || c.Switch != nil {
+		t.Fatalf("replayed rotation changed the conversation: %+v, %v", c, err)
 	}
 }
