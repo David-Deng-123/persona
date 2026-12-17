@@ -7,12 +7,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTodoListCacheRemoteSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var cache SessionSnapshots
+		now := time.Now()
+		cache.machines.Store("server", devicelist.New[map[string]proto.Session](func() time.Time { return now }))
 		var calls atomic.Int32
 		gate := make(chan struct{})
 		fetch := func(ctx context.Context, _ string) ([]proto.Session, map[string]bool, error) {
@@ -42,11 +45,11 @@ func TestTodoListCacheRemoteSnapshot(t *testing.T) {
 		if calls.Load() != 1 {
 			t.Fatal("snapshot missed")
 		}
+		now = now.Add(4 * time.Second)
+		read("first")
 		cache.Invalidate("server")
 		read("second")
 		cache.Invalidate("")
-		read("first")
-		time.Sleep(4 * time.Second)
 		read("first")
 		if calls.Load() != 4 {
 			t.Fatalf("after invalidations and expiry: %d calls", calls.Load())
