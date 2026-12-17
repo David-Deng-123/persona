@@ -172,6 +172,22 @@ describe("workspace", () => {
       expect(getPanel()).toEqual(next);
     });
 
+    it.each([task, { kind: "agent", mid: "m2", sid: "a1" } as const])("opens the $kind selected in Tasks under Chat and forgets the previous worker's Git", (panel) => {
+      openPanel(files);
+      openPanel(git, { push: true });
+      chooseTab(chat, "tasks", tasks);
+      openPanel(panel, { push: true });
+      expect(workspaceOf(chat)).toMatchObject({ active: "chat", subject: { mid: "m2", sid: "a1" } });
+      expect(getPanelHistory()).toEqual([]);
+      const next: Panel = { kind: "files", mid: "m2", sid: "a1", cwd: "/trip" };
+      chooseTab(chat, "files", next);
+      expect(getPanel()).toEqual(next);
+      chooseTab(chat, "tasks");
+      expect(getPanel()).toEqual(tasks);
+      chooseTab(chat, "chat");
+      expect(getPanel()).toEqual(panel);
+    });
+
     it("drops the old worker's stacks and falls back to Chat when the new worker has no directory", () => {
       openPanel(task);
       chooseTab(chat, "terminal", { kind: "terminal", mid: "m2", sid: "a1" });

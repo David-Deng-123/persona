@@ -264,7 +264,10 @@ function observe() {
     remember(m, home, [current]);
   } else {
     const at = shown?.indexOf(current) ?? -1;
-    if (at < 0 && (home === "terminal" || home === "screen" || (page.persona && home === "files")) && m.active !== home) {
+    // A Tasks row opens the worker's Chat so its Files and Terminal follow that worker too.
+    const fromTasks = page.persona && m.active === "tasks" && home === "chat";
+    const dedicated = home === "terminal" || home === "screen" || (page.persona && home === "files") || fromTasks;
+    if (at < 0 && dedicated && m.active !== home) {
       // a dedicated panel opened from inside another tab: that tab goes back to what it showed, this one to its own tab
       const stack = drain();
       m.stacks[m.active!] = stack.slice(0, -1);

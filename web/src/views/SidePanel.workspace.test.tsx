@@ -266,6 +266,13 @@ it("beside a Persona chat: Files follows the picker and Terminal appears on dema
     expect(tab("terminal").getAttribute("aria-selected")).toBe("false");
     act(() => tabs()[0]!.click());
     expect(getPanel()).toEqual({ kind: "conversation-tasks", mid: "hub", sid: "main", manager: "home" });
+    // Tasks opens a row by its todo ID alone. Resolve the worker before reusing any tab.
+    act(() => openPanel({ kind: "task", todo: "t1" }, { push: true }));
+    expect(tab("chat").getAttribute("aria-selected")).toBe("true");
+    expect(picker().dataset.workspaceSubject).toBe("m2/a1");
+    expect(tab("terminal")).toBeUndefined();
+    act(() => tab("files").click());
+    expect(getPanel()).toEqual({ kind: "files", mid: "m2", sid: "a1", cwd: "/trip/a1" });
   } finally {
     Object.assign(getState(), { assistant: null, todos: [] });
   }
