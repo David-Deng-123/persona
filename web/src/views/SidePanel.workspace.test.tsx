@@ -39,7 +39,8 @@ let root: Root;
 
 const render = (narrow?: boolean) => act(async () => {
   root.render(
-    <SidePanel deps={{ narrow, renderPanel: (p, { onClose }) => <div data-kind={p.kind}><PanelHeader icon="folder" title={p.kind} onClose={onClose} /></div> }} />,
+    // The stack suite covers browser Back. A pending jsdom history traversal can change the next test's route.
+    <SidePanel deps={{ narrow, closeOnBack: false, renderPanel: (p, { onClose }) => <div data-kind={p.kind}><PanelHeader icon="folder" title={p.kind} onClose={onClose} /></div> }} />,
   );
   // the tab row loads apart from the panel (views/WorkspaceRow.tsx)
   await import("./WorkspaceRow");
