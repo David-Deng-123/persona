@@ -66,7 +66,7 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
   const picked = usePickedLauncher(session ? conversationKey(session.machine_id, session.session_id) : "");
   const isMain = Boolean(session && assistant?.main === session.session_id);
   const supportsSegments = useStore((s) => hubHas(s.features, "assistant_new_segment"));
-  const canRotate = Boolean(supportsSegments && canCompact && assistant && session?.assistant && !isMain &&
+  const canRotate = Boolean(supportsSegments && assistant && session?.assistant && !isMain &&
     !isBackgroundSupervisor(assistant, session.session_id) && !session.archived && !session.guest && !session.pane_id);
   const segmentBusy = Boolean(session?.starting || session?.status === "working" || session?.status === "blocked" || session?.compaction?.state === "running");
   const mainScope = session ? JSON.stringify([session.machine_id, session.session_id, session.manager ?? "", isMain, canNewMain, canRotate]) : "";
@@ -95,10 +95,6 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
       canCompact, canClearMain: isMain && canClear, canNewMain: isMain && canNewMain,
       clearingMain: clearing, onNewMain: () => setNewMain(true),
     }, false),
-    ...(canRotate ? [{
-      key: "new-segment", label: t("assistant-assistantchat.segment_menu"), icon: "retry" as const,
-      disabled: segmentBusy, onSelect: () => { if (!segmentBusy) setSegmentEpoch(mainEpoch); },
-    }] : []),
     {
       key: "copyinfo",
       label: t("assistant-assistantchat.copy_info"),
@@ -116,7 +112,11 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
       <ConversationProjectDialog open={projectOpen} conversationId={session.session_id} onClose={() => setProjectOpen(false)} />
     </>
   );
-  return { items, dialogs };
+  const newSegment = canRotate ? {
+    disabled: segmentBusy,
+    open: () => { if (!segmentBusy) setSegmentEpoch(mainEpoch); },
+  } : undefined;
+  return { items, dialogs, newSegment };
 }
 
 // ── Compact context ─────────────────────────────────────

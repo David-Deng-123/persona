@@ -14,7 +14,6 @@
   "segment_summary_hint": "带上上一段的摘要和会话编号，方便接着聊。",
   "segment_none": "清空重开",
   "segment_none_hint": "从空白上下文开始，不带入之前的消息和摘要。",
-  "segment_start": "新开对话段",
   "segment_done": "新对话段已就绪",
   "segment_busy": "请等当前操作完成后再试。",
   "segment_unavailable": "当前对话暂时无法新开对话段。",

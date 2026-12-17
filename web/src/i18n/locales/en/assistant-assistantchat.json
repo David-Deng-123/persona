@@ -14,7 +14,6 @@
   "segment_summary_hint": "Bring a summary and a reference to the previous session.",
   "segment_none": "Start clean",
   "segment_none_hint": "Leave out earlier messages and summaries.",
-  "segment_start": "Start new segment",
   "segment_done": "New segment ready",
   "segment_busy": "Wait for the current activity to finish.",
   "segment_unavailable": "A new segment is unavailable for this conversation.",

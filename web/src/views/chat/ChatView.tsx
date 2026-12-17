@@ -124,6 +124,7 @@ import {
   CONVERSATION_DIRECTION_HANDOFF,
   CONVERSATION_CLEAR,
   CONVERSATION_COMPACT,
+  CONVERSATION_NEW_SEGMENT,
   CONVERSATION_COPY_SESSION_ID,
   CONVERSATION_DELETE,
   CONVERSATION_EXPORT,
@@ -5755,7 +5756,7 @@ export const Header = memo(function Header({
       checked: s.session_id === session?.session_id,
       onSelect: () => navigate({ name: "session", mid: s.machine_id, sid: s.session_id }),
     }));
-  const { items: assistantItems, dialogs: assistantDialogs } = useAssistantMenu(assistant ? session : undefined);
+  const { items: assistantItems, dialogs: assistantDialogs, newSegment } = useAssistantMenu(assistant ? session : undefined);
   const assistantKnowledgeItem = assistantItems.find((item) => item.key === "kb");
   const assistantArchiveItem = assistantItems.find((item) => item.key === "archive");
   const assistantCompactItem = assistantItems.find((item) => item.key === "compact");
@@ -5964,6 +5965,14 @@ export const Header = memo(function Header({
       onSelect: assistantCompactItem.onSelect,
     });
   }
+  if (newSegment) {
+    offeredHeaderActions.push({
+      id: CONVERSATION_NEW_SEGMENT,
+      menuKey: "new-segment",
+      disabled: newSegment.disabled,
+      onSelect: newSegment.open,
+    });
+  }
   if (clearAction) {
     offeredHeaderActions.push({
       id: CONVERSATION_CLEAR,
@@ -6085,8 +6094,6 @@ export const Header = memo(function Header({
     if (action.key === CONVERSATION_ARCHIVE && !assistant && session) return [];
     // Session delete keeps its danger row inside chatArchiveItems when placed in More.
     if (action.key === CONVERSATION_DELETE && session) return [];
-    // New segment follows Compact context in its existing overflow placement.
-    const segment = action.key === CONVERSATION_COMPACT ? assistantItems.find((item) => item.key === "new-segment") : undefined;
     return [{
       key: action.menuKey ?? action.key,
       label: action.menuLabel ?? action.label,
@@ -6096,7 +6103,7 @@ export const Header = memo(function Header({
       danger: action.danger,
       detail: action.detail,
       onSelect: action.onSelect,
-    }, ...(segment ? [segment] : [])];
+    }];
   });
 
   const menuLayout = agentMenuLayout.useModule(Boolean(session && menu.anchor));

@@ -17,7 +17,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
 }) {
   const { machine_id, session_id, manager } = session;
   const direction = useStore((s) => s.assistant?.leaders?.includes(session_id));
-  const [carry, setCarry] = useState<"summary" | "none">("summary");
+  const [carry, setCarry] = useState<"summary" | "none">();
   const [epoch, setEpoch] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -42,7 +42,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
     return () => request.abort();
   }, [machine_id, session_id, manager]);
 
-  async function start() {
+  async function confirm(mode: "summary" | "none") {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || !epoch || submitting.current || blocked) return;
     submitting.current = true;
@@ -50,10 +50,11 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
     setError("");
     const id = operation || uuid();
     setOperation(id);
+    setCarry(mode);
     try {
       await api(`${conversationAPIPath(session)}/new-segment`, {
         method: "POST", signal, headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
-        json: { machine_id, expected_epoch: epoch, operation_id: id, carry },
+        json: { machine_id, expected_epoch: epoch, operation_id: id, carry: mode },
       });
       await waitForConversationSwitch(session, id, signal, { manager });
       if (signal.aborted) return;
@@ -69,32 +70,26 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
 
   return (
     <Dialog open={open} title={t("assistant-assistantchat.segment_title")} onClose={() => !busy && onClose()}
-      footer={<>
-        <Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
-        <Button tone="primary" busy={busy} disabled={!epoch || blocked} onClick={() => void start()}>
-          {operation && !busy ? t("personaassistant.retry") : t("assistant-assistantchat.segment_start")}
-        </Button>
-      </>}>
-      <p className="text-[13px] leading-relaxed text-ink-2">
+      footer={<Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>}>
+      <p className="text-sm leading-relaxed text-ink-2">
         {direction ? t("assistant-assistantchat.segment_direction") : t("assistant-assistantchat.segment_body")}
       </p>
-      <fieldset disabled={Boolean(operation)} className="mt-3 space-y-1 rounded-control bg-inset p-1 shadow-hairline">
+      <div className="mt-4 space-y-4">
         {(["summary", "none"] as const).map((mode) => (
-          <label key={mode} className="flex cursor-pointer items-start gap-3 rounded-control px-3 py-2 hover:bg-hover">
-            <input type="radio" name="segment-carry" value={mode} checked={carry === mode}
-              onChange={() => setCarry(mode)} className="mt-1 accent-accent" />
-            <span>
-              <span className="block text-[13px] font-medium text-ink">
-                {mode === "summary" ? t("assistant-assistantchat.segment_summary") : t("assistant-assistantchat.segment_none")}
-              </span>
-              <span className="mt-0.5 block text-[12px] leading-relaxed text-ink-3">
-                {mode === "summary" ? t("assistant-assistantchat.segment_summary_hint") : t("assistant-assistantchat.segment_none_hint")}
-              </span>
-            </span>
-          </label>
+          <div key={mode}>
+            <Button tone={mode === "summary" ? "primary" : "secondary"} className="w-full"
+              busy={busy && carry === mode} disabled={!epoch || blocked || busy || Boolean(carry && carry !== mode)}
+              onClick={() => void confirm(mode)}>
+              {operation && !busy && carry === mode ? t("personaassistant.retry")
+                : mode === "summary" ? t("assistant-assistantchat.segment_summary") : t("assistant-assistantchat.segment_none")}
+            </Button>
+            <p className="mt-1 text-center text-xs leading-relaxed text-ink-3">
+              {mode === "summary" ? t("assistant-assistantchat.segment_summary_hint") : t("assistant-assistantchat.segment_none_hint")}
+            </p>
+          </div>
         ))}
-      </fieldset>
-      {(error || (blocked && !busy)) && <p role="alert" className="mt-3 text-[13px] text-danger">{error || t("assistant-assistantchat.segment_busy")}</p>}
+      </div>
+      {(error || (blocked && !busy)) && <p role="alert" className="mt-3 text-sm text-danger">{error || t("assistant-assistantchat.segment_busy")}</p>}
     </Dialog>
   );
 }
