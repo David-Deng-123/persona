@@ -28,6 +28,7 @@ import { collaborationRolesEnabled } from "./chat/chat-context";
 import { AssistantModelPill } from "./chat/ModelPill";
 import { PersonaAvatar, usePersona } from "./assistant/Persona";
 import { ChatOnlyNote, FailureCard, ReadinessCard, useReadinessGate } from "./assistant/Readiness";
+import { usePhoneNavMode } from "../lib/phone-nav";
 import { ShellHeaderSlots, ShellSwitch } from "./ShellSwitch";
 import { OverlayBoundary } from "./LazyOverlay";
 import { useComposerAction } from "../core/ChatSlots";
@@ -146,6 +147,7 @@ function useLinkText(key: string | null) {
 }
 
 export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { sid?: string; fresh?: boolean; routed?: RoutedConversation; at?: string; onToggleSidebar: () => void }) {
+  const phoneNav = usePhoneNavMode();
   const assistant = useStore((s) => s.assistant);
   const assistantError = useStore((s) => s.assistantError);
   const loaded = useStore((s) => s.loaded);
@@ -241,7 +243,7 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
       return <Centered><Loading /></Centered>;
     }
     // the main conversation is the phone's assistant page: "Assistant | Agents" in its top bar (ChatView's `topCenter`, narrow only)
-    const topCenter = id === main ? <ShellSwitch page="assistant" /> : undefined;
+    const topCenter = id === main && phoneNav === "switch" ? <ShellSwitch page="assistant" /> : undefined;
     // Every assistant conversation shares the multi-session cache (main, pinned, direction and recent); only the main
     // conversation also mirrors its page into localStorage for the first-screen early read.
     const cache = scope ? { scope, manager, main: id === main } : undefined;
@@ -288,6 +290,7 @@ function Centered({ children }: { children: React.ReactNode }) {
 function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?: boolean; onToggleSidebar: () => void }) {
   const assistant = useStore((s) => s.assistant);
   const manager = useShownManager();
+  const phoneNav = usePhoneNavMode();
   const selectedLauncher = usePickedLauncher(NEW_CONVERSATION);
   const collaborationRoles = collaborationRolesEnabled(assistant, manager);
   const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, directions: manager || true, repositories: manager, roles: collaborationRoles ? manager || true : undefined,
@@ -411,7 +414,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           siblings={NO_SESSIONS}
           onToggleSidebar={onToggleSidebar}
           onInterrupt={noop}
-          topCenter={main ? <ShellSwitch page="assistant" /> : undefined}
+          topCenter={main && phoneNav === "switch" ? <ShellSwitch page="assistant" /> : undefined}
           actions={main ? <StartSessionButton compact /> : undefined}
         />
       ) : (
