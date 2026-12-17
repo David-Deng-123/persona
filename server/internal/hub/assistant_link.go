@@ -727,6 +727,9 @@ func busCodedError(err error) error {
 // managerHelloFor builds manager.hello's answer for manager id with its placement and per-manager effective push grading.
 func (h *Hub) managerHelloFor(ctx context.Context, id string) assistantwire.Hello {
 	hello := h.placedFor(assistantLink{h}.helloBase(), id)
+	if id == h.uiPlacementsOwner() {
+		hello.UIPlacementsOwner = h.publicUIPlacementOwner()
+	}
 	hello.QuietPush, hello.PushGradingCards, hello.PushGrading = h.pushGradingForHello(ctx, id)
 	hello.AssistantName = h.assistantNameFor(ctx, id)
 	return hello
