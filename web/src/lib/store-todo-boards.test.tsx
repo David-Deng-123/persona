@@ -268,14 +268,14 @@ it("refreshes the assistant and invalidates the list when settings change in ano
   enabled = false;
   Socket.latest.push({ type: "assistant_settings", manager: "assistant" });
   await vi.waitFor(() => {
-    expect(getState().assistant?.todos_v2).toBe(false);
+    expect(getState().assistant).toMatchObject({ todos_v2: false });
     expect(getState().todoBoard).toBeNull();
   });
   held.resolve(old);
   expect(await stale).toBe(false);
   expect(changed).toHaveBeenCalledOnce();
   expect(sent).toEqual([null, null]);
-  expect(getState().assistant?.todos_v2).toBe(false);
+  expect(getState().assistant).toMatchObject({ todos_v2: false });
   unsubscribe();
 });
 
