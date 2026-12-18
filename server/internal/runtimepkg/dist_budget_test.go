@@ -723,7 +723,9 @@ func TestDistBudget(t *testing.T) {
 	// review/keyless markers only when the Node's persisted write-boundary record proves off;
 	// orchestrator overrides and active/unknown boundaries stay review-gated. The runtime.js state
 	// machine grows the packed tree 526,290 B -> 526,882 B (exact measured ceiling, Go 1.27.1).
-	const budget = 526_882
+	// Antigravity verifies transcoded JPEG receipts and tracks shifted dispatches (#34999).
+	// Main measured 526,883 B, one byte over the prior ceiling. This adds 188 B (Go 1.27.1).
+	const budget = 527_071
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
