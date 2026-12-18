@@ -1775,51 +1775,30 @@ function legacyFindContextBlocks(s){if(typeof s!="string"||!s.includes("-context
 
 function legacyStripSnapshotBlocks(text){const s=text.replace(AGY_LEGACY_VIEW_ERRORS_RE,""),blocks=legacyFindContextBlocks(s);if(!blocks.length)return s;let out="",prev=0,changed=!1;for(const b of blocks)if(!b.attrs.trim()&&b.name===b.closeName){changed=!0,out+=s.slice(prev,b.start);let end=b.end;for(;end<s.length&&AGY_SPACE_CHAR_RE.test(s[end]);)end++;prev=end}return changed?out+s.slice(prev):s}
 
-// Ignore old references inside a handoff. Older exports put the pair first.
-function stripVirtualSnapshotRefs(body) {
-  if (body.endsWith(AGY_VIRTUAL_SNAPSHOT_REFS)) return body.slice(0, -AGY_VIRTUAL_SNAPSHOT_REFS.length);
-  if (body.startsWith(AGY_VIRTUAL_SNAPSHOT_REFS)) return body.slice(AGY_VIRTUAL_SNAPSHOT_REFS.length);
-  return body;
-}
-
-function legacyCleanUserText(raw) {
-  const inner = extractUserRequest(raw);
-  let body = inner ?? raw;
-  let prev;
-  do {
-    prev = body;
-    body = stripLeadingSnapshotEnds(legacyStripSnapshotBlocks(stripLeadingSnapshotEnds(
-      legacyStripContextResources(body).replace(AGY_LEGACY_TRAILING_VIEW_ERRORS, ""),
-    )));
-  } while (body !== prev);
-  if (inner !== null) body = stripVirtualSnapshotRefs(body);
-  body = body.trim();
-  if (inner !== null && inner.endsWith("/compact") &&
-      (inner.slice(0, -8).includes("/compact") || AGY_TRUNCATED_RE.test(inner))) {
-    body = stripPhantomCompactTail(body, false);
-  }
-  return body;
-}
-
 function cleanUserText(raw, opts) {
   if (typeof raw !== "string") return "";
-  if (opts && typeof opts === "object" && opts.legacyCompat === true) return legacyCleanUserText(raw);
+  const legacy = opts?.legacyCompat === true;
   const inner = extractUserRequest(raw);
-  const allowFused = !(opts && typeof opts === "object" && opts.allowFusedTrailing === false);
   const phantomCompact = inner !== null && inner.endsWith("/compact") &&
     (inner.slice(0, -8).includes("/compact") || AGY_TRUNCATED_RE.test(inner));
   let body = inner ?? raw;
   let prev;
   do {
     prev = body;
-    body = stripLeadingSnapshotEnds(stripSnapshotBlocks(stripLeadingSnapshotEnds(
-      agyStripContextResources(body, inner !== null && allowFused, phantomCompact),
-    )));
+    body = legacy
+      ? legacyStripContextResources(body).replace(AGY_LEGACY_TRAILING_VIEW_ERRORS, "")
+      : agyStripContextResources(body, inner !== null && opts?.allowFusedTrailing !== false, phantomCompact);
+    body = stripLeadingSnapshotEnds(body);
+    body = stripLeadingSnapshotEnds(legacy ? legacyStripSnapshotBlocks(body) : stripSnapshotBlocks(body));
   } while (body !== prev);
-  if (inner !== null) body = stripVirtualSnapshotRefs(body);
+  // Ignore old references inside a handoff. Older exports put the pair first.
+  if (inner !== null) {
+    const refs = AGY_VIRTUAL_SNAPSHOT_REFS;
+    if (body.endsWith(refs)) body = body.slice(0, -refs.length);
+    else if (body.startsWith(refs)) body = body.slice(refs.length);
+  }
   body = body.trim();
-  if (phantomCompact) body = stripPhantomCompactTail(body, true);
-  return body;
+  return phantomCompact ? stripPhantomCompactTail(body, !legacy) : body;
 }
 export{HUGE_TRANSCRIPT_READ_BYTES,SAMPLED_VERIFY_MIN_BYTES,isUpdateStepsTool,hasExternalOutput,LABEL,LIVE_TOOL_USE_ID,MAX_TRANSCRIPT_CACHE_BYTES,PREFIX,RUNTIME,abortErr,agyModeToPersona,beginHighWork,captureTranscriptCursor,cleanAssistantText,cleanGenericOutput,cleanUserText,clearCheckpointIndexes,clearExtOutputSizeCache,clearItemsStateCache,clearPagingBrain,completedReply,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,getCachedTranscriptSteps,getCheckpointIndex,getTranscriptRawCheckpoints,hasCachedItems,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,insertTurnDuration,isCompactCommand,isObservedWake,itemWeight,itemsStateCacheStats,lookupCachedItem,makeWorkCtrl,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,mapToolCall,mapToolInput,mapToolName,markImmutableSteps,modelWork,nativeWorking,normalizePriority,personaModeToAgy,pinPagingBrain,promoteWorkCtrl,protectActiveTranscript,protectBrainDir,readCheckpointSliceAsync,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,readTranscriptSteps,releaseColdTranscriptCaches,rememberObservedWake,saveCheckpointIndex,setSampledVerifyMinBytes,captureStepIds,stepWeight,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,toAgyId,toPersonaId,touchTranscriptRevision,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptStatus,transcriptVersion,verifiedTranscriptVersion,workspacePathOf};
 
