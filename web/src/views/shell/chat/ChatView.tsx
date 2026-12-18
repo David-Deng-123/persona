@@ -706,7 +706,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // A conversation's hand-off strip wins over the Inbox item's when both are present; null keeps it hidden after ✕.
   const [cameFrom, setCameFrom] = useState<HandoffFrom | null | undefined>(() => (backPage ? handoffFrom() : undefined));
   // the main conversation, with a hub that clears its context in place: /clear in its command list (#5095)
-  const clears = useStore((s) => Boolean(assistant) && s.assistant?.main === sid && hubHas(s.features, CLEAR_MAIN_FEATURE));
+  const clearsMain = useStore((s) => Boolean(assistant) && s.assistant?.main === sid && hubHas(s.features, CLEAR_MAIN_FEATURE));
   // an archived agent (lib/agent-archives.ts) is not in the lists: its chat says so and offers Restore
   const archivedHere = useArchived(mid, sid);
   // its manager offline (several managers): nothing can be sent, wherever it was opened from; the page's own word first
@@ -840,6 +840,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const isDirectionLeader = Boolean(assistant && !isMain && assistantInfo?.leaders?.includes(sid));
   const freshSession = Boolean(assistant && !embedded && !chrome && !readOnlySession && !isMain &&
     hubHas(hubFeatures, "assistant_new_segment") && canStartFreshSession(assistantInfo, session));
+  const clears = clearsMain ? "main" : freshSession ? "fresh" : undefined;
   const freshAction = useRef<ReturnType<typeof useAssistantMenu>["newSegment"]>(undefined);
   const directionClearEligible = useStore((s) => Boolean(isDirectionLeader && !freshSession && !embedded && !chrome && session &&
     !s.readOnlySession && hubHas(s.features, DIRECTION_CLEAR_FEATURE)));
@@ -2733,8 +2734,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // /clear in the main conversation clears its context in place, it is not words for Persona (#5095); an edit of the
     // last message stays an edit (its rewind already ran)
     if (!out.edit && isClearCommand(out.text, out.images.length)) {
-      if (clears) return clearMainContext(sid);
-      if (freshSession) {
+      if (clears === "main") return clearMainContext(sid);
+      if (clears === "fresh") {
         if (!freshAction.current || freshAction.current.disabled) {
           toast(t("assistant-assistantchat.segment_busy"), "error");
           return false;
@@ -4454,11 +4455,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         const agent = agentCommands(AGENT_COMMANDS, session, hubFeatures, clearTarget);
         return [...side, ...agent.filter((c) => !(embedded && c.text === WORKFLOWS_COMMAND))];
       }
-      const clear = freshSession ? [{ word: "/clear", text: "/clear", desc: t("assistant-assistantchat.segment_menu") }]
-        : clears || directionClear.available ? mainCommands() : [];
+      const clear = clears || directionClear.available
+        ? mainCommands(clears === "fresh" ? t("assistant-assistantchat.segment_menu") : undefined) : [];
       return [...side, ...clear, ...(session ? [permissionsCommand()] : [])];
     },
-    [assistant, clears, freshSession, directionClear.available, session, hubFeatures, clearTarget, embedded, canSideQuestion],
+    [assistant, clears, directionClear.available, session, hubFeatures, clearTarget, embedded, canSideQuestion],
   );
   // the permission picker after the + (#5324), where the mode can be switched: a Persona conversation whatever its state
   // (the hub applies it, #2416), an agent with modes while it runs; Plan mode is the + panel's check row. An agent that
@@ -4735,7 +4736,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Its background or subagent detail takes the side panel's space, rather than squeezing the mounted overview and losing its place.
   const overviewDetail = panelDrawn && (backgroundPanelOf(panel, mid, sid)?.from === "overview" || subagentPanel?.from === "overview");
   const isAssistant = Boolean(assistant || session?.assistant);
-  const composerDisabled = Boolean(offlineLine) || Boolean(section?.pending) || sessionClearing || (!noRow && !hydrating && !sessionCan(session, "send"));
+  const composerDisabled = Boolean(offlineLine) || sessionClearing || (!noRow && !hydrating && !sessionCan(session, "send"));
   const childChat = embedded || session?.is_subagent || Boolean(embeddedSub);
   // The work browser can lack a terminal view even when the node advertises in-place Resume.
   const readOnlyContinue = !childChat && !isAssistant && !readOnlySession && !offlineLine && !refusedNoRow && !waitsFirst &&
@@ -4751,7 +4752,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (notFound || !mid || !sid) return;
     return registerChatActions(mid, sid, { actions, onAddCommentImages: commentImagePicker });
   }, [notFound, mid, sid, actions, commentImagePicker]);
-  const composerBlocked = gate.blocked ?? noRowBlock;
+  const composerBlocked = gate.blocked ?? noRowBlock ?? (section?.pending ? { label: t("assistant-assistantchat.segment_starting") } : undefined);
   const showFollowUpToggle = canSteer && (isAssistantMode || Boolean(session && agentQueuesFollowUp(session))) &&
     interjectAvailable && !readOnlySession && !composerDisabled && !composerBlocked;
   const followUpMode = useMemo(
@@ -4874,7 +4875,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         title={title}
         direction={directionName !== undefined && !isMain && !notFound}
         freshAction={freshAction}
-        directionClear={directionClear.available || directionClear.busy ? directionClear : undefined}
+        directionClear={directionClearEligible && (directionClear.available || directionClear.busy) ? directionClear : undefined}
         sessionClear={sessionClearAvailable || sessionClearing ? { busy: sessionClearing, clear: () => runSessionClear(true) } : undefined}
         machineName={machineName}
         assistant={assistant}
@@ -5024,16 +5025,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           <div data-chat-content className="mx-auto flex w-full max-w-(--chat-stream-max) flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
             {sectionScope && <Suspense fallback={null}>
               <AutoFreshSegmentNotice mid={mid} sid={sid} manager={skillManager} scope={sectionScope} history={live.history}
-                tailSeq={tr.items.at(-1)?.seq ?? 0} onSection={setAutoFreshSection} />
+                tailSeq={tr.items.at(-1)?.seq ?? 0} onSection={setAutoFreshSection}
+                expanded={foldKey ? !collapsed : undefined}
+                onToggleExpanded={() => setExpandedSession(collapsed ? foldKey : undefined)} />
             </Suspense>}
-            {foldKey && (
-              <button type="button" aria-expanded={!collapsed}
-                onClick={() => setExpandedSession(collapsed ? foldKey : undefined)}
-                className="flex min-h-11 w-full items-center gap-2 rounded-control bg-inset px-3 py-2 text-sm text-ink-2 hover:text-ink">
-                <Icon name={collapsed ? "chevronRight" : "chevron"} size={16} />
-                {t("assistant-assistantchat.segment_earlier")}
-              </button>
-            )}
             {session?.start_error && (session.start_error_code ? (
               // a refusal with a code (#1642): the hub's whole sentence in the user's language, its remedy last, under a title
               <div role="alert" data-testid="start-error-coded" className="rounded-control bg-inset px-3 py-2 text-[13px]">
@@ -5050,12 +5045,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 <Loading label={t("chat-chatview.loading_earlier")} />
               </div>
             )}
-            {!collapsed && !detached && live.firstRead && !live.replacing && live.clearFloorSeq !== undefined && !live.beforeClear && !earlier.hasMore && (
-              <Suspense fallback={null}>
-                <TranscriptWindowPager direction="before" loading={live.loadingEarlier} disabled={live.loading}
-                  label={t("assistant-assistantchat.direction_show_earlier")}
-                  onClick={() => void loadWithScrollAnchor(() => live.loadEarlier({ beforeClear: true, waitForRetry: true }))} />
-              </Suspense>
+            {!detached && live.firstRead && !live.replacing && live.clearFloorSeq !== undefined && !live.beforeClear && !earlier.hasMore && (
+              <div hidden={collapsed}>
+                <Suspense fallback={null}>
+                  <TranscriptWindowPager direction="before" loading={live.loadingEarlier} disabled={live.loading}
+                    label={t("assistant-assistantchat.direction_show_earlier")}
+                    onClick={() => void loadWithScrollAnchor(() => live.loadEarlier({ beforeClear: true, waitForRetry: true }))} />
+                </Suspense>
+              </div>
             )}
             {detached && earlier.hasMore && (
               <Suspense fallback={null}>
@@ -6253,7 +6250,7 @@ export const Header = memo(function Header({
       onSelect: newSegment.open,
     });
   }
-  if (clearAction && !newSegment) {
+  if (clearAction) {
     offeredHeaderActions.push({
       id: CONVERSATION_CLEAR,
       menuKey: "clear",

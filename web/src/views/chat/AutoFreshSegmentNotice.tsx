@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
@@ -152,9 +153,11 @@ export function watchAutoFreshSegment({ mid, sid, manager, scope, tail }: {
   refresh();
 }
 
-export function AutoFreshSegmentNotice({ mid, sid, manager, scope, history, tailSeq, onSection }: {
+export function AutoFreshSegmentNotice({ mid, sid, manager, scope, history, tailSeq, onSection, expanded, onToggleExpanded }: {
   mid: string; sid: string; manager?: string; scope: string; history?: string; tailSeq: number;
   onSection: (section?: AutoFreshSection) => void;
+  expanded?: boolean;
+  onToggleExpanded: () => void;
 }) {
   const tail = useRef(tailSeq);
   tail.current = tailSeq;
@@ -163,5 +166,12 @@ export function AutoFreshSegmentNotice({ mid, sid, manager, scope, history, tail
     watchAutoFreshSegment({ mid, sid, manager, scope, tail: () => tail.current }, controller.signal, onSection);
     return () => controller.abort();
   }, [mid, sid, manager, scope, history, onSection]);
-  return null;
+  if (expanded === undefined) return null;
+  return (
+    <button type="button" aria-expanded={expanded} onClick={onToggleExpanded}
+      className="flex min-h-11 w-full items-center gap-2 rounded-control bg-inset px-3 py-2 text-sm text-ink-2 hover:text-ink">
+      <Icon name={expanded ? "chevron" : "chevronRight"} size={16} />
+      {t("assistant-assistantchat.segment_earlier")}
+    </button>
+  );
 }

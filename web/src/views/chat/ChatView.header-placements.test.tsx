@@ -848,9 +848,8 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
       features: [COMPACT_FEATURE, "assistant_direction_clear", "assistant_new_segment"],
     });
     managed.value = makeSnapshot();
-    act(() => root.render(<Header session={assistantSession} title={assistantSession.title} machineName="Hub" siblings={[]}
-      assistant direction={direction} directionClear={direction ? { busy: false, clear: async () => true } : undefined}
-      onInterrupt={() => {}} />));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ enabled: true, epoch: 2, direction_clear: true })));
+    act(() => root.render(<ChatView mid="hub" sid={assistantSession.session_id} assistant inPage />));
     await flush();
     await openMoreMenu();
     act(() => menuRows().find((row) => row.textContent === t("assistant-assistantchat.context_menu"))!.click());
