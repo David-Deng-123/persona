@@ -152,21 +152,9 @@ func (s *Service) logicalSwitchRoutes() {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
 			}
-			if active, ok := c.Active(); ok && active.Ordinal > max(1, c.ClearFloorOrdinal) {
-				if history, ok := st.(interface {
-					FreshSessionBoundaries(context.Context, string, string, int, int) ([]db.FreshSessionBoundary, error)
-				}); ok {
-					boundaries, err := history.FreshSessionBoundaries(ctx, machine, id, c.ClearFloorOrdinal, active.Ordinal)
-					if err != nil {
-						apierr.Call(w, err)
-						return
-					}
-					view["fresh_sessions"] = boundaries
-				}
-			}
-			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
-				view["last_auto_fresh_segment"] = segment.Ordinal
-				view["last_auto_fresh_segment_after_seq"] = segment.Offset
+			if err := s.autoFresh().AddSessionBoundaries(ctx, c, view); err != nil {
+				apierr.Call(w, err)
+				return
 			}
 		}
 		apierr.WriteJSON(w, view)
@@ -1630,15 +1618,17 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 
 func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string, carry assistantwire.SegmentCarry) (mainHandoff, error) {
 	var h mainHandoff
+	readSource := func(a logwire.Segment, referenceOnly bool) string {
+		var source mainHandoff
+		if err := s.logicalHistory().ReadHandoffSource(ctx, a, target, referenceOnly, &source); err != nil {
+			source = mainHandoff{}
+		}
+		h.setPreviousSession(a, target, source)
+		return source.Summary
+	}
 	if carry == assistantwire.SegmentCarryReference {
-		// Ask only for the local transcript location. Older nodes may return more, so copy only the reference.
-		if a, ok := c.Active(); ok && a.MachineID == target {
-			var source mainHandoff
-			params := map[string]any{"session_id": a.SessionID, "reference_only": true}
-			if err := s.logicalHistory().PhysicalCall(withLiveHistoryRead(ctx), target, DeviceAssistantHandoff, params, &source); err != nil {
-				source = mainHandoff{}
-			}
-			h.setPreviousSession(a, target, source)
+		if a, ok := c.Active(); ok {
+			readSource(a, true)
 		}
 		h.SummarySource = proto.HandoffSummaryNone
 		return h, nil
@@ -1696,25 +1686,10 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 		}
 
-		// A cached summary needs only the local reference. Otherwise fetch both in the existing live read.
-		local := a.MachineID != "" && a.MachineID == target
-		if h.Summary == "" || local {
-			params := map[string]any{"session_id": a.SessionID}
+		if summary := readSource(a, h.Summary != ""); h.Summary == "" {
+			h.Summary = segmentrotate.SanitizeText(summary)
 			if h.Summary != "" {
-				params["reference_only"] = true
-			} else if local {
-				params["include_reference"] = true
-			}
-			var source mainHandoff
-			if err := s.logicalHistory().PhysicalCall(withLiveHistoryRead(ctx), a.MachineID, DeviceAssistantHandoff, params, &source); err != nil {
-				source = mainHandoff{}
-			}
-			h.setPreviousSession(a, target, source)
-			if h.Summary == "" {
-				if clean := segmentrotate.SanitizeText(source.Summary); clean != "" {
-					h.Summary = clean
-					h.SummarySource = proto.HandoffSummaryRuntime
-				}
+				h.SummarySource = proto.HandoffSummaryRuntime
 			}
 		}
 		if h.Summary != "" {
