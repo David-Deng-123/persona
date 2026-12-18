@@ -1622,7 +1622,7 @@ function agyStripContextResources(text, allowFusedTrailing = false, allowTrailin
     for (;;) {
       AGY_WS_Y.lastIndex = p;
       p += AGY_WS_Y.exec(text)[0].length;
-      if (p >= text.length) { result = true; break; }
+      if (p >= text.length || (allowFusedTrailing && text.slice(p) === AGY_VIRTUAL_SNAPSHOT_REFS)) { result = true; break; }
       const cached = memo.get(p);
       if (cached !== undefined) { result = cached; break; }
       visited.push(p);
@@ -1775,9 +1775,16 @@ function legacyFindContextBlocks(s){if(typeof s!="string"||!s.includes("-context
 
 function legacyStripSnapshotBlocks(text){const s=text.replace(AGY_LEGACY_VIEW_ERRORS_RE,""),blocks=legacyFindContextBlocks(s);if(!blocks.length)return s;let out="",prev=0,changed=!1;for(const b of blocks)if(!b.attrs.trim()&&b.name===b.closeName){changed=!0,out+=s.slice(prev,b.start);let end=b.end;for(;end<s.length&&AGY_SPACE_CHAR_RE.test(s[end]);)end++;prev=end}return changed?out+s.slice(prev):s}
 
+// Ignore old references inside a handoff. Older exports put the pair first.
+function stripVirtualSnapshotRefs(body) {
+  if (body.endsWith(AGY_VIRTUAL_SNAPSHOT_REFS)) return body.slice(0, -AGY_VIRTUAL_SNAPSHOT_REFS.length);
+  if (body.startsWith(AGY_VIRTUAL_SNAPSHOT_REFS)) return body.slice(AGY_VIRTUAL_SNAPSHOT_REFS.length);
+  return body;
+}
+
 function legacyCleanUserText(raw) {
   const inner = extractUserRequest(raw);
-  let body = inner !== null ? inner.replace(AGY_VIRTUAL_SNAPSHOT_REFS, "") : raw;
+  let body = inner ?? raw;
   let prev;
   do {
     prev = body;
@@ -1785,6 +1792,7 @@ function legacyCleanUserText(raw) {
       legacyStripContextResources(body).replace(AGY_LEGACY_TRAILING_VIEW_ERRORS, ""),
     )));
   } while (body !== prev);
+  if (inner !== null) body = stripVirtualSnapshotRefs(body);
   body = body.trim();
   if (inner !== null && inner.endsWith("/compact") &&
       (inner.slice(0, -8).includes("/compact") || AGY_TRUNCATED_RE.test(inner))) {
@@ -1800,8 +1808,7 @@ function cleanUserText(raw, opts) {
   const allowFused = !(opts && typeof opts === "object" && opts.allowFusedTrailing === false);
   const phantomCompact = inner !== null && inner.endsWith("/compact") &&
     (inner.slice(0, -8).includes("/compact") || AGY_TRUNCATED_RE.test(inner));
-  // Remove only the companion's paired editor buffer mentions inside USER_REQUEST, preserving ordinary file references.
-  let body = inner !== null ? inner.replace(AGY_VIRTUAL_SNAPSHOT_REFS, "") : raw;
+  let body = inner ?? raw;
   let prev;
   do {
     prev = body;
@@ -1809,6 +1816,7 @@ function cleanUserText(raw, opts) {
       agyStripContextResources(body, inner !== null && allowFused, phantomCompact),
     )));
   } while (body !== prev);
+  if (inner !== null) body = stripVirtualSnapshotRefs(body);
   body = body.trim();
   if (phantomCompact) body = stripPhantomCompactTail(body, true);
   return body;
