@@ -1,6 +1,6 @@
 // Loaded when a sidebar conversation menu opens; the first screen does not carry its delete and arrange controls (#12017).
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
+import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
 import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
@@ -625,10 +625,9 @@ function ConversationRowMenuBody({
     },
   };
 
-  const sideChat = useStore((st) => Boolean(!main && !builtIn && !hasCustomItems && s.assistant &&
-    st.assistant && st.assistant.main !== s.session_id && st.assistant.background_supervisor !== s.session_id &&
-    (!s.manager || !st.assistant.manager || s.manager === st.assistant.manager) &&
-    !st.readOnlySession && !s.archived && !s.deleted && !s.guest && !s.pane_id && !s.read_only_reason));
+  const sideChat = useStore((st) => Boolean(!main && !builtIn && !hasCustomItems &&
+    canStartFreshSession(st.assistant, s) && !st.readOnlySession && !s.deleted && !s.read_only_reason &&
+    (!s.manager || !st.assistant?.manager || s.manager === st.assistant.manager)));
   const assistantMenu = useAssistantMenu(sideChat ? s : undefined, {
     scope: effectiveEpoch,
     onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
