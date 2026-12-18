@@ -49,7 +49,7 @@ function ChatHeaderActionItem({ action }: { action: ChatHeaderAction }) {
           className={cx(
             "pointer-events-none invisible absolute top-full right-0 z-30 mt-1 w-max max-w-60 wrap-anywhere rounded-control border border-tooltip-border bg-tooltip-bg px-2.5 py-1.5 text-xs leading-snug whitespace-normal text-tooltip-fg shadow-overlay",
             "translate-x-[max(0%,100%_-_var(--header-right,100%))]",
-            "transition-[visibility] duration-0 peer-hover/header:visible peer-hover/header:delay-300 peer-focus-visible/header:visible peer-focus-visible/header:delay-0",
+            "transition-[visibility] duration-0 peer-hover/header:visible peer-hover/header:delay-300 peer-focus-visible/header:visible peer-focus-visible/header:transition-none",
             labeled && "@min-[680px]:hidden",
           )}
         >

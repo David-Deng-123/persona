@@ -153,7 +153,7 @@ it("gives pinned icons one delayed hover hint and immediate keyboard feedback wi
     expect(hint.classList).toContain("pointer-events-none");
     expect(hint.classList).toContain("peer-hover/header:delay-300");
     expect(hint.classList).toContain("peer-focus-visible/header:visible");
-    expect(hint.classList).toContain("peer-focus-visible/header:delay-0");
+    expect(hint.classList).toContain("peer-focus-visible/header:transition-none");
     return hint.textContent;
   });
   expect(hints).toEqual(["Clear history", t("chat-chatview.files"), "Needs you", t("chat-chatview.session_overview")]);
