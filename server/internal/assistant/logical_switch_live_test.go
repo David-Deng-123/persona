@@ -305,7 +305,10 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 			t.Fatalf("notes in effect before the switch: %v", got)
 		}
 		mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
-		f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
+		f.answerNode(DeviceAssistantHandoff, func(_ string, raw json.RawMessage) (any, error) {
+			if carry == assistantwire.SegmentCarryReference && !strings.Contains(string(raw), `"reference_only":true`) {
+				t.Errorf("unexpected history read: %s", raw)
+			}
 			if carry == assistantwire.SegmentCarryNone {
 				t.Error("clean run read previous messages")
 			}
@@ -321,7 +324,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		return s, f, d, c
 	}
 
-	for _, carry := range []assistantwire.SegmentCarry{assistantwire.SegmentCarrySummary, assistantwire.SegmentCarryNone} {
+	for _, carry := range []assistantwire.SegmentCarry{assistantwire.SegmentCarryReference, assistantwire.SegmentCarrySummary, assistantwire.SegmentCarryNone} {
 		t.Run(string(carry), func(t *testing.T) {
 			s, f, d, c := setup(t, carry)
 			ctx := t.Context()
@@ -353,7 +356,8 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 				}
 				text := p["text"].(string)
 				wantSummary := carry == assistantwire.SegmentCarrySummary && len(policies) == 0
-				if strings.Contains(text, "saved summary") != wantSummary || strings.Contains(text, "previous-thread") != wantSummary || (!wantSummary && text != "first" && text != "second") {
+				wantReference := carry != assistantwire.SegmentCarryNone && len(policies) == 0
+				if strings.Contains(text, "saved summary") != wantSummary || strings.Contains(text, "previous-thread") != wantReference || (!wantReference && text != "first" && text != "second") {
 					t.Fatalf("unexpected handoff: %s", text)
 				}
 				policies = append(policies, p["supervision_instructions"].(string))

@@ -145,12 +145,24 @@ func (s *Service) logicalSwitchRoutes() {
 			}
 		}
 		enabled := s.segmentsEnabled(ctx)
-		view := map[string]any{"enabled": enabled, "epoch": epoch, "switch": operation,
+		view := map[string]any{"enabled": enabled, "reference_carry": enabled, "epoch": epoch, "switch": operation,
 			"supervision_required": role, "blocked_input": s.logicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.directionClearEligible(ctx, id) && s.supportsDirectionClear(physicalMachine)}
 		if enabled && c != nil {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
+			}
+			if active, ok := c.Active(); ok && active.Ordinal > max(1, c.ClearFloorOrdinal) {
+				if history, ok := st.(interface {
+					FreshSessionBoundaries(context.Context, string, string, int, int) ([]db.FreshSessionBoundary, error)
+				}); ok {
+					boundaries, err := history.FreshSessionBoundaries(ctx, machine, id, c.ClearFloorOrdinal, active.Ordinal)
+					if err != nil {
+						apierr.Call(w, err)
+						return
+					}
+					view["fresh_sessions"] = boundaries
+				}
 			}
 			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
 				view["last_auto_fresh_segment"] = segment.Ordinal
@@ -888,7 +900,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				}
 			}
 			if len(handoff) == 0 {
-				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID)
+				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID, p.Carry)
 				if err != nil {
 					return err
 				}
@@ -1616,8 +1628,21 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 	h.TranscriptPath = source.TranscriptPath
 }
 
-func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string) (mainHandoff, error) {
+func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string, carry assistantwire.SegmentCarry) (mainHandoff, error) {
 	var h mainHandoff
+	if carry == assistantwire.SegmentCarryReference {
+		// Ask only for the local transcript location. Older nodes may return more, so copy only the reference.
+		if a, ok := c.Active(); ok && a.MachineID == target {
+			var source mainHandoff
+			params := map[string]any{"session_id": a.SessionID, "reference_only": true}
+			if err := s.logicalHistory().PhysicalCall(withLiveHistoryRead(ctx), target, DeviceAssistantHandoff, params, &source); err != nil {
+				source = mainHandoff{}
+			}
+			h.setPreviousSession(a, target, source)
+		}
+		h.SummarySource = proto.HandoffSummaryNone
+		return h, nil
+	}
 	raw, err := s.logicalHistory().Call(ctx, st, c, DeviceAssistantHandoff, json.RawMessage(`{}`))
 	if err != nil {
 		// When the active source machine is offline and Postgres has no covered page yet,
