@@ -289,7 +289,7 @@ export const NavRow = memo(function NavRow({ k, reg, hover, active, to, go, icon
       onBlur={() => hover(null)}
       aria-current={active ? "page" : undefined}
       // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
-      className={cx("relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row duration-[90ms] active:scale-[0.98] [@media(pointer:coarse)]:min-h-11", inFill ? "transition-[background-color,transform]" : "transition-transform", active && CURRENT_ROW, inFill && !active && "hover:bg-hover", onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11")}
+      className={cx("relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row duration-100 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11", inFill ? "transition-[background-color,transform]" : "transition-transform", active && CURRENT_ROW, inFill && !active && "hover:bg-hover", onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11")}
     >
       <span className={active ? "text-ink" : "text-ink-3"} style={pageIconStyle(color, active)}>
         {agent ? <AgentMark agent={agent} size={14} decorative />
@@ -360,7 +360,7 @@ export const ShellRow = memo(function ShellRow({ k, reg, hover, active, to, go, 
       aria-current={active ? "page" : undefined}
       data-shell-row={k}
       className={cx(
-        "relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row transition-transform duration-[90ms] active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
+        "relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row transition-transform duration-100 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
         active && CURRENT_ROW,
         onMenu && (active ? "pr-8" : "group-hover/row:pr-8"),
         onMenu && "[@media(hover:none)]:pr-11",
@@ -1251,7 +1251,7 @@ export const AgentRow = memo(function AgentRow({ s, reg, hover, active, go, pinn
         onFocus={() => hover(k)}
         onBlur={() => hover(null)}
         aria-current={active ? "page" : undefined}
-        className={cx("relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row transition-transform duration-[90ms] active:scale-[0.98] [@media(hover:none)]:pr-11 [@media(pointer:coarse)]:min-h-11", active && cx(CURRENT_ROW, "pr-7"))}
+        className={cx("relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row transition-transform duration-100 active:scale-[0.98] [@media(hover:none)]:pr-11 [@media(pointer:coarse)]:min-h-11", active && cx(CURRENT_ROW, "pr-7"))}
       >
         <AgentAvatar s={s} size={16} />
         <span className={cx("min-w-0 flex-1 truncate text-[13px]", active || unread ? "font-medium text-ink" : "text-ink-2")}>{title}</span>

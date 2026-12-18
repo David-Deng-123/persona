@@ -8,7 +8,6 @@ import type { EarlyWire, PersonaEarlyReads } from "./early-reads-global";
 import { intercepted } from "./edge-auth";
 import { feedCacheScope, mainConversationMachine, readFeedCache, readMemoryPage } from "./feed-cache";
 import { isMainConversationAddress } from "./first-screen-gate";
-import { dataSaverEnabled } from "./lazy-page";
 import { chosenManager, defaultKnown, defaultManager, MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 import type { AssistantInfo, ItemsPage } from "./types";
 
@@ -145,7 +144,8 @@ export function noteItemsRead(path: string): void {
 
 /** Warms the first page of a session's transcript on pointer-down so useTranscript's takeEarlyItems reuses it on click. */
 export function prefetchSessionItems(mid: string, sid: string): void {
-  if (!mid || !sid || dataSaverEnabled()) return;
+  if (!mid || !sid) return;
+  if ((globalThis as { navigator?: { connection?: { saveData?: boolean } } }).navigator?.connection?.saveData) return;
   const token = getToken();
   if (!token) return;
   if (readMemoryPage(feedCacheScope(), mid, sid)) return;
