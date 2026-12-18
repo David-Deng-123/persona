@@ -133,13 +133,14 @@ it("renders multi-action toolbar order, custom tooltip, and overview badge with 
 
 it("gives pinned icons one delayed hover hint and immediate keyboard feedback without native titles", async () => {
   const onIntent = vi.fn();
+  const pinned: PlacementID[] = [CONVERSATION_CLEAR, CONVERSATION_FILES, CONVERSATION_TERMINAL, CONVERSATION_SESSION_OVERVIEW];
   const { toolbar } = resolveConversationHeaderPlacements(1024, [
     { id: CONVERSATION_CLEAR, title: "Clear history", onSelect: vi.fn() },
     { id: CONVERSATION_FILES, onSelect: vi.fn(), onIntent },
     { id: CONVERSATION_TERMINAL, attentionDot: { title: "Needs you", terminalWaits: true }, onSelect: vi.fn() },
     { id: CONVERSATION_SESSION_OVERVIEW, overviewTrigger: true, badgeCount: 2, onSelect: vi.fn() },
   ], {
-    regular: { entries: [CONVERSATION_CLEAR, CONVERSATION_FILES, CONVERSATION_TERMINAL, CONVERSATION_SESSION_OVERVIEW].map((id) => ({ id, visibility: "pinned" })) },
+    regular: { entries: pinned.map((id) => ({ id, visibility: "pinned" })) },
     compact: { entries: [] },
   });
   await act(async () => root.render(<ChatHeaderActions actions={toolbar} />));
