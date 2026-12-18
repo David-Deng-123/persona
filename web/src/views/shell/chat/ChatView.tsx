@@ -5939,7 +5939,6 @@ export const Header = memo(function Header({
   const openPanelTerminal = chrome && openSideTerminal && session && !showTerminal && !assistant && canShowTerminal(session)
     ? () => openSideTerminal(session.machine_id, session.session_id)
     : undefined;
-  const agentFiles = Boolean(session && !assistant && session.cwd);
   // Settings › Labs › "Right-hand workspace" (#30419): the side panel's own buttons fold into one Workspace button, in an
   // Agent chat Session overview's place (its first tab, D3), in a Persona chat Tasks'; Files, Screen and Terminal are its
   // tabs (⌘J and ⋯ still switch the middle). Main Chat and Directions resume their own worker instead of the
@@ -5973,12 +5972,22 @@ export const Header = memo(function Header({
     const cwd = session.cwd?.trim() || assistantInfo?.cwd?.trim();
     if (cwd) return { mid: executionMid, sid, cwd };
   });
-  const files = agentFiles && session && !workspaceAgent
+  const files = !assistant && session?.cwd
     ? { mid: session.machine_id, sid: session.session_id, cwd: session.cwd }
     : assistantFiles;
+  const showFiles = Boolean(files);
+  const filesSelected = assistant
+    ? panel?.kind === "files" && !!files && directoryPanelKey(panel) === directoryPanelKey(files)
+    : here("files");
+  const openFiles = () => {
+    if (!files) return;
+    const target = { kind: "files" as const, ...files };
+    if (assistant) openPanel(filesSelected ? null : target, { push: false });
+    else togglePanel(target);
+  };
   const openGit = () => session && togglePanel({ kind: "git", mid: session.machine_id, sid: session.session_id, cwd: session.current_cwd || session.current_worktree || session.cwd });
   // the session's dev server, from a browser on its computer (docs/web/preview.md); a hub without previews offers none
-  const previews = useStore((s) => hubHas(s.features, PREVIEW_FEATURE));
+  const previews = useStore((s) => !assistant && hubHas(s.features, PREVIEW_FEATURE));
   const openPreview = () => session && togglePanel({ kind: "preview", mid: session.machine_id, sid: session.session_id, cwd: session.cwd });
   const openReview = () => session && togglePanel({ kind: "review", mid: session.machine_id, sid: session.session_id, cwd: session.cwd });
   const reviews = useStore((s) => hubHas(s.features, REVIEW_FEATURE));
@@ -6113,20 +6122,13 @@ export const Header = memo(function Header({
       }),
     });
   }
-  if (files) {
-    const selected = assistant
-      ? panel?.kind === "files" && directoryPanelKey(panel) === directoryPanelKey(files)
-      : here("files");
+  if (showFiles && !workspaceAgent) {
     offeredHeaderActions.push({
       id: CONVERSATION_FILES,
       menuKey: "files",
-      active: selected || here("git"),
-      checked: selected,
-      onSelect: () => {
-        const target = { kind: "files" as const, ...files };
-        if (assistant) openPanel(selected ? null : target, { push: false });
-        else togglePanel(target);
-      },
+      active: filesSelected || here("git"),
+      checked: filesSelected,
+      onSelect: openFiles,
     });
   }
   if (showNewChatButton) {
@@ -6283,28 +6285,28 @@ export const Header = memo(function Header({
       pressed: muted,
       onSelect: () => { void flipMute(); },
     });
-  }
-  if (agentFiles && (compactHeaderWidth || gitProjectedPinned)) {
-    offeredHeaderActions.push({
-      id: CONVERSATION_GIT,
-      menuKey: "git",
-      label: "Git",
-      icon: "git",
-      active: here("git"),
-      checked: here("git"),
-      onSelect: openGit,
-    });
-  }
-  if (agentFiles && reviews) {
-    offeredHeaderActions.push({
-      id: CONVERSATION_REVIEW_CHANGES,
-      menuKey: "review",
-      label: t("chat-chatview.review_changes"),
-      icon: "pullRequest",
-      active: here("review"),
-      checked: here("review"),
-      onSelect: openReview,
-    });
+    if (showFiles && (compactHeaderWidth || gitProjectedPinned)) {
+      offeredHeaderActions.push({
+        id: CONVERSATION_GIT,
+        menuKey: "git",
+        label: "Git",
+        icon: "git",
+        active: here("git"),
+        checked: here("git"),
+        onSelect: openGit,
+      });
+    }
+    if (showFiles && reviews) {
+      offeredHeaderActions.push({
+        id: CONVERSATION_REVIEW_CHANGES,
+        menuKey: "review",
+        label: t("chat-chatview.review_changes"),
+        icon: "pullRequest",
+        active: here("review"),
+        checked: here("review"),
+        onSelect: openReview,
+      });
+    }
   }
   if (session) {
     offeredHeaderActions.push({
@@ -6459,7 +6461,7 @@ export const Header = memo(function Header({
         ...sessionReviewItems,
         // a run of a comparison (#8916): back to its runs' page
         ...(compare ? [{ key: "compare", label: compare.label, icon: "branch" as const, onSelect: () => navigate({ name: "compare", id: compare.id }) }] : []),
-        ...(agentFiles && previews ? [{ key: "preview", label: t("chat-chatview.preview"), icon: "web" as const, checked: here("preview"), onSelect: openPreview }] : []),
+        ...(showFiles && previews ? [{ key: "preview", label: t("chat-chatview.preview"), icon: "web" as const, checked: here("preview"), onSelect: openPreview }] : []),
         ...(allowed.includes("stop") ? [{ key: "stop", label: t("chat-chatview.interrupt"), icon: "stop" as const, hint: "Esc", onSelect: onInterrupt }] : []),
         ...(feishu ? [{ key: "feishu", label: t("chat-chatview.open_in_lark"), icon: "external" as const, onSelect: () => openLink(feishu) }] : []),
         ...importantItems,
