@@ -24,7 +24,9 @@ import { Dialog, Loading, Menu, type MenuItem, type ToastAction } from "../ui/at
 import type { MenuAt } from "../ui/menu-model";
 import { t } from "../i18n";
 import { groupMainSidebarMenu } from "./agent-menu-layout";
-import { conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
+import { CONVERSATION_NEW_SEGMENT, resolveChatHeaderPlacement } from "./chat/conversation-header-placements";
+import { useAssistantMenu } from "./assistant/AssistantChat";
+import { assistantContextItems, conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
 import { ConversationDeleteConfirmation, conversationMenuItems } from "./ConversationMenuItems";
 import {
   applySidebarConversationMenuPlacements,
@@ -623,6 +625,14 @@ function ConversationRowMenuBody({
     },
   };
 
+  const sideChat = useStore((st) => Boolean(!main && !builtIn && !hasCustomItems && s.assistant &&
+    st.assistant && st.assistant.main !== s.session_id && st.assistant.background_supervisor !== s.session_id &&
+    (!s.manager || !st.assistant.manager || s.manager === st.assistant.manager) &&
+    !st.readOnlySession && !s.archived && !s.deleted && !s.guest && !s.pane_id && !s.read_only_reason));
+  const assistantMenu = useAssistantMenu(sideChat ? s : undefined, {
+    scope: effectiveEpoch,
+    onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
+  });
   const baseItems: MenuItem[] = hasCustomItems
     ? [...(controlledItems ?? [])]
     : (deps?.buildItems ?? conversationMenuItems)(
@@ -648,6 +658,17 @@ function ConversationRowMenuBody({
         menuDeps,
       );
 
+  if (sideChat) {
+    const context = assistantContextItems(s, { canCompact: mainCaps.canCompact }, true, menuDeps);
+    const { newSegment } = assistantMenu;
+    if (newSegment && menuPlacements.showNewSegment) {
+      const { overflow } = resolveChatHeaderPlacement(0, { id: CONVERSATION_NEW_SEGMENT, ...newSegment });
+      for (const action of overflow) context.push({ ...action, keepOpen: true });
+    }
+    baseItems.unshift(...context);
+    const project = leader && menuPlacements.showProject && assistantMenu.items.find((item) => item.key === "conversation-project");
+    if (project) baseItems.unshift({ ...project, keepOpen: true });
+  }
   if (leader && !main && !builtIn && !orthogonalPins) {
     baseItems.unshift(
       // host-owned direction details shortcut
@@ -724,7 +745,7 @@ function ConversationRowMenuBody({
     [priorMainSessions, s.manager],
   );
   const projectedItems = applySidebarConversationMenuPlacements(baseItems, menuPlacements);
-  const groupedItems = mainContextMenuOn
+  const groupedItems = mainContextMenuOn || sideChat
     ? groupMainSidebarMenu(
         projectedItems,
         new Set(
@@ -735,8 +756,9 @@ function ConversationRowMenuBody({
             })
             .map((item) => item.key),
         ),
-        priorMainItems,
-        priorMainsLoading,
+        mainContextMenuOn ? priorMainItems : [],
+        mainContextMenuOn && priorMainsLoading,
+        mainContextMenuOn,
       )
     : projectedItems;
   const items = fenceMenuItems(groupedItems, effectiveEpoch, pendingActionsRef.current, isMenuCurrent, isOpCurrent);
@@ -775,6 +797,7 @@ function ConversationRowMenuBody({
     renderDeleteConfirmation: deps?.renderDeleteConfirmation,
     renderNewMainDialog: deps?.renderNewMainDialog,
   };
+  if (assistantMenu.dialogOpen) return <>{assistantMenu.dialogs}</>;
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <ConversationRowMenuView {...viewProps} />;
 }
@@ -1063,7 +1086,7 @@ export function ConversationRowMenu({ s, main, leader, pinned, builtIn, anchor, 
   };
 
   const withMainCaps = (canDelete: boolean) => {
-    if (main && !builtIn && !hasCustomItems && mainCapsDep === undefined) {
+    if ((main || s.assistant) && !builtIn && !hasCustomItems && mainCapsDep === undefined) {
       return <DefaultMainCapabilitiesBridge s={s} render={(caps) => withMoveDirection(canDelete, caps)} />;
     }
     return withMoveDirection(canDelete, controlledMainCaps ?? NO_MAIN_CAPABILITIES);
