@@ -45,7 +45,7 @@ export const DirectionStateText = memo(function DirectionStateText({ state, wait
       title={aligned ? label : undefined}
       className={cx(
         "text-[11px] font-semibold whitespace-nowrap",
-        aligned ? cx("min-w-0 shrink-[20] truncate text-right", stateSlotClass()) : "shrink-0",
+        aligned ? cx("min-w-0 shrink truncate text-right", stateSlotClass()) : "shrink-0",
         DIRECTION_STATE_TONE[state],
       )}
     >

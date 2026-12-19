@@ -78,7 +78,7 @@ describe("DirectionStateText", () => {
       const alignedClasses = aligned!.className.split(/\s+/);
       expect(alignedClasses).toContain("text-right");
       expect(alignedClasses).toContain("min-w-0");
-      expect(alignedClasses).toContain("shrink-[20]");
+      expect(alignedClasses).toContain("shrink");
       expect(alignedClasses).toContain("truncate");
       expect(alignedClasses).toContain(tc.basis);
       expect(alignedClasses).not.toContain("shrink-0");

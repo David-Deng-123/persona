@@ -654,10 +654,20 @@ describe("pinned direction trailing-edge alignment (#25978)", () => {
       const classes = badge.className.split(/\s+/);
       expect(classes).toContain("text-right");
       expect(classes).toContain("min-w-0");
-      expect(classes).toContain("shrink-[20]");
+      expect(classes).toContain("shrink");
       expect(classes).toContain("truncate");
       expect(classes).toContain("basis-[3.75rem]");
     }
+
+    // Task titles keep a minimum floor, multi-agent count shrinks before the state slot, and single-agent icons align flush.
+    const multiRow = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-multi"] [data-tree-branch-row]')!;
+    const singleRow = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-single"] [data-tree-branch-row]')!;
+    expect(multiRow.querySelector<HTMLAnchorElement>('a[href="/todos?id=t-multi"]')!.className.split(/\s+/)).toContain("min-w-7");
+    const countSpan = [...multiRow.querySelectorAll("span")].find((el) => /Agent/.test(el.textContent ?? "") && !el.hasAttribute("data-task-state"))!;
+    expect(countSpan.className.split(/\s+/)).toContain("shrink-[100]");
+    expect(countSpan.className.split(/\s+/)).toContain("@max-[264px]:hidden");
+    const singleAgentIconLink = singleRow.querySelector<HTMLAnchorElement>('a[href="/s/mac/a3"]')!;
+    expect(singleAgentIconLink.className.split(/\s+/)).toContain("-mx-1");
 
     // Expand the multi-agent task and its spawned child agent.
     const multiBranch = dirA.querySelector<HTMLElement>('[data-tree-branch="todo:t-multi"]')!;
