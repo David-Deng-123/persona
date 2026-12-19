@@ -547,7 +547,9 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   /** Built-in background supervisor id, so its row keeps its scheduled origin mark even without `origin`. */
   background?: string;
   /** Older-hub scheduled-task fallback when `Session.origin` is absent (#25038). */
-  taskChats?: TaskChatFallback };
+  taskChats?: TaskChatFallback;
+  /** Align trailing metadata with a parent pinned direction row's end slot (`sidebar-direction-end`). */
+  alignDirectionEnd?: boolean };
 
 // Every sessions push re-renders the sidebar and the Agents list, while lib/sessions-delta.ts keeps the object of each
 // session that did not change: a row renders again only when one of its props did. The props compare by identity
@@ -563,7 +565,7 @@ export function isSplitStagePath(pathname: string, base?: string): boolean {
   return parse(stripBase(pathname, base)).name === "split";
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -828,7 +830,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         "relative z-10 flex w-full gap-2 rounded-row sidebar-row duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
         // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
         inFill ? "transition-[background-color,transform]" : "transition-transform",
-        unified ? (leading ? "pl-1" : "pl-0") : "px-2",
+        unified ? (leading ? "pl-1" : "pl-0") : alignDirectionEnd ? "pl-2" : "px-2",
         style === "list" ? "items-center" : "items-start py-1.5",
         style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline",
         style === "cards" && !active && "bg-surface",
@@ -840,7 +842,11 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           ? "pr-1 [@media(pointer:coarse)_and_(width<64rem)]:pr-0.5"
           : unified
             ? "pr-0"
-            : cx(onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11"),
+            : cx(
+                alignDirectionEnd && (!onMenu || !active) && "sidebar-direction-end",
+                onMenu && (active ? "pr-8" : "group-hover/row:pr-8"),
+                onMenu && "[@media(hover:none)]:pr-11",
+              ),
       )}
     >
       {/* the coding Agent's bare colored mark + bottom-right cutout hosting engine badge, before its state */}
