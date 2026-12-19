@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
@@ -211,7 +211,7 @@ func (n *Node) ensureAgyHooks() {
 		return
 	}
 	n.ensureAgyHooksForLaunch()
-	nodekit.SweepStaleAgyMCPAliasDirsFor(n.sessionScope == nil && n.home != "", n.agyDataRoot(), n.logf)
+	runtimeextras.SweepStaleAgyMCPAliasDirsFor(n.sessionScope == nil && n.home != "", n.agyDataRoot(), n.logf)
 }
 
 // ensureAgyHooksForLaunch ensures Persona's entries are in agy's hooks file right before Persona starts or resumes an
