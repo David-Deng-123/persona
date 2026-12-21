@@ -69,8 +69,7 @@ type ownSetting struct {
 type ownChange struct {
 	// Batch edits only describe changes to a private snapshot. They never call apply.
 	batchProfile *reversibleSetting
-	stage        func(*settingsBatch) error
-	modelPatch   *models.ModelGroupPreparation
+	stage        func(*settings.BatchRows) error
 	summary      string                   // for the assistant: the change made nothing to do
 	cardText     func(l i18n.Lang) string // what the card says, in the user's language
 	apply        func(ctx context.Context) (string, error)
@@ -695,22 +694,12 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				}
 				before, after, undo := edit.Audit()
 				return &ownChange{applyChecksProposal: true, cardText: edit.Card, apply: edit.Apply, proposalDigest: edit.Digest(), layoutRestore: undo,
-					stage: func(b *settingsBatch) error {
-						b.publishLayout = edit.Publish
+					stage: func(b *settings.BatchRows) error {
+						b.AfterCommit(edit.Publish)
 						if folded, sync := edit.BackgroundFold(); sync {
-							if _, exists := b.receipts["assistant.main_background_folded"]; exists {
-								return errors.New("conflicting background visibility changes")
-							}
-							b.profile = append(b.profile, &reversibleSetting{assign: func(v *Settings) error { v.MainBackgroundFolded = &folded; return nil }})
-							b.fold = true
+							settings.BatchFrom[Settings, storedSettings](ctx).Fold(func(v *Settings) error { v.MainBackgroundFolded = &folded; return nil })
 						}
-						return edit.Stage(ctx, func(key string, _, next json.RawMessage) error {
-							if _, ok := b.expected[key]; !ok {
-								return approvalops.ErrStale
-							}
-							b.values[key] = next
-							return nil
-						})
+						return edit.Stage(ctx, b.Replace)
 					},
 					reversible: &reversibleSetting{before: before, after: after, restoreArgs: undo, customSave: edit.Apply}}, nil
 			}})
@@ -834,6 +823,8 @@ func (s *Service) webFontSetting(role string) ownSetting {
 				return &ownChange{summary: after}, nil
 			}
 			return &ownChange{applyChecksProposal: true, apply: apply,
+				stage:        func(b *settings.BatchRows) error { b.Put(key, json.RawMessage(after)); return nil },
+				batchProfile: &reversibleSetting{applied: after},
 				cardText: func(l i18n.Lang) string {
 					return i18n.T(l, "assistant-settings_tool."+settingTitles[key]) + " · " + before + " → " + after
 				},
@@ -903,7 +894,8 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
-			ctx, err := s.beginSettingsBatch(models.WithOwnerProfilePlan(ctx), req)
+			ctx, err := settings.BeginBatch[Settings, storedSettings](models.WithOwnerProfilePlan(ctx), req, s.store(),
+				models.BatchRows(req), s.layoutSetting().StorageKey, new(map[string]*direction), s.guardBatchWrite)
 			if err != nil {
 				return nil, err
 			}
@@ -926,7 +918,39 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 		s.machineIDs,
 		s.applyTrustBatch,
 		s.prepareManagedSettingForBatch,
-	).WithAtomicCommit(s.prepareSettingsCommit)
+	).WithAtomicCommit(func(ctx context.Context, trust map[string]bool) (settings.BatchCommit, error) {
+		b := settings.BatchFrom[Settings, storedSettings](ctx)
+		return b.Prepare(trust, func(ctx context.Context) error {
+			_, err := s.updateSettingsSave(ctx, b.Assign, b.Save)
+			return err
+		}, s.settingsChanged)
+	})
+}
+
+// Keep the ordinary writers out of their read-modify-write sections during
+// the comparison. The database checks concurrent writers on other managers.
+func (s *Service) guardBatchWrite(values map[string]any, write func() error) error {
+	if values[models.ModelProfilesKey] != nil {
+		component := s.models()
+		component.LockModels()
+		defer component.UnlockModels()
+	}
+	if values[trustSetting] != nil {
+		s.tasks.trustMu.Lock()
+		defer s.tasks.trustMu.Unlock()
+	}
+	if values[directionsKey] != nil {
+		s.directions.mu.Lock()
+		defer s.directions.mu.Unlock()
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if values[directionsKey] != nil {
+		s.directions.loaded = false
+		s.directions.seats.Invalidate()
+	}
+	return nil
 }
 
 func missingManagedSettingErr(key string) error {
@@ -970,11 +994,19 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 		}
 		return settings.NewPreparedSettingNoop(msg), nil
 	}
-	if batch, ok := ctx.Value(settingsBatchKey{}).(*settingsBatch); ok {
-		batch.stage(ctx, o.Key, ch)
-	}
 	if ch.modelProfileWrite {
-		if err := advanceOwnerProfilePlan(ctx, ownerBuiltinPreparation{revision: ch.revision, modelProfileWrite: true, profileAfter: ch.profileAfter}); err != nil {
+		ch.stage = s.models().StageProfiles(ctx, ch.profileAfter)
+	}
+	edit := ch.batchProfile
+	if edit == nil {
+		edit = ch.reversible
+	}
+	if edit == nil || edit.customSave != nil {
+		edit = &reversibleSetting{}
+	}
+	settings.BatchFrom[Settings, storedSettings](ctx).Stage(o.Key, ch.stage, edit.assign, edit.applied, edit.afterSave, edit.menu != nil)
+	if ch.modelProfileWrite {
+		if err := models.AdvanceOwnerProfilePlan(ctx, ch.revision, ch.profileAfter, false); err != nil {
 			return settings.PreparedSetting{}, err
 		}
 	}
@@ -2728,7 +2760,7 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 		return "New Persona conversations start with " + name + ".", nil
 	}
 	ch := &ownChange{
-		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(), modelPatch: &prep,
+		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(), stage: prep.Stage,
 		decisionClass: verdict.DecisionClass(),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_launcher", i18n.Args{"before": before, "after": name})

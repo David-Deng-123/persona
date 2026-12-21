@@ -828,29 +828,3 @@ func ModelProfileChangedFields(before, after ModelProfile) []string {
 	}
 	return changed
 }
-
-// RecordBatchEdit adds the same save history to the private catalog that will be committed with it.
-func (st *ModelProfileState) RecordBatchEdit(before ModelProfiles, after map[string]ModelProfile, now time.Time) {
-	event := ModelProfileEvent{At: now, Action: "save", By: ProfileActor{Kind: "assistant"}}
-	for _, p := range before.Profiles {
-		next, ok := after[p.ID]
-		if !ok {
-			continue
-		}
-		fields := ModelProfileChangedFields(p, next)
-		if len(fields) == 0 {
-			continue
-		}
-		next.UpdatedAt = now
-		after[p.ID] = next
-		for _, field := range fields {
-			if strings.HasPrefix(field, "tiers.") {
-				field = p.ID + "." + field
-			} else {
-				event.To = p.ID
-			}
-			event.Changed = append(event.Changed, field)
-		}
-	}
-	st.record(event)
-}

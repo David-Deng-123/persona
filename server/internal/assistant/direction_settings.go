@@ -130,14 +130,16 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 		return key + " updated; the lead takes it on its next idle send and new direction Agents receive it.", nil
 	}
 	return &ownChange{
-		stage: func(b *settingsBatch) error {
-			d := b.directions[id]
+		stage: func(b *settings.BatchRows) error {
+			book := *b.Snapshot(directionsKey).(*map[string]*direction)
+			d := book[id]
 			if d == nil || d.Notes != before || !sameNotesAt(d.NotesAt, beforeAt) {
 				return approvalops.ErrStale
 			}
 			prompt := s.directionPrompt(ctx, id)
 			applyDirectionNotes(d, cleanDirectionNotes(after), &prompt, time.Now().UTC())
-			b.values[directionsKey] = b.directions
+			b.Put(directionsKey, book)
+			b.AfterCommit(func(context.Context) { s.directionsSoon() })
 			return nil
 		},
 		applyChecksProposal: true,
@@ -191,13 +193,15 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 		return key + " updated to " + shownAfter + ".", nil
 	}
 	return &ownChange{
-		stage: func(b *settingsBatch) error {
-			d := b.directions[id]
+		stage: func(b *settings.BatchRows) error {
+			book := *b.Snapshot(directionsKey).(*map[string]*direction)
+			d := book[id]
 			if d == nil || d.AutoReviewPolicy != before {
 				return approvalops.ErrStale
 			}
 			d.AutoReviewPolicy = after
-			b.values[directionsKey] = b.directions
+			b.Put(directionsKey, book)
+			b.AfterCommit(func(context.Context) { s.directionsSoon() })
 			return nil
 		},
 		applyChecksProposal: true,

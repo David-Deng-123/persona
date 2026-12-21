@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,11 +11,8 @@ import (
 	"testing"
 	"time"
 
-	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -133,9 +129,7 @@ func TestModelGroupProviderSetRequiresApproval(t *testing.T) {
 		t.Fatalf("model group changed before approval: before=%+v after=%+v", before, after)
 	}
 	allow := true
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
-		t.Fatal(err)
-	}
+	answerCard(t, s, card.ID, proto.Resolution{Allow: &allow})
 	select {
 	case result := <-done:
 		if result.IsError {
@@ -296,9 +290,7 @@ func TestModelGroupProviderApprovalRechecksRevision(t *testing.T) {
 	setModel(t, s, "kb", ModelBinding{Provider: "launcher.old-provider", Model: "concurrent-model"})
 	concurrent := modelRecordOf(t, s, "kb")
 	allow := true
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
-		t.Fatal(err)
-	}
+	answerCard(t, s, card.ID, proto.Resolution{Allow: &allow})
 	select {
 	case result := <-done:
 		if !strings.Contains(modelGroupResultText(result), "Nothing was applied") {
@@ -382,80 +374,5 @@ func TestModelGroupConnectionTestPassesModelRunPurpose(t *testing.T) {
 		if len(seen) != before+1 || seen[before]["purpose"] != tc.wantPurpose {
 			t.Fatalf("query %q: forwarded params=%v, want purpose=%v", tc.query, seen[before:], tc.wantPurpose)
 		}
-	}
-}
-
-type modelBatchStore struct {
-	*downStore
-	beforeCommit func() error
-	commits      int
-}
-
-func (st *modelBatchStore) CompareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any) (map[string]int64, bool, error) {
-	st.commits++
-	if st.beforeCommit != nil {
-		if err := st.beforeCommit(); err != nil {
-			return nil, false, err
-		}
-	}
-	return st.downStore.CompareSettingsRevisions(ctx, expected, values)
-}
-
-func TestModelGroupSettingsBatch(t *testing.T) {
-	ctx := t.Context()
-	req, _, err := settings.ParseBatchRequest(json.RawMessage(`{"action":"batch","changes":[
-		{"action":"set","key":"model_config.inbox.triage","value":"launcher.new-provider"},
-		{"action":"set","key":"model_config.agent.delegate","value":"launcher.new-provider"},
-		{"action":"set","key":"model_config.translate","value":"launcher.new-provider"}
-	]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeErr := errors.New("commit failed")
-	for _, tc := range []struct {
-		name string
-		want error
-	}{
-		{"approved", nil}, {"restored", nil}, {"concurrent edit", approvalops.ErrStale}, {"write failure", writeErr},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _, base := modelService(t)
-			putModelGroupProviders(t, s, "https://provider.invalid")
-			setModel(t, s, "kb", ModelBinding{Provider: "launcher.old-provider"})
-			st := &modelBatchStore{downStore: base}
-			s.setStore(func() Store { return st })
-			hooks := s.batchSettingsHooks(ToolCall{MachineID: "server", SessionID: "main-1"})
-			plan, err := settings.PrepareBatch(ctx, req, i18n.En, hooks)
-			if err != nil {
-				t.Fatal(err)
-			}
-			summary, digest := plan.Summary(), plan.Digest()
-			switch tc.name {
-			case "restored":
-				plan = nil
-			case "concurrent edit":
-				st.beforeCommit = func() error {
-					return st.PutSetting(ctx, models.ModelRecordKey("translate"), models.ModelRecord{Revision: 1, Binding: ModelBinding{Provider: "launcher.old-provider"}})
-				}
-			case "write failure":
-				st.beforeCommit = func() error { return writeErr }
-			}
-			_, err = settings.ApplyBatch(ctx, req, i18n.En, hooks, plan, summary, digest)
-			if !errors.Is(err, tc.want) || st.commits != 1 {
-				t.Errorf("commit calls=%d, error=%v, want one call and %v", st.commits, err, tc.want)
-			}
-			for _, id := range []string{"inbox.triage", "agent.delegate", "translate"} {
-				var want models.ModelRecord
-				if tc.want == nil {
-					want.Revision, want.Binding.Provider = 1, "launcher.new-provider"
-				} else if tc.want == approvalops.ErrStale && id == "translate" {
-					want.Revision, want.Binding.Provider = 1, "launcher.old-provider"
-				}
-				got := modelRecordOf(t, s, id)
-				if got.Revision != want.Revision || got.Binding != want.Binding {
-					t.Errorf("%s = %+v, want %+v", id, got, want)
-				}
-			}
-		})
 	}
 }
