@@ -1,4 +1,4 @@
-Open a requested chat; get ID and preset. For an explicitly requested new independent task, set task: true: its own managed task is bound before execution and it retains applicable shared memory. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.{{template "shared/mcp_language" .}}
+Open a requested chat (self-contained text, active tier/alias). Get ID and preset. Set task only for explicit independent tasks (bound first, scoped shared memory). Reports via conversation_send; one notice on failure/silence. Honor read-only refusals.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -8,16 +8,13 @@ Open a requested chat; get ID and preset. For an explicitly requested new indepe
   ],
   "properties": {
     "task": {
-      "type": "boolean",
-      "description": "Create a managed task with independent working history and scoped shared memory; default false"
+      "type": "boolean"
     },
     "text": {
-      "type": "string",
-      "description": "Self-contained first message"
+      "type": "string"
     },
     "machine_id": {
-      "type": "string",
-      "description": "Target computer"
+      "type": "string"
     },
     "tags": {
       "type": "array",
@@ -27,8 +24,7 @@ Open a requested chat; get ID and preset. For an explicitly requested new indepe
       "description": "Only if asked; max 10 tags, 32 chars each"
     },
     "tier": {
-      "type": "string",
-      "description": "Active preset or alias; unknown/incompatible refused"
+      "type": "string"
     },
     "pin": {
       "type": "boolean",
