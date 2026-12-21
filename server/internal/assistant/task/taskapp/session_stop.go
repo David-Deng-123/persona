@@ -41,13 +41,14 @@ func (p ParkConnections) Current(fresh func(string) bool, epoch func(string) (ui
 // ParkPresence checks every matching alias. An archived label or an offline
 // duplicate must never mask a running row. An ordinary listed idle Agent can
 // still wait for an external event.
-func ParkPresence(list []proto.Session, id string) (listed, executing bool) {
+func ParkPresence(list []proto.Session, id string, settledReport func(proto.Session) bool) (listed, executing bool) {
 	for _, c := range list {
 		if !proto.SessionNamesID(c, id) {
 			continue
 		}
 		listed = true
-		if dispatchguard.Executing(c) || c.QueuedRelayed > 0 || c.Compaction.Running() ||
+		busy := dispatchguard.Executing(c) && (settledReport == nil || !settledReport(c))
+		if busy || c.QueuedRelayed > 0 || c.Compaction.Running() ||
 			c.Archived && (c.PaneID != "" || c.Status == proto.StatusBlocked || c.Status == proto.StatusUnknown) {
 			return true, true
 		}

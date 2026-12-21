@@ -344,7 +344,7 @@ func CleanInvestigationFinding(id, summary, next, source string, seen map[string
 		return "", "", "", "", fmt.Errorf("a finding id must be 1–48 ASCII letters, digits, hyphens or underscores")
 	}
 	if seen[id] || summary == "" || next == "" || textfmt.Clip(next, 200) != next || source == "" {
-		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next action up to 200 characters, and source", id)
+		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next (the action, up to 200 characters), and source", id)
 	}
 	seen[id] = true
 	return id, summary, next, source, nil

@@ -1352,7 +1352,7 @@ func (s *Service) conversationLookupMachines(ctx context.Context, cfg Settings, 
 func (s *Service) spaceConversationOnMachine(ctx context.Context, machine, id string, in *string) (proto.Session, error) {
 	return s.lookupConversationOnMachines(ctx, []string{machine}, id, func(c proto.Session) bool { return in == nil || spaceOf(c) == *in })
 }
-func (s *Service) lookupConversationOnMachines(ctx context.Context, machines []string, id string, allow func(proto.Session) bool) (proto.Session, error) {
+func (s *Service) lookupConversationOnMachines(ctx context.Context, machines []string, id string, allow func(proto.Session) bool, aliases ...string) (proto.Session, error) {
 	if len(machines) == 0 {
 		return proto.Session{}, errors.New("the assistant's machine is not configured")
 	}
@@ -1386,7 +1386,7 @@ func (s *Service) lookupConversationOnMachines(ctx context.Context, machines []s
 			if c.SessionID == id {
 				return c, true
 			}
-			if len(id) >= 8 && strings.HasPrefix(c.SessionID, id) {
+			if len(id) >= 8 && (strings.HasPrefix(c.SessionID, id) || slices.ContainsFunc(aliases, func(prefix string) bool { return strings.HasPrefix(c.SessionID, prefix) })) {
 				found = append(found, c)
 			}
 		}
@@ -1405,7 +1405,11 @@ func (s *Service) lookupConversationOnMachines(ctx context.Context, machines []s
 		}
 	}
 	if len(found) == 0 {
-		for _, c := range s.lookupRegisteredConversations(ctx, id) {
+		registered := s.lookupRegisteredConversations(ctx, id)
+		for _, alias := range aliases {
+			registered = append(registered, s.lookupRegisteredConversations(ctx, alias)...)
+		}
+		for _, c := range registered {
 			if !slices.ContainsFunc(machines, func(machine string) bool { return s.sameMachine(c.MachineID, machine) }) || !c.Assistant || allow != nil && !allow(c) {
 				continue
 			}
@@ -1642,7 +1646,14 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	if _, err := textfmt.NormalizeTranscriptMode(a.Mode); err != nil {
 		return "", err
 	}
-	c, err := s.accessibleConversation(ctx, self, a.ID)
+	// Only reads accept the UUID prefix without the runtime namespace. Resolve
+	// both forms together so a collision never selects an arbitrary transcript.
+	id := strings.TrimSpace(a.ID)
+	var aliases []string
+	if len(id) >= 8 && !strings.HasPrefix(id, "agy-") {
+		aliases = []string{"agy-" + id}
+	}
+	c, err := s.accessibleConversationOnMachine(ctx, "", self, id, aliases...)
 	if err != nil {
 		return "", err
 	}
@@ -2216,7 +2227,7 @@ func (h borrowHost) Ask(ctx context.Context, ix proto.Interaction) (proto.Resolu
 func (s *Service) accessibleConversation(ctx context.Context, self, id string) (proto.Session, error) {
 	return s.accessibleConversationOnMachine(ctx, "", self, id)
 }
-func (s *Service) accessibleConversationOnMachine(ctx context.Context, machine, self, id string) (proto.Session, error) {
+func (s *Service) accessibleConversationOnMachine(ctx context.Context, machine, self, id string, aliases ...string) (proto.Session, error) {
 	callerSpace, _ := s.knownSpace(ctx, self)
 	machines := []string{machine}
 	if machine == "" {
@@ -2229,5 +2240,5 @@ func (s *Service) accessibleConversationOnMachine(ctx context.Context, machine, 
 			return proto.Session{}, s.conversationAvailable(ctx, row.Machine, id)
 		}
 	}
-	return s.lookupConversationOnMachines(ctx, machines, id, func(c proto.Session) bool { return !s.crossSpaceDenied(ctx, callerSpace, spaceOf(c)) })
+	return s.lookupConversationOnMachines(ctx, machines, id, func(c proto.Session) bool { return !s.crossSpaceDenied(ctx, callerSpace, spaceOf(c)) }, aliases...)
 }

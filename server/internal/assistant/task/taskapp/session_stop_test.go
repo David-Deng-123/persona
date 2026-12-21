@@ -86,15 +86,15 @@ func TestParkPresenceChecksAllAliases(t *testing.T) {
 		c.SessionID = "terminal"
 		c.SetAliases([]string{"worker"})
 		for _, rows := range [][]proto.Session{{idle, c}, {c, offline}, {offline, idle, c}} {
-			if listed, executing := ParkPresence(rows, "worker"); !listed || !executing {
+			if listed, executing := ParkPresence(rows, "worker", nil); !listed || !executing {
 				t.Fatalf("missed busy alias %+v", c)
 			}
 		}
 	}
-	if listed, executing := ParkPresence([]proto.Session{idle}, "worker"); !listed || executing {
+	if listed, executing := ParkPresence([]proto.Session{idle}, "worker", nil); !listed || executing {
 		t.Fatal("idle Agent blocked")
 	}
-	if listed, _ := ParkPresence([]proto.Session{idle}, "other"); listed {
+	if listed, _ := ParkPresence([]proto.Session{idle}, "other", nil); listed {
 		t.Fatal("another Agent matched")
 	}
 }

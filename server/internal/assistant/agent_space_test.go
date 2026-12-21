@@ -112,3 +112,48 @@ func TestExtensionConversationStartSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationReadRuntimePrefix(t *testing.T) {
+	s, f := newQuietService(t)
+	const id = "agy-abcdef12-1111-2222-3333-444444444444"
+	chat := proto.Session{SessionID: id, Assistant: true}
+	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true}, chat,
+		proto.Session{SessionID: "agy-abcdef12-private", Assistant: true, Space: SpaceHealth})
+	for _, prefix := range []string{"abcdef12", "agy-abcdef12", id} {
+		got, err := runJSON(t, s, "conv1", "conversation_read", map[string]any{"id": prefix})
+		if err != nil || !strings.Contains(got, id) {
+			t.Fatalf("read %q: %q %v", prefix, got, err)
+		}
+	}
+	f.setSessions("server", chat, proto.Session{SessionID: "abcdef12-another", Assistant: true})
+	if _, err := runJSON(t, s, "conv1", "conversation_read", map[string]any{"id": "abcdef12"}); err == nil || !strings.Contains(err.Error(), "give more") {
+		t.Fatalf("ambiguous prefix: %v", err)
+	}
+	if _, err := runJSON(t, s, "conv1", "conversation_read", map[string]any{"id": "abcdef1"}); err == nil {
+		t.Fatal("accepted a short prefix")
+	}
+}
+
+func TestAgentReadAliases(t *testing.T) {
+	s, f := newQuietService(t)
+	f.setSessions("box", proto.Session{SessionID: "agent-project", Title: "Project", Status: proto.StatusIdle})
+	turns := 0
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var a struct {
+			Turns int `json:"turns"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		turns = a.Turns
+		return map[string]any{"items": []proto.Item{}}, nil
+	})
+	if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "id": "agent-project", "tail": 4}); err != nil || turns != 4 {
+		t.Fatalf("agent_read turns=%d: %v", turns, err)
+	}
+	for k, v := range map[string]any{"session_id": "other", "turns": 2, "typo": true} {
+		if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "id": "agent-project", "tail": 4, k: v}); err == nil || !strings.Contains(err.Error(), k) || !strings.Contains(err.Error(), "session_id*") {
+			t.Fatalf("%s: %v", k, err)
+		}
+	}
+}
