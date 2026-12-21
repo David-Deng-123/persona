@@ -158,6 +158,7 @@ func (s *Service) setModelGroupPatch(ctx context.Context, id string, patch model
 		return s.models().ApplyModelGroupPatch(ctx, prep)
 	}
 	ch := &ownChange{
+		modelPatch:          &prep,
 		proposalDigest:      prep.Digest(),
 		applyChecksProposal: true,
 		revision:            &revision,

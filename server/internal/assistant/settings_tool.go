@@ -67,9 +67,13 @@ type ownSetting struct {
 
 // ownChange is a change waiting for the phone: what the card says and how it is made (none: nothing to change).
 type ownChange struct {
-	summary  string                   // for the assistant: the change made nothing to do
-	cardText func(l i18n.Lang) string // what the card says, in the user's language
-	apply    func(ctx context.Context) (string, error)
+	// Batch edits only describe changes to a private snapshot. They never call apply.
+	batchProfile *reversibleSetting
+	stage        func(*settingsBatch) error
+	modelPatch   *models.ModelGroupPreparation
+	summary      string                   // for the assistant: the change made nothing to do
+	cardText     func(l i18n.Lang) string // what the card says, in the user's language
+	apply        func(ctx context.Context) (string, error)
 	// Exact batches advance the captured revision once per preceding modelProfileWrite.
 	// An external write still conflicts.
 	revision          *int64
@@ -691,6 +695,23 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				}
 				before, after, undo := edit.Audit()
 				return &ownChange{applyChecksProposal: true, cardText: edit.Card, apply: edit.Apply, proposalDigest: edit.Digest(), layoutRestore: undo,
+					stage: func(b *settingsBatch) error {
+						b.publishLayout = edit.Publish
+						if folded, sync := edit.BackgroundFold(); sync {
+							if _, exists := b.receipts["assistant.main_background_folded"]; exists {
+								return errors.New("conflicting background visibility changes")
+							}
+							b.profile = append(b.profile, &reversibleSetting{assign: func(v *Settings) error { v.MainBackgroundFolded = &folded; return nil }})
+							b.fold = true
+						}
+						return edit.Stage(ctx, func(key string, _, next json.RawMessage) error {
+							if _, ok := b.expected[key]; !ok {
+								return approvalops.ErrStale
+							}
+							b.values[key] = next
+							return nil
+						})
+					},
 					reversible: &reversibleSetting{before: before, after: after, restoreArgs: undo, customSave: edit.Apply}}, nil
 			}})
 	}
@@ -789,7 +810,8 @@ func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChang
 	broadcast := func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }
 	change := &ownChange{decisionClass: proto.DecisionInPerson, applyChecksProposal: true, proposalDigest: lab.Digest(),
 		preview: &settingChangePreview{before: before, after: after}, cardText: lab.CardText,
-		apply: lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
+		apply:        lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
+		batchProfile: &reversibleSetting{assign: lab.Assign, applied: lab.Applied(), afterSave: broadcast, menu: lab.Menu()},
 	}
 	if before, after, current, reversible := lab.Reversible(); reversible {
 		change.decisionClass = proto.DecisionOwnerKnows
@@ -881,8 +903,11 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
-			err := s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
-			return models.WithOwnerProfilePlan(ctx), err
+			ctx, err := s.beginSettingsBatch(models.WithOwnerProfilePlan(ctx), req)
+			if err != nil {
+				return nil, err
+			}
+			return ctx, s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
 			return s.checkPersonaSettingLocation(ctx, call, personaSettingsInput{Action: action, Key: key, Value: value})
@@ -901,7 +926,7 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 		s.machineIDs,
 		s.applyTrustBatch,
 		s.prepareManagedSettingForBatch,
-	)
+	).WithAtomicCommit(s.prepareSettingsCommit)
 }
 
 func missingManagedSettingErr(key string) error {
@@ -945,6 +970,9 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 		}
 		return settings.NewPreparedSettingNoop(msg), nil
 	}
+	if batch, ok := ctx.Value(settingsBatchKey{}).(*settingsBatch); ok {
+		batch.stage(ctx, o.Key, ch)
+	}
 	if ch.modelProfileWrite {
 		if err := advanceOwnerProfilePlan(ctx, ownerBuiltinPreparation{revision: ch.revision, modelProfileWrite: true, profileAfter: ch.profileAfter}); err != nil {
 			return settings.PreparedSetting{}, err
@@ -952,6 +980,9 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 	}
 	proposal := ch.card(l)
 	digest := ch.effectiveDigest(o.Key, action, proposal)
+	if ch.revision != nil && ch.modelProfileWrite {
+		digest = settingProposalDigest(o.Key, action, digest, fmt.Sprint(*ch.revision))
+	}
 	sensitive := settings.SensitiveKey(o.Key) || (ch.preview != nil && ch.preview.redacted)
 	title := settingCardTitle(o, l)
 	cardSummary := proposal
@@ -1855,6 +1886,7 @@ func (s *Service) setRecordingRetention(ctx context.Context, v json.RawMessage, 
 	return &ownChange{cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool."+card, i18n.Args{"before": minutesDaysLabel(l, before), "after": minutesDaysLabel(l, days)})
 	},
+		batchProfile: &reversibleSetting{assign: func(v *Settings) error { save(v, &days); return nil }, afterSave: func(context.Context) { s.knowledge.Wake() }},
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, func(v *Settings) error { save(v, &days); return nil }); err != nil {
 				return "", err
@@ -2696,7 +2728,7 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 		return "New Persona conversations start with " + name + ".", nil
 	}
 	ch := &ownChange{
-		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(),
+		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(), modelPatch: &prep,
 		decisionClass: verdict.DecisionClass(),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_launcher", i18n.Args{"before": before, "after": name})

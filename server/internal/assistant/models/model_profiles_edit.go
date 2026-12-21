@@ -51,7 +51,7 @@ func checkModelProfile(p *ModelProfile, tierCount int, stored []StoredLauncher, 
 			return err
 		}
 		if !slices.Contains(ModelCategoryIDs, id) {
-			return i18n.Err("assistant-model_profiles.err_purpose", i18n.Args{"purpose": id, "purposes": strings.Join(ModelCategoryIDs, ", ")})
+			return i18n.Err("assistant-model_profiles.err_purpose", i18n.Args{"purpose": strconv.Quote(id), "purposes": strings.Join(ModelCategoryIDs, ", ")})
 		}
 		if b.ConfigDir != "" {
 			return i18n.Err("assistant-model_profiles.err_config_dir")
@@ -827,4 +827,30 @@ func ModelProfileChangedFields(before, after ModelProfile) []string {
 		}
 	}
 	return changed
+}
+
+// RecordBatchEdit adds the same save history to the private catalog that will be committed with it.
+func (st *ModelProfileState) RecordBatchEdit(before ModelProfiles, after map[string]ModelProfile, now time.Time) {
+	event := ModelProfileEvent{At: now, Action: "save", By: ProfileActor{Kind: "assistant"}}
+	for _, p := range before.Profiles {
+		next, ok := after[p.ID]
+		if !ok {
+			continue
+		}
+		fields := ModelProfileChangedFields(p, next)
+		if len(fields) == 0 {
+			continue
+		}
+		next.UpdatedAt = now
+		after[p.ID] = next
+		for _, field := range fields {
+			if strings.HasPrefix(field, "tiers.") {
+				field = p.ID + "." + field
+			} else {
+				event.To = p.ID
+			}
+			event.Changed = append(event.Changed, field)
+		}
+	}
+	st.record(event)
 }

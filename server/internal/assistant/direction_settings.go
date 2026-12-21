@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
@@ -129,6 +130,16 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 		return key + " updated; the lead takes it on its next idle send and new direction Agents receive it.", nil
 	}
 	return &ownChange{
+		stage: func(b *settingsBatch) error {
+			d := b.directions[id]
+			if d == nil || d.Notes != before || !sameNotesAt(d.NotesAt, beforeAt) {
+				return approvalops.ErrStale
+			}
+			prompt := s.directionPrompt(ctx, id)
+			applyDirectionNotes(d, cleanDirectionNotes(after), &prompt, time.Now().UTC())
+			b.values[directionsKey] = b.directions
+			return nil
+		},
 		applyChecksProposal: true,
 		preview:             &settingChangePreview{before: before, after: after},
 		proposalDigest:      settingProposalDigest(key, "set", before, after),
@@ -180,6 +191,15 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 		return key + " updated to " + shownAfter + ".", nil
 	}
 	return &ownChange{
+		stage: func(b *settingsBatch) error {
+			d := b.directions[id]
+			if d == nil || d.AutoReviewPolicy != before {
+				return approvalops.ErrStale
+			}
+			d.AutoReviewPolicy = after
+			b.values[directionsKey] = b.directions
+			return nil
+		},
 		applyChecksProposal: true,
 		preview:             &settingChangePreview{before: shownBefore, after: shownAfter},
 		proposalDigest:      settingProposalDigest(key, "set", shownBefore, shownAfter),
