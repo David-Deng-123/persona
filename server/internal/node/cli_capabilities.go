@@ -121,7 +121,10 @@ func (n *Node) cliCapabilities(in assistantwire.CLICapabilitiesRequest) assistan
 }
 
 func readCLIConfig(file string) (*localMCPConfig, assistantwire.CLIConfigStatus) {
-	const maxConfigBytes = 8 << 20
+	return readCLIConfigLimited(file, 8<<20)
+}
+
+func readCLIConfigLimited(file string, maxConfigBytes int64) (*localMCPConfig, assistantwire.CLIConfigStatus) {
 	info, err := os.Stat(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, assistantwire.CLIConfigMissing
@@ -135,7 +138,7 @@ func readCLIConfig(file string) (*localMCPConfig, assistantwire.CLIConfigStatus)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
-	if err != nil || len(data) > maxConfigBytes {
+	if err != nil || int64(len(data)) > maxConfigBytes {
 		return nil, assistantwire.CLIConfigUnreadable
 	}
 	config := new(localMCPConfig)
