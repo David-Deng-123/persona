@@ -176,12 +176,9 @@ func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Pa
 		if listErr != nil {
 			return fmt.Errorf("parked is refused: cannot confirm that Agent %s is not executing (%v); retry when its computer is reachable", short(a.SessionID), listErr)
 		}
-		listed, executing := taskapp.ParkPresence(s.deletionRows(ctx, a.MachineID, list, false), a.SessionID, func(c proto.Session) bool {
-			// A done report can settle shells left by this worker's finished turn.
-			// It cannot settle a foreground turn or another worker's work.
+		listed, executing := taskapp.ParkPresence(s.deletionRows(ctx, a.MachineID, list, false), a.SessionID, func(c proto.Session) (time.Time, bool) {
 			c.MachineID = cmp.Or(c.MachineID, s.canonical(a.MachineID))
-			at, done := taskReportedDone(t, c)
-			return done && backgroundLeftOver(c, done, at) && taskAgentSettledReported(c, done, at, false)
+			return taskReportedDone(t, c)
 		})
 		if executing || s.queuedFor(a.SessionID) > 0 {
 			return fmt.Errorf("parked is refused: Agent %s on %s is still executing a turn or background work; wait for it to stop and submit task_review again", short(a.SessionID), a.MachineID)

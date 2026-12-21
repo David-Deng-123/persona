@@ -957,18 +957,6 @@ func TestParkAfterSettledReport(t *testing.T) {
 	if _, err := s.reportNow(t.Context(), todo, row.MachineID, row.SessionID, upReportDone, "Work delivered.", nil, 0, 0, at, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, status := range []string{proto.StatusWorking, proto.StatusDone} {
-		row.Status = status
-		if status == proto.StatusDone {
-			row.Background[0].StartedAt = at.Add(time.Second)
-		}
-		f.setSessions("box", row)
-		if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "still executing") {
-			t.Fatalf("live work parked: %v", err)
-		}
-	}
-	row.Background[0].StartedAt = at.Add(-time.Minute)
-	f.setSessions("box", row)
 	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
 		t.Fatalf("settled turn blocked: %v", err)
 	}

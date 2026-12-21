@@ -80,32 +80,16 @@ func (r *investigationFindings) clone() *investigationFindings {
 	return &copy
 }
 
-// Accept legacy spellings only at report ingress. The ledger and prompts use next.
-type reportedFinding struct {
-	investigationFinding
-	NextStep   string `json:"next_step"`
-	NextAction string `json:"next_action"`
-}
-
-func cleanInvestigationFindings(in []reportedFinding) ([]investigationFinding, error) {
+func cleanInvestigationFindings(in []json.RawMessage) ([]investigationFinding, error) {
 	if len(in) > maxInvestigationFindings {
 		return nil, fmt.Errorf("report at most %d investigation findings", maxInvestigationFindings)
 	}
 	out := make([]investigationFinding, 0, len(in))
 	seen := make(map[string]bool, len(in))
-	for _, item := range in {
-		f := item.investigationFinding
-		for _, alias := range []string{item.NextStep, item.NextAction} {
-			if alias == "" {
-				continue
-			}
-			if f.Next != "" && strings.TrimSpace(f.Next) != strings.TrimSpace(alias) {
-				return nil, fmt.Errorf("finding %q has conflicting next actions. Send only findings[].next", f.ID)
-			}
-			f.Next = alias
-		}
+	for _, raw := range in {
+		var f investigationFinding
 		var err error
-		if f.ID, f.Summary, f.Next, f.Source, err = taskapp.CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen); err != nil {
+		if f.ID, f.Summary, f.Next, f.Source, err = taskapp.DecodeReportedFinding(raw, seen); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

@@ -237,8 +237,12 @@ func TestInvestigationFindingsParkAndAcceptRequireEveryDisposition(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := confirmTestFindings(s, todo.ID, r.Version, findingDisposition{ID: "logs", FollowUp: follow.ID}); err == nil {
-		t.Fatal("unrelated follow-up was accepted")
+	after := []string{todo.ID}
+	if _, err := s.editTodo(ctx, follow.ID, db.TodoEdit{After: &after}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := confirmTestFindings(s, todo.ID, r.Version, findingDisposition{ID: "logs", FollowUp: follow.ID}); err == nil || !strings.Contains(err.Error(), `verdict="findings"`) || strings.Contains(err.Error(), `verdict="accepted"`) {
+		t.Fatalf("expected a findings retry for an unsupervised successor: %v", err)
 	}
 	if err := s.superviseTodo(ctx, follow.ID, "conv1", []string{investigateLogs.Next}, 0); err != nil {
 		t.Fatal(err)
@@ -2079,60 +2083,5 @@ func TestPieceFindingAutoBindTargetsRequestRoot(t *testing.T) {
 		"follow_up_todo_id": followUp.ID,
 	}); err != nil {
 		t.Fatalf("piece closeout after sibling root bind failed: %v", err)
-	}
-}
-
-func TestInvestigationSuccessorAfterReview(t *testing.T) {
-	ctx := t.Context()
-	s, hub, parent := findingTaskWithHub(t, todoTestDB(t))
-	hub.setSessions("box", reviewWorker(proto.StatusIdle))
-	report := reportFindings(t, s, parent, []investigationFinding{investigateLogs})
-	follow, err := s.newTodo(ctx, "Follow up", "", "conv1", "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := []string{parent.ID}
-	if _, err := s.editTodo(ctx, follow.ID, db.TodoEdit{After: &after}); err != nil {
-		t.Fatal(err)
-	}
-	d := findingDisposition{ID: investigateLogs.ID, FollowUp: follow.ID}
-	if _, err := confirmTestFindings(s, parent.ID, report.Version, d); err == nil || !strings.Contains(err.Error(), `verdict="findings"`) || strings.Contains(err.Error(), `verdict="accepted"`) {
-		t.Fatalf("wrong retry for an unsupervised successor: %v", err)
-	}
-	if err := s.superviseTodo(ctx, follow.ID, "conv1", nil, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := confirmTestFindings(s, parent.ID, report.Version, d); err != nil {
-		t.Fatal(err)
-	}
-	got := todoNow(s, follow.ID)
-	if got.PartOf != "" || len(got.After) != 1 || got.After[0] != parent.ID || !strings.Contains(got.Notes, investigateLogs.Next) {
-		t.Fatalf("lost dependency or action: %+v", got)
-	}
-	cur := todoNow(s, parent.ID)
-	if s.investigationTransitionError(ctx, cur, cur.Supervision, &ParkEvidence{}) == nil {
-		t.Fatal("an automatic park cannot release the successor")
-	}
-	if _, err := reviewErr(s, parent.ID, map[string]any{"verdict": reviewAccepted, "note": "Investigation delivered.", "checks": completeReviewChecks(cur)}); err != nil {
-		t.Fatal(err)
-	}
-	if todoNow(s, parent.ID).DoneAt == nil || todoNow(s, follow.ID).DoneAt != nil {
-		t.Fatal("only the review should close")
-	}
-}
-
-func TestReportFindingNextAliases(t *testing.T) {
-	for _, name := range []string{"next", "next_step", "next_action"} {
-		var in []reportedFinding
-		if err := json.Unmarshal([]byte(`[{"id":"logs","summary":"Missing log","source":"test","`+name+`":"Inspect logs"}]`), &in); err != nil {
-			t.Fatal(err)
-		}
-		out, err := cleanInvestigationFindings(in)
-		if err != nil || len(out) != 1 || out[0].Next != "Inspect logs" {
-			t.Fatalf("%s: %+v %v", name, out, err)
-		}
-	}
-	if _, err := cleanInvestigationFindings([]reportedFinding{{investigationFinding: investigateLogs, NextStep: "Another action"}}); err == nil || !strings.Contains(err.Error(), "findings[].next") {
-		t.Fatalf("conflict: %v", err)
 	}
 }

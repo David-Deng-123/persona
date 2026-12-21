@@ -2,6 +2,7 @@ package taskapp
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -332,6 +333,32 @@ func CleanFindingDisposition(id, followUp string, followUps []string, waitTarget
 		return "", nil, "", "", "", "", false, fmt.Errorf("give only one disposition for finding %q", id)
 	}
 	return followUp, cleaned, waitTarget, done, drop, needsUser, count == 1, nil
+}
+
+// DecodeReportedFinding accepts alternate action names only at report ingress.
+// The ledger and the tool schema always use next.
+func DecodeReportedFinding(raw json.RawMessage, seen map[string]bool) (string, string, string, string, error) {
+	var f struct {
+		ID         string `json:"id"`
+		Summary    string `json:"summary"`
+		Next       string `json:"next"`
+		Source     string `json:"source"`
+		NextStep   string `json:"next_step"`
+		NextAction string `json:"next_action"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return "", "", "", "", fmt.Errorf("findings require id, summary, next and source: %w", err)
+	}
+	for _, alias := range []string{f.NextStep, f.NextAction} {
+		if alias == "" {
+			continue
+		}
+		if f.Next != "" && strings.TrimSpace(f.Next) != strings.TrimSpace(alias) {
+			return "", "", "", "", fmt.Errorf("finding %q has conflicting next actions. Send only findings[].next", f.ID)
+		}
+		f.Next = alias
+	}
+	return CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen)
 }
 
 // CleanInvestigationFinding normalizes and validates one reported investigation finding.

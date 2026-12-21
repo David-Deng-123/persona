@@ -1088,7 +1088,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		ReportedAt time.Time              `json:"reported_at"`
 		Criteria   []criterionReport      `json:"criteria"`
 		Handoff    *taskHandoffReceipt    `json:"handoff_receipt"`
-		Findings   *[]reportedFinding     `json:"findings"`
+		Findings   *[]json.RawMessage     `json:"findings"`
 		Watch      *agentParkWatchRequest `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {

@@ -597,12 +597,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Turns     int    `json:"turns"`
 			transcriptReadOptions
 		}
-		const params = "machine*, session_id*, turns, mode, include_tools, max_bytes, offset"
-		norm, err := reqbody.FoldIDAlias(args, "session_id", "id")
-		if err != nil {
-			return "", reqbody.FormatTaskArgsError("agent_read", err, params)
-		}
-		if err := reqbody.DecodeTaskArgsWithAlias(norm, &a, "turns", "tail", params); err != nil {
+		if err := reqbody.DecodeAgentReadArgs(args, &a); err != nil {
 			return "", err
 		}
 		return s.toolAgentReadFor(ctx, machine, self, a.Machine, a.SessionID, a.Turns, a.transcriptReadOptions)
