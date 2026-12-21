@@ -695,10 +695,33 @@ func backgroundFoldItem(run []proto.Item, rounds []backgroundRound) proto.Item {
 		ThroughID:  last.ID,
 		Categories: backgroundCategories(rounds),
 	}
-	for _, it := range run {
-		if it.TS.After(fo.Until) {
-			fo.Until = it.TS
+	// Count only after deciding to fold. A result or file never promotes a turn on its own.
+	for _, round := range rounds {
+		items := run[round.start-rounds[0].start : round.end-rounds[0].start]
+		var reply string
+		var paired map[int]*proto.Item
+		for i, it := range items {
+			if it.TS.After(fo.Until) {
+				fo.Until = it.TS
+			}
+			if it.Kind == proto.KindText && it.Role == "assistant" && !it.Narration && strings.TrimSpace(it.Text) != "" {
+				reply = it.Text
+			}
+			if it.Kind != proto.KindToolUse || isIncompleteToolItem(it) {
+				continue
+			}
+			name, input := supervisionToolCall(it)
+			if name != "task_review" {
+				continue
+			}
+			if paired == nil {
+				paired, _ = PairedToolResults(items)
+			}
+			if acceptedBackgroundReview(input, paired[i]) {
+				fo.AcceptedCount++
+			}
 		}
+		fo.FileCount += backgroundReplyFileCount(reply)
 	}
 	return proto.Item{
 		ID:   "fold:" + first.ID,
@@ -708,6 +731,47 @@ func backgroundFoldItem(run []proto.Item, rounds []backgroundRound) proto.Item {
 		Kind: proto.KindFold,
 		Fold: fo,
 	}
+}
+
+// Some declined and repeated reviews return successful tool results without closing a task.
+func acceptedBackgroundReview(input json.RawMessage, result *proto.Item) bool {
+	if result == nil || result.IsError || isIncompleteToolItem(*result) ||
+		strings.Contains(result.Text, "No acceptance was recorded.") || strings.Contains(result.Text, "is already accepted and closed.") {
+		return false
+	}
+	var review struct{ Verdict string }
+	if json.Unmarshal(input, &review) != nil || review.Verdict != "accepted" {
+		return false
+	}
+	var receipt struct {
+		Noop bool
+		OK   *bool
+	}
+	return json.Unmarshal(receiptObjectBytes(result.Text), &receipt) != nil || !receipt.Noop && (receipt.OK == nil || *receipt.OK)
+}
+
+// Match Web replyPaths card candidates and explicit handover lines. A collapsed row
+// needs only counts, never the paths or a filesystem lookup.
+var backgroundCardPath = lazyre.New(`(?i)(?:^|[\s\x60'"(（「:：])((?:~/|/)[^/\s\x60'"()（）<>「」，。；！？][^\s\x60'"()（）<>「」，。；！？]*\.(?:mp4|m4v|mov|webm|mkv|mp3|m4a|aac|wav|flac|ogg|opus|png|jpg|jpeg|gif|webp|heic|heif|avif|svg|bmp|tif|tiff|ico|pdf|docx|doc|pptx|ppt|xlsx|xls|rtf|csv|ipynb|html|zip|key|pages|numbers))\b`)
+
+// i18n-ignore: task file handover markers in recorded replies.
+var backgroundFileLine = lazyre.New(`(?mi)^[ \t]*(?:file|文件)[ \t]*[:：][ \t]*[\x60'"「]?((?:~/|/)[^\r\n]+?)[\x60'"」]?[ \t]*$`)
+
+func backgroundReplyFileCount(reply string) int {
+	if !strings.Contains(reply, "/") {
+		return 0
+	}
+	paths := make(map[string]bool)
+	for _, match := range backgroundCardPath.FindAllStringSubmatch(reply, -1) {
+		paths[match[1]] = true
+		if len(paths) == 8 { // replyPaths caps automatic cards at eight.
+			break
+		}
+	}
+	for _, match := range backgroundFileLine.FindAllStringSubmatch(reply, -1) {
+		paths[match[1]] = true
+	}
+	return len(paths)
 }
 
 // backgroundCategories counts rounds by category in first-seen order.

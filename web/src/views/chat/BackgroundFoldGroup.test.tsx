@@ -226,7 +226,7 @@ describe("BackgroundFoldGroup", () => {
     ]);
     expect(lines).toHaveLength(3);
     renderGroup(lines);
-    expect(toggleBtn().textContent).toContain("后台汇报 · 3 条（督办 2 · 任务通知 1）");
+    expect(toggleBtn().textContent).toContain("后台汇报 · 3 条（督办 2 · 任务通知 1） · 已验收 1 项");
     act(() => toggleBtn().click());
 
     const headers = [...host.querySelectorAll<HTMLButtonElement>("[data-supervision] > button")];
@@ -671,6 +671,41 @@ describe("BackgroundFoldGroup server KindFold(scope='background') lazy expansion
     },
   };
   const serverFoldLine: ServerBackgroundFoldLine = { kind: "background_fold", id: serverFoldItem.id, item: serverFoldItem };
+
+  it("matches inline and server delivery cues without expanding or counting the same entry twice", async () => {
+    const time = at("2026-12-10T09:00:00Z");
+    const lines = buildFoldLines([
+      supervisionInput("u", 1, time),
+      answer("draft", 2, time, "Checking /tmp/draft.pdf"),
+      { id: "review", seq: 3, role: "assistant", kind: "tool_use", tool_use_id: "r", tool_name: "persona_tool_call",
+        tool_input: { name: "task_review", arguments: { verdict: "accepted" } } },
+      { id: "done", seq: 4, role: "user", kind: "tool_result", tool_use_id: "r", text: "Accepted and closed." },
+      answer("a", 5, time, "Ready: /output/demo.mp4\nfile: /output/demo.mp4\n[Preview](~/preview.png)"),
+    ]);
+    const server: ServerBackgroundFoldLine = { ...serverFoldLine, item: { ...serverFoldItem, fold: {
+      ...serverFoldItem.fold!, rounds: 1, categories: [{ kind: "supervision", count: 1 }], accepted_count: 1, file_count: 2,
+    } } };
+    for (const [locale, expected] of [
+      ["zh-Hans", "后台汇报 · 督办 · 已验收 1 项 · 2 个文件"],
+      ["en", "Background report · Supervision · 1 accepted · 2 files"],
+      ["ja", "バックグラウンド報告 · 進捗チェック · 検収済み 1件 · ファイル 2件"],
+    ] as const) {
+      await initI18n(locale);
+      expect(summarizeBackgroundGroup(lines)).toBe(expected);
+      expect(summarizeBackgroundGroup([server])).toBe(expected);
+    }
+    await initI18n("en");
+    renderGroup([...lines, server], { entries: [
+      { kind: "chat", id: lines[0]!.id, line: lines[0]! },
+      { kind: "server_fold", id: server.id, line: server },
+    ] });
+    expect(toggleBtn().querySelector(".truncate")?.textContent).toBe("Background reports · 2 (Supervision 2) · 2 accepted · 4 files");
+    expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-background-fold-body]")).toBeNull();
+    const single = (text: string) => buildFoldLines([supervisionInput("s", 1, time), answer("r", 2, time, text)]);
+    expect(summarizeBackgroundGroup(single("file: /output/review notes.txt"))).toBe("Background report · Supervision · 1 file");
+    expect(summarizeBackgroundGroup(single("No changes."))).toBe("Background report · Supervision");
+  });
 
   it("summarizes KindFold(scope='background') with rounds & categories and lazily fetches once, reusing session cache on reopen", async () => {
     const cache = new Map<string, ExpandedBackgroundFold>();

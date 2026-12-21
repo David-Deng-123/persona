@@ -42,6 +42,8 @@
   "bg_review_cancelled": "取り消し：{title}",
   "bg_review_needs_user": "判断待ち：{title}",
   "bg_review_parked": "保留：{title}",
+  "bg_group_accepted": "検収済み {count}件",
+  "bg_group_files_other": "ファイル {count}件",
   "bg_group_single": "バックグラウンド報告 · {kind}",
   "bg_group_many_other": "バックグラウンド報告 · {count}件（{breakdown}）",
   "bg_group_part": "{kind} {count}",

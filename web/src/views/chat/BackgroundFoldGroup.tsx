@@ -4,8 +4,8 @@ import { lineItemIds } from "../../lib/chat-search";
 import type { FeedItem } from "../../lib/feed";
 import { clock } from "../../lib/format";
 import { distinctReviewSources, parseInternalCardReview } from "../../lib/internal-card-review";
-import type { BackgroundFoldCategory } from "../../lib/main-chat-fold";
-import type { ChatLine } from "../../lib/turns";
+import { acceptedBackgroundReview, type BackgroundFoldCategory } from "../../lib/main-chat-fold";
+import { replyPaths, type ChatLine } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { StatusMark } from "../../ui/StatusMark";
@@ -124,6 +124,33 @@ export function countBackgroundGroup(lines: FoldGroupLines, entries?: readonly B
   return tallyBackgroundGroup(lines, entries).count;
 }
 
+function deliveryHint(lines: FoldGroupLines): string {
+  let accepted = 0, files = 0;
+  for (const line of lines) {
+    if (line.kind === "background_fold") {
+      accepted += line.item.fold?.accepted_count ?? 0;
+      files += line.item.fold?.file_count ?? 0;
+    } else if (line.kind === "supervision") {
+      let reply = "";
+      for (const child of line.lines) {
+        if (child.kind !== "segment") continue;
+        for (const step of child.seg.steps) {
+          if (step.kind === "tool" && acceptedBackgroundReview(step.use, step.result)) accepted++;
+        }
+        const answer = child.seg.answer;
+        if (answer?.role === "assistant" && !answer.narration && answer.text) reply = answer.text;
+      }
+      if (!reply.includes("/")) continue;
+      const paths = new Set(replyPaths(reply));
+      // i18n-ignore: explicit task file handover markers, including non-media files.
+      for (const match of reply.matchAll(/^[ \t]*(?:file|文件)[ \t]*[:：][ \t]*[`'"「]?((?:~\/|\/)[^\r\n]+?)[`'"」]?[ \t]*$/gim)) paths.add(match[1]);
+      files += paths.size;
+    }
+  }
+  return (accepted ? " · " + t("chat-lines.bg_group_accepted", { count: accepted }) : "") +
+    (files ? " · " + t("chat-lines.bg_group_files", { count: files }) : "");
+}
+
 /** One restrained summary phrase for a contiguous inline group of folded background rounds, server folds, reviews, and automated feed rows. */
 export function summarizeBackgroundGroup(
   lines: FoldGroupLines,
@@ -133,13 +160,13 @@ export function summarizeBackgroundGroup(
   if (lines.some((line) => "live" in line && line.live)) return t("chat-lines.bg_group_running", { count });
   if (count === 1) {
     const only = CATEGORY_ORDER.find((cat) => counts.has(cat)) ?? "supervision";
-    return t("chat-lines.bg_group_single", { kind: t(CATEGORY_KEY[only]) });
+    return t("chat-lines.bg_group_single", { kind: t(CATEGORY_KEY[only]) }) + deliveryHint(lines);
   }
   const breakdown = CATEGORY_ORDER
     .filter((cat) => counts.has(cat))
     .map((cat) => t("chat-lines.bg_group_part", { kind: t(CATEGORY_KEY[cat]), count: counts.get(cat)! }))
     .join(" · ");
-  return t("chat-lines.bg_group_many", { count, breakdown });
+  return t("chat-lines.bg_group_many", { count, breakdown }) + deliveryHint(lines);
 }
 
 /** One restrained summary for a consecutive run of completed internal card reviews. A single shared source names it;

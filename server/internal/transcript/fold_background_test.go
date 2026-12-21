@@ -964,3 +964,46 @@ func TestFoldBackgroundPlanAUnifiedBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestFoldBackgroundDeliveryCounts(t *testing.T) {
+	open := func(seq int) proto.Item {
+		return bgUser(seq, "Inspect /input/source.pdf", &proto.MessageSource{Kind: proto.SourceSupervision})
+	}
+	failed := bgResult(3, "retry", "file: /tmp/log.txt")
+	failed.IsError = true
+	items := []proto.Item{
+		open(1), bgCall(2, "retry", "task_review", `{"verdict":"accepted"}`), failed,
+		bgAssistantText(4, "Checking /tmp/draft.mp4"),
+		bgCall(5, "review", "persona_tool_call", `{"name":"task_review","arguments":{"verdict":"accepted"}}`),
+		bgResult(6, "review", "Accepted and closed."),
+		bgAssistantText(7, "Ready: /output/demo.mp4\nfile: /output/demo.mp4\n[Preview](~/preview.png)"),
+		open(8), bgCall(9, "other", "task_review", `{"verdict":"rework"}`), bgResult(10, "other", "Retrying"),
+		bgAssistantText(11, "file: /output/review notes.txt"),
+	}
+	got := FoldBackground(items, BackgroundFoldOptions{})
+	if len(got) != 1 || got[0].Fold == nil {
+		t.Fatalf("expected one collapsed group, got %+v", got)
+	}
+	f := got[0].Fold
+	if f.Rounds != 2 || f.AcceptedCount != 1 || f.FileCount != 3 {
+		t.Fatalf("unexpected delivery counts: %+v", f)
+	}
+	quiet := FoldBackground(items[:3], BackgroundFoldOptions{})
+	if len(quiet) != 1 || quiet[0].Fold == nil {
+		t.Fatal("expected a folded retry")
+	}
+	raw, err := json.Marshal(quiet[0].Fold)
+	if err != nil || strings.Contains(string(raw), "accepted_count") || strings.Contains(string(raw), "file_count") {
+		t.Fatalf("quiet fold should omit both counts: %s (%v)", raw, err)
+	}
+}
+
+func TestFoldBackgroundIgnoresUnrecordedAcceptance(t *testing.T) {
+	for _, receipt := range []string{`{"noop":true}`, `{"ok":false}`, "No acceptance was recorded.", "Task example is already accepted and closed."} {
+		items := reviewToolRound(reviewSupervisionOpening(), "retry", "task_review", `{"verdict":"accepted"}`, receipt)
+		got := FoldBackground(items, BackgroundFoldOptions{})
+		if len(got) != 1 || got[0].Fold == nil || got[0].Fold.AcceptedCount != 0 {
+			t.Fatalf("unexpected fold for %q: %+v", receipt, got)
+		}
+	}
+}

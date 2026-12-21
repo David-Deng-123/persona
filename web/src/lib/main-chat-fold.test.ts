@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { chatLines, mergeItems, projectChatLines, withoutFolded } from "./turns";
 import { splitBackgroundActivity } from "./quiet-activity";
-import { backgroundFoldCategory, foldsMainChatBackground } from "./main-chat-fold";
+import { acceptedBackgroundReview, backgroundFoldCategory, foldsMainChatBackground } from "./main-chat-fold";
 import { hasOwnerRequestContext } from "./message-source";
 import type { FeedItem } from "./feed";
 import type { Item, MessageSource } from "./types";
@@ -258,6 +258,22 @@ describe("backgroundFoldCategory", () => {
     expect(category(chatLines([relay, notify, result(3, notify)], on))).toBe("conversation");
     const quoted = { ...notify, tool_input: { name: "notify_user", arguments: { push_level: "P1", owner_quote: "Check this." } } };
     expect(kinds(chatLines([relay, quoted, result(3, quoted)], on))).toEqual(["segment"]);
+  });
+
+  it("keeps deliveries folded until supervision explicitly shows them", () => {
+    const review = call(2, "task_review", { verdict: "accepted" });
+    const receipt = result(3, review, "Accepted and closed.");
+    const finish = call(4, "supervision_finish", { visibility: "user", summary: "Ready" });
+    const delivery = answer(6, "file: /output/demo.mp4");
+    const items = [supervision(1), review, receipt];
+    expect(kinds(chatLines([...items, delivery], on))).toEqual(["supervision"]);
+    expect(kinds(chatLines([...items, finish, result(5, finish, '{"visibility":"user"}'), delivery], on))).toEqual(["segment"]);
+    expect(acceptedBackgroundReview(review, receipt)).toBe(true);
+    expect(acceptedBackgroundReview(review)).toBe(false);
+    expect(acceptedBackgroundReview(review, result(3, review, "Failed", true))).toBe(false);
+    for (const text of ['{"noop":true}', '{"ok":false}', "No acceptance was recorded.", "Task example is already accepted and closed."]) {
+      expect(acceptedBackgroundReview(review, result(3, review, text))).toBe(false);
+    }
   });
 
   it("aligns task_review boundaries with server Plan A (#36137): autonomous accepted folds, owner-facing & incomplete fail visible", () => {

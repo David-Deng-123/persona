@@ -56,3 +56,17 @@ func TestSilentSupervisionCloseContractLocalizedWakes(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisionDeliveryVisibility(t *testing.T) {
+	for _, autonomous := range []bool{false, true} {
+		policy := RenderSupervisionInstructionsFor(SupervisionParts{Main: true, Autonomous: autonomous})
+		if !strings.Contains(policy, `supervision_finish(visibility="user")`) || !strings.Contains(policy, "files") || !strings.Contains(policy, "Triage folds by default") {
+			t.Errorf("missing inline delivery rule (autonomous=%v)", autonomous)
+		}
+	}
+	for _, desc := range []string{Tool("supervision_finish").Description, SOTATool("supervision_finish", "").Description} {
+		if !strings.Contains(desc, `visibility="user"`) || !strings.Contains(desc, "files") {
+			t.Errorf("missing delivery hint: %s", desc)
+		}
+	}
+}

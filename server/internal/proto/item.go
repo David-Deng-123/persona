@@ -76,6 +76,9 @@ type Fold struct {
 	Rounds int `json:"rounds,omitempty"`
 	// Categories counts the merged background rounds by FoldBackgroundCategory, in first-seen order.
 	Categories []FoldCategoryCount `json:"categories,omitempty"`
+	// Successful acceptances and distinct file references per final reply in a background fold.
+	AcceptedCount int `json:"accepted_count,omitempty"`
+	FileCount     int `json:"file_count,omitempty"`
 	// Errors: how many of the run's tool results were errors, and ToolNames the tools it called, each once in the
 	// order first called, at most FoldToolNamesMax: what a reader needs to tell a run that went wrong without opening
 	// it (docs/protocol/protocol.md "Folded work"). ToolNames is always a list: a fold without it (an older node) says

@@ -244,6 +244,16 @@ export function strictInternalReview(result: Item | undefined): boolean {
 const isEscalatedReviewText = (raw: string): boolean =>
   raw.includes("The owner was asked whether to postpone it") || raw.includes("waits for the user") || raw.includes("started on the next model candidate");
 
+/** Count actual closeouts only. Some declined or repeated reviews return a successful tool result. */
+export function acceptedBackgroundReview(use: Item, result?: Item): boolean {
+  if (!result || result.is_error || isIncompleteTool(use) || isIncompleteTool(result)) return false;
+  const { bareName, input } = readPersonaToolCall(use);
+  if (bareName !== "task_review" || input?.verdict !== "accepted" || input.user_check === true) return false;
+  const receipt = receiptOf(result);
+  return receipt?.noop !== true && receipt?.ok !== false &&
+    !/No acceptance was recorded\.|is already accepted and closed\./.test(result.text ?? "");
+}
+
 /** Whether a task_review receipt shows the server converted parked/rework into an owner-facing decision (R9-03). */
 export function taskReviewEscalatedToOwner(result: Item | undefined): boolean {
   if (!result || result.is_error) return false;

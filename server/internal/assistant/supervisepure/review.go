@@ -225,6 +225,9 @@ func NeedsUserReviewReply(
 
 // AcceptedReviewReply formats the tool_result text returned after task_review(verdict="accepted") closes a task.
 func AcceptedReviewReply(todoID, against string, withdraw, verifiedBySupervisor, ownerDelivered, carded bool) string {
+	const delivery = "If the user is waiting, share the result briefly with any files. " +
+		`To show them inline during supervision, call supervision_finish(visibility="user", summary=...). ` +
+		"Otherwise the reply and files fold into background activity. "
 	switch {
 	case withdraw:
 		return fmt.Sprintf("Task %s: you withdrew its needs_user and accepted it yourself; it is closed. Its decision card "+
@@ -232,8 +235,8 @@ func AcceptedReviewReply(todoID, against string, withdraw, verifiedBySupervisor,
 			"push went out. Don't tell the user unless they asked about it.", todoID) + against
 	case verifiedBySupervisor:
 		return fmt.Sprintf("Task %s is accepted and closed, and marked verified by you: its \"Please verify\" card now says so and the "+
-			"user is not asked to pass it. Tell the user the result in a line only if "+
-			"they are waiting for it, and hand out or schedule anything that follows (TestFlight, closing an issue).", todoID) + against
+			"user is not asked to pass it. ", todoID) + delivery +
+			"Hand out or schedule anything that follows (TestFlight, closing an issue)." + against
 	case ownerDelivered:
 		return fmt.Sprintf("Task %s is accepted and closed. Its result is in the originating conversation.", todoID) + against
 	case carded:
@@ -241,7 +244,7 @@ func AcceptedReviewReply(todoID, against string, withdraw, verifiedBySupervisor,
 			"why in a sentence, the link) went to the user in Lark, marked checked by you (nothing waits for them): don't push the result again. Hand out or schedule anything that "+
 			"follows (deploy, TestFlight, closing an issue).", todoID) + against
 	default:
-		return fmt.Sprintf("Task %s is accepted and closed. Tell the user the result in a line or two "+
-			"if they are waiting for it, and hand out or schedule anything that follows (deploy, TestFlight, closing an issue).", todoID) + against
+		return fmt.Sprintf("Task %s is accepted and closed. ", todoID) + delivery +
+			"Hand out or schedule anything that follows (deploy, TestFlight, closing an issue)." + against
 	}
 }
