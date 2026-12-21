@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -294,28 +293,22 @@ func TestSearchRefusalSurvivesRestartUntilVersionChanges(t *testing.T) {
 	}
 }
 
-type segmentHost struct {
-	*testHost
-	owner *db.LogicalConversation
-}
-
-func (h *segmentHost) SearchOwners() conversationhistory.LogicalLookup {
-	return func(machine, session string) (*db.LogicalConversation, error) {
-		return h.owner, nil
-	}
-}
-
 func TestSearchRefusalRechecksOnlyChangedOwner(t *testing.T) {
-	c, h, feed, st := indexRig(t, "trip")
-	host := &segmentHost{h, &db.LogicalConversation{MachineID: "server", SessionID: "parent", Epoch: 1}}
-	c.host = host
+	_, h, feed, st := indexRig(t, "trip")
+	owners := map[[2]string]*db.LogicalConversation{
+		{"server", "trip"}: {MachineID: "server", SessionID: "parent", Epoch: 1},
+	}
+	cached := func() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation) { return nil, owners }
+	aliases := func(machine string) []string { return []string{machine} }
+	c := NewWithOwners(h, cached, aliases)
+	c.UseIndexFakes(feed.fetch, st)
 	feed.items["trip"] = longConversation(1, "weekend")
 	c.searchSweep(t.Context())
 	h.list[0].Rev++
 	feed.fail = &rpc.Error{Code: "private_segment"}
 	c.searchSweep(t.Context())
 	before := feed.attemptCount("trip")
-	c = New(host)
+	c = NewWithOwners(h, cached, aliases)
 	c.UseIndexFakes(feed.fetch, st)
 	c.searchSweep(t.Context())
 	c.ForgetRefusals()
@@ -323,7 +316,7 @@ func TestSearchRefusalRechecksOnlyChangedOwner(t *testing.T) {
 	if feed.attemptCount("trip") != before {
 		t.Fatal("restart or unrelated logical change retried a refused cursor")
 	}
-	host.owner = nil
+	delete(owners, [2]string{"server", "trip"})
 	c.ForgetRefusals()
 	feed.items["trip"] = longConversation(2, "weekend")
 	c.searchSweep(t.Context())

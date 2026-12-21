@@ -93,6 +93,7 @@ type searchIndex struct {
 	ownerGen      uint64
 	logicalGen    uint64
 	refusalsDirty bool
+	owners        func() conversationhistory.LogicalLookup
 	// For tests: the page reader, store, clock, throttle wait, and restart-recheck batch cap.
 	fetch        func(ctx context.Context, machine, session string, afterSeq int) (searchPage, error)
 	store        searchStore
@@ -346,7 +347,10 @@ func (s *Component) searchSweep(ctx context.Context) time.Duration {
 	defer s.saveRefusals(ctx)
 	staging := s.staging()
 	list, _ := s.Conversations(ctx)
-	owners := s.refusalOwners()
+	var owners conversationhistory.LogicalLookup
+	if s.search.owners != nil {
+		owners = s.search.owners()
+	}
 	now := s.searchNow()
 	sweepStart := time.Now()
 	type due struct {

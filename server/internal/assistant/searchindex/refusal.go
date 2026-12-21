@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // The assistant store keeps one snapshot per index, written only on changed sweeps.
@@ -26,13 +27,17 @@ type refusalSnapshot struct {
 	Rows  map[string]map[string]searchRefusal
 }
 
-func (c *Component) refusalOwners() conversationhistory.LogicalLookup {
-	if h, ok := c.host.(interface {
-		SearchOwners() conversationhistory.LogicalLookup
-	}); ok {
-		return h.SearchOwners()
+// NewWithOwners resolves physical aliases against one cached logical snapshot per sweep.
+func NewWithOwners(h Host, cached func() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation), aliases func(string) []string) *Component {
+	c := New(h)
+	c.search.owners = func() conversationhistory.LogicalLookup {
+		_, index := cached()
+		if index == nil {
+			return nil
+		}
+		return conversationhistory.IndexLookup(index, aliases)
 	}
-	return nil
+	return c
 }
 
 func refusalOwner(lookup conversationhistory.LogicalLookup, k searchKey) ([2]string, int64, bool) {

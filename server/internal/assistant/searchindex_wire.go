@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
-	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/db"
@@ -27,7 +26,7 @@ func (s *Service) searchIndex() *searchindex.Component {
 	if c := s.search.Load(); c != nil {
 		return c
 	}
-	s.search.CompareAndSwap(nil, searchindex.New(searchindexHost{s, s, s}))
+	s.search.CompareAndSwap(nil, searchindex.NewWithOwners(searchindexHost{s, s, s}, s.logicalHistory().LogicalIndexCached, s.physicalAliases))
 	return s.search.Load()
 }
 
@@ -95,12 +94,3 @@ func (h searchindexHost) OwnerLines(ctx context.Context, c proto.Session, rows [
 
 // StoreDurable asks the to-dos' question (todoDB).
 func (h searchindexHost) StoreDurable() bool { return h.s.todoDB() != nil }
-
-// SearchOwners uses the same physical aliases as a logical read, with one snapshot per sweep.
-func (h searchindexHost) SearchOwners() conversationhistory.LogicalLookup {
-	_, index := h.s.logicalHistory().LogicalIndexCached()
-	if index == nil {
-		return nil
-	}
-	return conversationhistory.IndexLookup(index, h.s.physicalAliases)
-}
