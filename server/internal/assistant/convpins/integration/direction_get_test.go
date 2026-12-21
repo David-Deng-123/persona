@@ -3,7 +3,6 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery/mcpdiscoverytest"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
+	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery/mcpdiscoverytest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
@@ -34,6 +34,21 @@ func (*directionStore) FeedConversations(context.Context, []string, []string) (m
 	return nil, nil
 }
 
+// Only the stored space distinguishes these offline directions. An empty
+// value identifies the default space, while a missing key is unknown.
+func (*directionStore) ConversationSpaces(_ context.Context, ids []string) (map[string]string, error) {
+	spaces := map[string]string{}
+	for _, id := range ids {
+		switch id {
+		case "past-public":
+			spaces[id] = ""
+		case "past-private":
+			spaces[id] = "private-vault"
+		}
+	}
+	return spaces, nil
+}
+
 const directionPR = "https://github.com/example/project/pull/7"
 
 func (*directionStore) TodoRepositories(_ context.Context, id string) (repositorywire.TaskSet, error) {
@@ -48,7 +63,9 @@ func TestDirectionGet(t *testing.T) {
 	st := &directionStore{memTodoStore: newMemTodoStore()}
 	seedProfileRaw(t, st, "main-0001", []string{"dir-a", "dir-b", "dir-private"})
 	now := time.Now().UTC()
+	ended := map[string]any{"name": "Past", "by": "user", "machine_id": "mac", "at": now, "ended_at": now}
 	g.Put(t, st, settings.DirectionsKey, map[string]any{
+		"past-public": ended, "past-private": ended, "past-unknown": ended,
 		"dir-a":     map[string]any{"name": "Release", "by": "user", "project": "project", "notes": "Check devices", "auto_review_policy": "on_demand", "machine_id": "mac", "at": now},
 		"dir-ended": map[string]any{"name": "Previous", "by": "user", "machine_id": "mac", "at": now, "ended_at": now},
 	})
@@ -131,10 +148,13 @@ func TestDirectionGet(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
-	if raw := call("main-0001", `{"id":"dir-ended"}`, false); !strings.Contains(raw, "ended_at") {
-		t.Fatal(raw)
+	for _, id := range []string{"dir-ended", "past-public"} {
+		if raw := call("main-0001", `{"id":"`+id+`"}`, false); !strings.Contains(raw, "ended_at") {
+			t.Fatal(raw)
+		}
 	}
 	for _, q := range [][2]string{{"dir-a", `{"id":"dir-b"}`}, {"ordinary", `{"id":"dir-a"}`}, {"ordinary", "{}"}, {"main-0001", "{}"},
+		{"main-0001", `{"id":"past-private"}`}, {"main-0001", `{"id":"past-unknown"}`},
 		{"main-0001", `{"id":"unknown"}`}, {"main-0001", `{"id":"dir-private"}`}, {"dir-private", "{}"}} {
 		if text := call(q[0], q[1], true); text == "" || strings.Contains(text, "Check devices") {
 			t.Fatal(text)

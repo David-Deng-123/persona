@@ -478,7 +478,9 @@ func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.R
 	private := func(space string) bool {
 		return s.privateSupervisor(ctx, space) || s.trackPolicy(ctx, space).DenyMainRead
 	}
-	if (!known && !slices.Contains(cfg.Leaders, id)) || s.directionHidden(ctx, id, d, known, private) || s.noticePrivate(ctx, "", id) {
+	seat, _ := s.activeSupervisor(ctx, id)
+	if (!known && !slices.Contains(cfg.Leaders, id)) || s.directionHidden(ctx, id, d, known, private) ||
+		(seat.IsSpace() && private(seat.Space)) || (d.Outside != nil && s.noticePrivate(ctx, "", id)) {
 		return "", convpins.ErrDirectionDenied
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
