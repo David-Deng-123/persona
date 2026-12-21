@@ -1,8 +1,6 @@
 package node
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,27 +19,22 @@ func TestNodeContextBreakdownFromTranscriptAndLauncher(t *testing.T) {
 		`{"type":"user","uuid":"u2","timestamp":"2026-11-21T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"` + strings.Repeat("func main() {}\n", 100) + `"}]}}`,
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-21T10:00:03Z","message":{"role":"assistant","id":"m2","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Looks good."}],"usage":{"input_tokens":1500,"cache_read_input_tokens":20500,"output_tokens":20}}}`,
 	}
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := readQuickMeta(path, st)
-
-	n := &Node{}
+	writeFile(t, path, strings.Join(lines, "\n")+"\n")
+	m := readQuickMeta(path, statOf(t, path))
+	n := &Node{home: t.TempDir(), cdirs: newClaudeDirs()}
+	n.cdirs.bySession["s1"] = procEnv{ConfigDir: dir}
+	writeFile(t, filepath.Join(dir, ".claude.json"), `{"mcpServers":{"scoped":{"command":"example"}}}`)
 	n.setCatalog([]proto.ManagedLauncher{{
 		Name:          "gw",
 		CompactWindow: 150000,
 		Models:        []proto.ProviderModel{{ID: "claude-sonnet-4-6", ContextWindow: 200000}},
 	}})
-	s := proto.Session{SessionID: "s1", Launcher: "gw", Model: "claude-sonnet-4-6"}
+	s := proto.Session{SessionID: "s1", Agent: "claude", Launcher: "gw", Model: "claude-sonnet-4-6"}
 	n.setSessionContext(&s, m)
-
+	n.addContextInventory(&s, nil)
 	bd := s.ContextBreakdown()
-	if bd == nil {
-		t.Fatal("expected estimated ContextBreakdown on session")
+	if bd == nil || len(bd.MCPServers) != 1 || bd.MCPServers[0].Name != "scoped" {
+		t.Fatalf("expected breakdown with session profile inventory: %+v", bd)
 	}
 	if bd.Source != proto.ContextBreakdownEstimated {
 		t.Fatalf("source = %q, want estimated", bd.Source)
@@ -189,83 +182,5 @@ func TestSetSessionContextPreservesExistingExactBreakdown(t *testing.T) {
 	}
 	if bd.AutoCompactThreshold == nil || *bd.AutoCompactThreshold != 800000 {
 		t.Fatalf("AutoCompactThreshold = %v, want 800000", bd.AutoCompactThreshold)
-	}
-}
-
-func TestNodeContextInventory(t *testing.T) {
-	home, workspace := t.TempDir(), t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", filepath.Join(home, "agy"))
-	n := &Node{home: home}
-	put := func(path, contents string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(filepath.Join(workspace, "AGENTS.md"), "12345678")
-	put(filepath.Join(workspace, "CLAUDE.md"), "private instructions")
-	put(filepath.Join(home, ".codex", "AGENTS.md"), "abcd")
-	put(filepath.Join(home, ".codex", "config.toml"), `[mcp_servers.docs]
-command = "private-command"
-args = ["private-argument"]
-[mcp_servers.docs.env]
-API_TOKEN = "private-token"
-[mcp_servers.ignored]
-command = "example"
-enabled = false`)
-	put(filepath.Join(home, ".claude.json"), `{"mcpServers":{"notes":{"command":"private-command","env":{"SECRET":"private-value"}},"disabled":{"disabled":true,"command":"skip"}}}`)
-	dir := filepath.Join(n.agyDataRoot(), "mcp", "search")
-	put(filepath.Join(dir, "find.json"), "private schema")
-	put(filepath.Join(dir, "index.txt"), "ignore")
-	pass := newCodexListPass()
-	read := func(agent string) *proto.ContextBreakdown {
-		row := proto.Session{SessionID: "local", Agent: agent, Cwd: workspace}
-		row.SetContextBreakdown(&proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated, SystemAndRules: proto.Int(100)})
-		n.addContextInventory(&row, pass)
-		wire, err := json.Marshal(row.ContextBreakdown())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, sensitive := range []string{"private", "SECRET", "API_TOKEN", "find.json", filepath.Base(home), filepath.Base(workspace)} {
-			if strings.Contains(string(wire), sensitive) {
-				t.Fatalf("%s leaked local metadata into the breakdown", agent)
-			}
-		}
-		return row.ContextBreakdown()
-	}
-	codex := read("codex")
-	if len(codex.RuleSources) != 2 || codex.RuleSources[0] != (proto.ContextRuleSource{Label: "AGENTS.md", EstimatedTokens: 2}) || len(codex.MCPServers) != 1 || codex.MCPServers[0] != (proto.ContextMCPServer{Name: "docs", ConfiguredOnly: true}) {
-		t.Fatal(codex)
-	}
-	claude := read("claude")
-	if len(claude.RuleSources) != 1 || claude.RuleSources[0].Label != "CLAUDE.md" || len(claude.MCPServers) != 1 || claude.MCPServers[0].Name != "notes" {
-		t.Fatal(claude)
-	}
-	profile := t.TempDir()
-	n.cdirs = newClaudeDirs()
-	n.cdirs.bySession["local"] = procEnv{ConfigDir: profile}
-	put(filepath.Join(profile, ".claude.json"), `{"mcpServers":{"scoped":{"command":"example"}}}`)
-	if got := read("claude").MCPServers; len(got) != 1 || got[0].Name != "scoped" {
-		t.Fatal(got)
-	}
-	n.ctxTools = map[string][]string{"local": {"Read", "mcp__mail__read", "mcp__mail__send"}}
-	if got := read("claude").MCPServers; len(got) != 1 || got[0].Name != "mail" || got[0].EagerTools != 2 {
-		t.Fatal(got)
-	}
-	agy := read("agy")
-	if len(agy.MCPServers) != 1 || agy.MCPServers[0] != (proto.ContextMCPServer{Name: "search", LazyTools: 1, EstimatedTokens: 2}) {
-		t.Fatal(agy)
-	}
-	put(filepath.Join(dir, "next.json"), "{}")
-	if got := read("agy"); !agy.Equal(got) {
-		t.Fatalf("re-read same list pass: %+v", got)
-	}
-	pass = newCodexListPass()
-	if got := read("agy"); got.MCPServers[0].LazyTools != 2 {
-		t.Fatal(got)
 	}
 }

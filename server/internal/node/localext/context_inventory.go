@@ -1,4 +1,4 @@
-package node
+package localext
 
 import (
 	"maps"
@@ -7,62 +7,49 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/node/agyswarm"
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// Enrich live local rows only. A current config cannot reconstruct an offline
-// session. Runtime observations take precedence over local estimates.
-func (n *Node) addContextInventory(s *proto.Session, p *codexListPass) {
+// ContextInventory shares bounded reads across sessions in a single list pass.
+// Its zero value starts a fresh pass.
+type ContextInventory struct {
+	configs map[string]*localMCPConfig
+	schemas map[string][]proto.ContextMCPServer
+}
+
+// Add fills missing inventory from the session's local profile, leaving runtime
+// measurements and the original category totals intact.
+func (p *ContextInventory) Add(s *proto.Session, home, profile string, tools []string, stat func(string) (os.FileInfo, error)) {
 	b := s.ContextBreakdown()
-	if b == nil || s.Status == proto.StatusOffline || !filepath.IsAbs(n.home) || s.SourceInstanceID == agyRemoteRuntimeID {
+	if b == nil {
 		return
-	}
-	if p == nil {
-		p = newCodexListPass()
 	}
 	out := *b
 	var rule, global, config string
 	switch s.Agent {
 	case "codex":
-		global = n.codexHomeOf(s.SessionID)
-		rule = "AGENTS.md"
-		config = filepath.Join(global, "config.toml")
-	case "claude":
-		rule = "CLAUDE.md"
-		// Consult the last process scan without triggering another one.
-		var profile string
-		if dirs := n.cdirs; dirs != nil {
-			dirs.mu.Lock()
-			profile = dirs.bySession[s.SessionID].ConfigDir
-			dirs.mu.Unlock()
-		}
+		rule, global = "AGENTS.md", profile
 		if filepath.IsAbs(profile) {
-			global = profile
-		} else if !s.Assistant {
-			global = n.defaultClaudeDir()
-			if global != filepath.Join(n.home, ".claude") || n.sessionScope != nil || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-				profile = global
-			}
+			config = filepath.Join(profile, "config.toml")
 		}
+	case "claude":
+		rule, global = "CLAUDE.md", profile
 		if !s.Assistant && (profile == "" || filepath.IsAbs(profile)) {
-			config = claudeGlobalConfigPath(n.home, profile)
-		}
-		if len(out.MCPServers) == 0 {
-			n.mu.Lock()
-			tools := n.ctxTools[s.SessionID]
-			n.mu.Unlock()
-			if len(tools) > 0 {
-				out.MCPServers = transcript.ContextMCPServers(tools, false)
+			if profile == "" {
+				global = filepath.Join(home, ".claude")
 			}
+			config = usagequota.ClaudeGlobalConfigPath(home, profile)
 		}
-	case agyAgent:
-		if len(out.MCPServers) == 0 {
-			conversation, _, _ := agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID)
-			out.MCPServers = p.agySchemas(n.agyRootKnownFor(conversation))
+		if len(out.MCPServers) == 0 && len(tools) > 0 {
+			out.MCPServers = transcript.ContextMCPServers(tools, false)
 		}
-		global = filepath.Join(n.home, ".gemini")
+	case "agy":
+		if len(out.MCPServers) == 0 && filepath.IsAbs(profile) {
+			out.MCPServers = p.agySchemas(profile)
+		}
+		global = filepath.Join(home, ".gemini")
 		rule = "GEMINI.md"
 	default:
 		return
@@ -72,7 +59,7 @@ func (n *Node) addContextInventory(s *proto.Session, p *codexListPass) {
 			if !filepath.IsAbs(dir) || i == 0 && dir == global {
 				continue
 			}
-			info, err := p.stat(filepath.Join(dir, rule))
+			info, err := stat(filepath.Join(dir, rule))
 			if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= 1<<20 {
 				label := rule
 				if dir == global {
@@ -92,14 +79,14 @@ func (n *Node) addContextInventory(s *proto.Session, p *codexListPass) {
 
 // Share the bounded config read across live sessions in the same list pass.
 // A configured name alone provides no evidence of a tool count or token cost.
-func (p *codexListPass) configuredServers(path, cwd string) []proto.ContextMCPServer {
-	cfg, ok := p.contextConfigs[path]
+func (p *ContextInventory) configuredServers(path, cwd string) []proto.ContextMCPServer {
+	cfg, ok := p.configs[path]
 	if !ok {
-		if p.contextConfigs == nil {
-			p.contextConfigs = make(map[string]*localMCPConfig)
+		if p.configs == nil {
+			p.configs = make(map[string]*localMCPConfig)
 		}
-		cfg, _ = readCLIConfigLimited(path, 256<<10)
-		p.contextConfigs[path] = cfg
+		cfg, _ = readCLIConfig(path, 256<<10)
+		p.configs[path] = cfg
 	}
 	if cfg == nil {
 		return nil
@@ -125,12 +112,12 @@ func (p *codexListPass) configuredServers(path, cwd string) []proto.ContextMCPSe
 
 // AGY lists lazy tool names in the prompt. The on-disk schemas themselves
 // aren't resident. Read directory entries only, once per root per list pass.
-func (p *codexListPass) agySchemas(root string) []proto.ContextMCPServer {
-	if cached, ok := p.contextSchemas[root]; ok {
+func (p *ContextInventory) agySchemas(root string) []proto.ContextMCPServer {
+	if cached, ok := p.schemas[root]; ok {
 		return cached
 	}
-	if p.contextSchemas == nil {
-		p.contextSchemas = make(map[string][]proto.ContextMCPServer)
+	if p.schemas == nil {
+		p.schemas = make(map[string][]proto.ContextMCPServer)
 	}
 	dir := filepath.Join(root, "mcp")
 	var servers []proto.ContextMCPServer
@@ -150,7 +137,7 @@ func (p *codexListPass) agySchemas(root string) []proto.ContextMCPServer {
 		}
 	}
 	slices.SortFunc(servers, func(a, b proto.ContextMCPServer) int { return strings.Compare(a.Name, b.Name) })
-	p.contextSchemas[root] = servers
+	p.schemas[root] = servers
 	return servers
 }
 
