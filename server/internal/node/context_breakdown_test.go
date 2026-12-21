@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,10 +207,13 @@ func TestNodeContextInventory(t *testing.T) {
 		}
 	}
 	put(filepath.Join(workspace, "AGENTS.md"), "12345678")
-	put(filepath.Join(workspace, "CLAUDE.md"), "12345")
+	put(filepath.Join(workspace, "CLAUDE.md"), "private instructions")
 	put(filepath.Join(home, ".codex", "AGENTS.md"), "abcd")
 	put(filepath.Join(home, ".codex", "config.toml"), `[mcp_servers.docs]
 command = "private-command"
+args = ["private-argument"]
+[mcp_servers.docs.env]
+API_TOKEN = "private-token"
 [mcp_servers.ignored]
 command = "example"
 enabled = false`)
@@ -222,6 +226,15 @@ enabled = false`)
 		row := proto.Session{SessionID: "local", Agent: agent, Cwd: workspace}
 		row.SetContextBreakdown(&proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated, SystemAndRules: proto.Int(100)})
 		n.addContextInventory(&row, pass)
+		wire, err := json.Marshal(row.ContextBreakdown())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sensitive := range []string{"private", "SECRET", "API_TOKEN", "find.json", filepath.Base(home), filepath.Base(workspace)} {
+			if strings.Contains(string(wire), sensitive) {
+				t.Fatalf("%s leaked local metadata into the breakdown", agent)
+			}
+		}
 		return row.ContextBreakdown()
 	}
 	codex := read("codex")

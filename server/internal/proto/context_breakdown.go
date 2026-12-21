@@ -27,15 +27,15 @@ type ContextRuleSource struct {
 
 // Only short display identifiers belong here, never paths, URLs, arguments or prompts.
 func contextIdentifier(s string) bool {
-	if len(s) == 0 || len(s) > 80 || s != strings.TrimSpace(s) || strings.Contains(s, "..") || strings.HasPrefix(s, ".") {
+	if len(s) == 0 || len(s) > 80 || strings.Contains(s, "..") || strings.HasPrefix(s, ".") {
 		return false
 	}
 	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "ghp_") || strings.HasPrefix(lower, "github_pat_") {
+	if strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "ghp_") || strings.HasPrefix(lower, "github_pat_") {
 		return false
 	}
 	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_.- ", r) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_.-", r) {
 			return false
 		}
 	}
@@ -187,7 +187,8 @@ func (b *ContextBreakdown) Sanitized() *ContextBreakdown {
 		}
 	}
 	for _, source := range b.RuleSources[:min(len(b.RuleSources), ContextInventoryLimit)] {
-		if contextIdentifier(source.Label) && source.EstimatedTokens >= 0 {
+		// Validate the identifier separately so a scope cannot hide a credential prefix.
+		if len(source.Label) <= 80 && contextIdentifier(strings.TrimPrefix(source.Label, "global ")) && source.EstimatedTokens >= 0 {
 			out.RuleSources = append(out.RuleSources, source)
 		}
 	}

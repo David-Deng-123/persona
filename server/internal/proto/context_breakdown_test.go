@@ -194,3 +194,21 @@ func TestContextBreakdownInventory(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestContextBreakdownRejectsFreeText(t *testing.T) {
+	b := &ContextBreakdown{
+		Source: ContextBreakdownExact, SystemAndRules: Int(100),
+		MCPServers: []ContextMCPServer{
+			{Name: "docs-search"}, {Name: "node --token private"}, {Name: "read the private prompt"},
+		},
+		RuleSources: []ContextRuleSource{
+			{Label: "global AGENTS.md"}, {Label: "global rules"}, {Label: "global sk-example.md"},
+			{Label: "run the following command"}, {Label: "global /home/private/CLAUDE.md"},
+		},
+	}
+	got := b.Sanitized()
+	if len(got.MCPServers) != 1 || got.MCPServers[0].Name != "docs-search" ||
+		len(got.RuleSources) != 2 || got.RuleSources[0].Label != "global AGENTS.md" || got.RuleSources[1].Label != "global rules" {
+		t.Fatalf("unexpected display identifiers: %+v", got)
+	}
+}
