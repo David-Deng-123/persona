@@ -1668,3 +1668,98 @@ test('session.start forwards attached images for standard and assistant pi-web s
     },
   ])
 })
+
+test('piWebOf parses --port/--hostname, equals syntax, last-flag overrides, -- terminator, and valid port bounds', () => {
+  const base = ['node', '/x/@agegr/pi-web/node_modules/next/dist/bin/next', 'start']
+  assert.deepEqual(
+    piWebOf([...base, '--port', '30200', '--hostname', '127.0.0.2'], {}),
+    { port: 30200, host: '127.0.0.2', password: undefined },
+  )
+  assert.deepEqual(
+    piWebOf([...base, '--port=30201', '--hostname=::1'], {}),
+    { port: 30201, host: '::1', password: undefined },
+  )
+  assert.deepEqual(
+    piWebOf([...base, '-p=30202', '-H=127.0.0.3'], {}),
+    { port: 30202, host: '127.0.0.3', password: undefined },
+  )
+  // Wrapper scripts often append overrides after defaults; last flag must win.
+  assert.deepEqual(
+    piWebOf([...base, '-p', '30141', '--port', '30203', '-H', '127.0.0.1', '--hostname=127.0.0.4'], {}),
+    { port: 30203, host: '127.0.0.4', password: undefined },
+  )
+  // Stop parsing flags at --.
+  assert.deepEqual(
+    piWebOf([...base, '-p', '30204', '--', '--port', '39999', '--hostname', '127.0.0.9'], {}),
+    { port: 30204, host: '127.0.0.1', password: undefined },
+  )
+  // A flag without a value must not swallow the next flag as its value.
+  assert.deepEqual(
+    piWebOf([...base, '-H', '-p', '30205'], {}),
+    { port: 30205, host: '127.0.0.1', password: undefined },
+  )
+  assert.deepEqual(
+    piWebOf([...base, '-p', '-H', '127.0.0.5'], {}),
+    { port: 30141, host: '127.0.0.5', password: undefined },
+  )
+  // Out-of-range or non-integer ports fall back to valid PORT env or 30141.
+  assert.deepEqual(
+    piWebOf([...base, '--port', '70000', '--hostname', '0.0.0.0'], { PORT: '30206' }),
+    { port: 30206, host: '127.0.0.1', password: undefined },
+  )
+  assert.deepEqual(
+    piWebOf([...base, '--port=0'], { PORT: '99999' }),
+    { port: 30141, host: '127.0.0.1', password: undefined },
+  )
+})
+
+test('listDisk excludes retired assistant sessions on disk before recent truncation and after close', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-closed-disk-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const openPath = join(dir, 's-open.jsonl')
+  const closedPath = join(dir, 's-closed.jsonl')
+  const openEntries = [{ type: 'custom', id: 'c0', parentId: null, customType: 'persona-assistant-state', data: { mode: 'default', closed: false } }]
+  const closedEntries = [
+    { type: 'custom', id: 'c0', parentId: null, customType: 'persona-assistant-state', data: { mode: 'default', closed: false } },
+    { type: 'custom', id: 'c1', parentId: 'c0', customType: 'persona-assistant-state', data: { mode: 'default', closed: true } },
+  ]
+  const writeJsonl = (p, entries) => writeFileSync(p, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  writeJsonl(openPath, openEntries)
+  writeJsonl(closedPath, closedEntries)
+
+  const openSm = sessionManager('s-open', '/w/app', openEntries)
+  const origAppend = openSm.appendCustomEntry.bind(openSm)
+  openSm.appendCustomEntry = (customType, data) => {
+    origAppend(customType, data)
+    writeJsonl(openPath, openSm.entries)
+  }
+
+  const now = Date.now()
+  const diskRows = [
+    { id: 's-open', path: openPath, cwd: '/w/app', modified: new Date(now - 60_000) },
+    { id: 's-closed', path: closedPath, cwd: '/w/app', modified: new Date(now) },
+  ]
+  const n = await startFakeNode(t)
+  const host = createPiHost({
+    SessionManager: {
+      listAll: async () => diskRows,
+      open: (p) => (p === openPath ? openSm : sessionManager('s-closed', '/w/app', closedEntries)),
+    },
+    web: { port: 30141, host: '127.0.0.1' },
+    pid: 4242,
+  }, { listDisk: true, maxSessions: 1, socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
+  t.after(() => host.stop())
+  host.start()
+  await n.ready
+
+  await until('initial disk sessions pushed', () => Array.isArray(n.last('runtime.sessions')?.sessions))
+  assert.deepEqual(
+    n.last('runtime.sessions').sessions.map((r) => r.session_id),
+    ['s-open'],
+    'closed disk assistant session must be excluded and not consume the maxSessions slot',
+  )
+
+  // Closing the remaining disk assistant session persists closed:true and removes it on the next list push.
+  await n.peer.call('session.close', { session_id: 's-open' })
+  await until('closed disk session removed from list', () => n.last('runtime.sessions')?.sessions?.length === 0)
+})
