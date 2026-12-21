@@ -1507,7 +1507,8 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	if done && current.Supervision != nil && current.Supervision.Waits != nil {
 		if _, _, err := s.updateSupervisionGuardedAt(ctx, t.ID, taskapp.MaxTime(now, current.Supervision.UpdatedAt), func(cur Todo) bool {
 			return cur.Phase != assistantwire.TaskPhaseWaiting && !taskRepositoryAgentLinkedAt(cur, machine, session).IsZero() &&
-				!spawnedCaller(cur, machine, session) && !s.currentDecisionCardPending(cur)
+				!spawnedCaller(cur, machine, session) && !s.currentDecisionCardPending(cur) &&
+				!taskapp.PendingOwnerQuestion(cur.ID, s.pendingQuestions())
 		}, func(v *Supervision) bool {
 			w, work := v.Waits, v.ownerSessionWork(machine, session)
 			if w == nil || work == nil || v.UpdatedAt.After(current.Supervision.UpdatedAt) ||

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -433,6 +434,14 @@ func TaskHealthByAgents(
 		}
 	}
 	return "", 0, false
+}
+
+// PendingOwnerQuestion also finds questions opened after a judge-held wait. Registration
+// preserves the existing wait, so it has no interaction ID for these questions.
+func PendingOwnerQuestion(todoID string, pending []proto.Interaction) bool {
+	return slices.ContainsFunc(pending, func(ix proto.Interaction) bool {
+		return string(ix.TodoID) == todoID && ix.ToolName == "ask_user" && cardpolicy.QuestionOwnerSource(ix) != ""
+	})
 }
 
 // DoneSupersedesOwnerWait requires a new assignment to the reporting worker and a confirmed

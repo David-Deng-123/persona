@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestApplySupervisedWorkingAndStaleAcceptRefusal(t *testing.T) {
@@ -81,6 +83,20 @@ func TestApplySupervisedWorkingAndStaleAcceptRefusal(t *testing.T) {
 			t.Fatalf("got changed=%v clearWait=%v endedPending=%v state=%q resumed=%v", changed, clearWait, endedPending, state, resumed)
 		}
 	})
+}
+
+func TestPendingOwnerQuestion(t *testing.T) {
+	pending := []proto.Interaction{
+		{TodoID: "other", ToolName: "ask_user", ToolInput: []byte(`{"why_owner":"priority"}`)},
+		{TodoID: "task", ToolName: "ask_user", ToolInput: []byte(`{"decision_scope":"internal"}`)},
+	}
+	if PendingOwnerQuestion("task", pending) {
+		t.Fatal("an unrelated or internal question held the task")
+	}
+	pending = append(pending, proto.Interaction{TodoID: "task", ToolName: "ask_user", ToolInput: []byte(`{"why_owner":"irreversible"}`)})
+	if !PendingOwnerQuestion("task", pending) {
+		t.Fatal("missed the task's pending owner question")
+	}
 }
 
 func TestDoneSupersedesOwnerWait(t *testing.T) {
