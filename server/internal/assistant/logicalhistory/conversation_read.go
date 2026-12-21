@@ -110,11 +110,24 @@ func (s *Component) persistedItems(ctx context.Context, st ports.LogicalConversa
 			return nil, db.ErrConversationHistoryChanged
 		}
 		limit := histguard.LogicalPageLimit(false, false, turns, 0)
+		var partial []proto.Item
 		for through > after && remaining > 0 && len(items) < maxSearchMatches {
 			page, next, scanned, err := storedPage(ctx, store, logical, seg, h.History, after, through, min(remaining, limit))
 			if err != nil {
 				return nil, err
 			}
+			// The borrow envelope can be on either side of a page boundary. Hold the
+			// oldest unfinished turn for the next page and omit it if the scan stops.
+			page = append(page, partial...)
+			partial = nil
+			if next > after {
+				i := 0
+				for i < len(page) && !spaceborrow.OwnerInput(page[i]) {
+					i++
+				}
+				partial, page = page[:i], page[i:]
+			}
+			page = spaceborrow.Without(logical.SessionID, page)
 			if query == "" {
 				items = page[turnStart(page, turns):]
 				break
@@ -158,7 +171,7 @@ func storedPage(ctx context.Context, store durablehistory.PageStore, logical *db
 	if len(rows) >= limit {
 		next = rows[0].Item.Seq - 1
 	}
-	return spaceborrow.Without(logical.SessionID, page), next, len(rows), nil
+	return page, next, len(rows), nil
 }
 
 func appendMatches(items, page []proto.Item, words []string, ordinal int) []proto.Item {

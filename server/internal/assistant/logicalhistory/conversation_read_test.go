@@ -171,6 +171,25 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "public"); err != nil || len(got) != maxSearchMatches || got[0].Seq != 11 || got[len(got)-1].Seq != 30 {
 		t.Fatalf("cap: %+v %v", got, err)
 	}
+	// A page can split a borrowed turn on either side of the envelope. Neither the owner's
+	// question nor the assistant's reply may be searched before the whole turn is checked.
+	for seq := 31; seq <= 2002; seq++ {
+		rows = append(rows, message(seq, "user", "public"))
+	}
+	for _, end := range []int{2001, 2002} {
+		store.rows["current"] = rows[:end]
+		if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "private"); err != nil || len(got) != 0 {
+			t.Errorf("borrow split at %d: %v %v", end, got, err)
+		}
+	}
+	// A segment read stops at one page. Never print a reply when the turn's
+	// borrow marker could be just beyond that window.
+	for i := 3; i < len(rows); i++ {
+		rows[i].Item.Kind = proto.KindToolResult
+	}
+	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "1", ""); err != nil || len(got) != 0 {
+		t.Fatalf("incomplete borrowed turn: %v %v", got, err)
+	}
 	// The only match is older than a full page of tool output containing the same word.
 	rows = []logwire.Item{message(1, "user", "remember this")}
 	for seq := 2; seq <= 2001; seq++ {
