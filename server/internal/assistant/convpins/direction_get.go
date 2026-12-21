@@ -104,7 +104,11 @@ func NewDirectionOverview(id, name, project, notes string, policy assistantwire.
 
 func (o *directionOverview) ProjectDirs(dirs []string, private func(string) bool) {
 	for _, dir := range dirs {
-		_, path, _ := strings.Cut(dir, ":")
+		_, path, prefixed := strings.Cut(dir, ":")
+		if !prefixed {
+			path = dir
+		}
+		path = strings.TrimSpace(path)
 		if path != "" && !private(identity.SpaceAt(path)) {
 			o.Workspaces = append(o.Workspaces, dir)
 		}

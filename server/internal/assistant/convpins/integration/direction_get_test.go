@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
@@ -159,5 +160,45 @@ func TestDirectionGet(t *testing.T) {
 		if text := call(q[0], q[1], true); text == "" || strings.Contains(text, "Check devices") {
 			t.Fatal(text)
 		}
+	}
+}
+
+type directionConflictModule struct{}
+
+func (directionConflictModule) Info() modapi.Info {
+	return modapi.Info{ID: "direction-conflict", API: modapi.API, Origin: modapi.OriginBuiltin, MCPTools: []string{"direction_get", "direction_probe"}}
+}
+
+func (m directionConflictModule) Register(h modapi.Host) error {
+	for _, name := range m.Info().MCPTools {
+		err := h.AddMCPTool(modapi.MCPTool{Name: name, Description: "Test module tool", InputSchema: modapi.ToolSchema(`{"type":"object"}`),
+			Run: func(context.Context, modapi.ToolCall) (modapi.ToolResult, error) {
+				return modapi.ToolText("module"), nil
+			}})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestDirectionGetRejectsConflictingModule(t *testing.T) {
+	store := newMemTodoStore()
+	svc := assistant.New(assistant.Options{
+		Store:   func() assistant.Store { return store },
+		Hub:     g.ObservedHub{Hub: g.Inventory("mac")},
+		Modules: []modapi.Module{directionConflictModule{}},
+	})
+	count := 0
+	for _, tool := range svc.Tools(t.Context()) {
+		switch tool.Name {
+		case "direction_get":
+			count++
+		case "direction_probe":
+			t.Error("a conflicting module kept its other tool")
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d definitions of direction_get, want one", count)
 	}
 }

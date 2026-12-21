@@ -3,6 +3,7 @@ package convpins
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,12 +11,18 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
+func TestDirectionGetProjectDirs(t *testing.T) {
+	out := NewDirectionOverview("a", "Release", "project", "", "", nil)
+	out.ProjectDirs([]string{"mac:/work/project", "/work/app", "~/code/app", "",
+		"mac:/home/u/.persona/health/notes", "/home/u/.persona/health/notes", "~/.persona/tracks/private-vault/notes"},
+		func(space string) bool { return space != "" })
+	if want := []string{"mac:/work/project", "/work/app", "~/code/app"}; !slices.Equal(out.Workspaces, want) {
+		t.Fatalf("workspaces = %q, want %q", out.Workspaces, want)
+	}
+}
+
 func TestDirectionGetLimits(t *testing.T) {
 	out := NewDirectionOverview("a", "Release", "project", "", "", nil)
-	out.ProjectDirs([]string{"mac:/work/project", "mac:/home/u/.persona/health/notes"}, func(space string) bool { return space != "" })
-	if len(out.Workspaces) != 1 || out.Workspaces[0] != "mac:/work/project" {
-		t.Fatal(out.Workspaces)
-	}
 	for i := range maxDirectionTasks + 1 {
 		id := fmt.Sprint(i)
 		out.AddTask(id, strings.Repeat("x", 500), "working", "", "")
