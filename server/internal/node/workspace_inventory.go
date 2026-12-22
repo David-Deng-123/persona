@@ -52,7 +52,7 @@ func (e launchInventory) refreshTerminalHostsForRelease(ctx context.Context) err
 	return nil
 }
 
-func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeConn, id string) bool {
+func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeConn, id string, stale *proto.Session) bool {
 	if h == nil || h.peer == nil {
 		return false
 	}
@@ -63,7 +63,15 @@ func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeC
 		Closed bool              `json:"closed"`
 	}
 	err := h.peer.Call(cctx, "session.items", map[string]any{"session_id": id, "limit": 1}, &page)
-	_, listed := h.row(id)
+	row, listed := h.row(id)
+	if stale != nil {
+		// A cached list can outlive session.close across a reconnect. Only an
+		// explicit close from the same owner can override an unchanged idle row.
+		owner, _, _ := e.n.runtimes.belongs(id)
+		return err == nil && page.Closed && owner == h && listed && !row.Starting &&
+			row.Status == stale.Status && row.Cwd == stale.Cwd && row.Rev == stale.Rev &&
+			row.UpdatedAt.Equal(stale.UpdatedAt) && !e.n.runtimeSessionLocallyHeld(id)
+	}
 	return !listed && (rpcCode(err) == codeNotFound || err == nil && page.Closed)
 }
 
@@ -82,8 +90,8 @@ func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeCon
 		if row.Archived && row.Status != proto.StatusWorking && row.Status != proto.StatusBlocked {
 			return true
 		}
-		if (row.Status == proto.StatusIdle || row.Status == proto.StatusDone) && h.isClosed(id) {
-			return true
+		if row.Status == proto.StatusIdle || row.Status == proto.StatusDone {
+			return h.isClosed(id) || e.runtimeConfirmsStopped(ctx, h, id, &row)
 		}
 		if row.Status != proto.StatusOffline {
 			return false
@@ -92,7 +100,7 @@ func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeCon
 			return true
 		}
 		cause, hasCause := h.stopCause(id)
-		return hasCause && cause != proto.StopUnknown
+		return hasCause && cause != proto.StopUnknown || e.runtimeConfirmsStopped(ctx, h, id, &row)
 	}
 	if !h.listedSessions() && !h.isClosed(id) {
 		return false
@@ -103,7 +111,7 @@ func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeCon
 	if n.stopCause(id) != proto.StopUnknown {
 		return true
 	}
-	if !confirmedStarted || !e.runtimeConfirmsStopped(ctx, h, id) {
+	if !confirmedStarted || !e.runtimeConfirmsStopped(ctx, h, id, nil) {
 		return false
 	}
 	return !n.runtimeSessionLocallyHeld(id)
@@ -131,7 +139,7 @@ func (e launchInventory) unregisteredRuntimeLaunchStopped(ctx context.Context, i
 		if _, ok := h.row(id); ok {
 			return e.runtimeLaunchStopped(ctx, h, id, confirmedStarted)
 		}
-		if !e.runtimeConfirmsStopped(ctx, h, id) {
+		if !e.runtimeConfirmsStopped(ctx, h, id, nil) {
 			return false
 		}
 	}

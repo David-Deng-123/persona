@@ -777,6 +777,38 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("listed runtime requires explicit closure", func(t *testing.T) {
+		n, f, rh, req := setupWorkspace(t, "ws_listed", "op_listed", "launch_listed")
+		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		const sid = "paseo-session-02"
+		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+		rt := dialRuntimeAt(t, rh.path, paseoEngineHello())
+		if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
+			{SessionID: sid, Cwd: req.Plan.RootPath, Status: proto.StatusDone},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "listed session", func() bool { h, _, _ := n.runtimes.belongs(sid); return h != nil })
+		for _, state := range []string{"missing", "open", "closed"} {
+			rt.mu.Lock()
+			rt.answer = func(method string, _ json.RawMessage) (any, error) {
+				if method == "session.items" && state == "missing" {
+					return nil, &rpc.Error{Code: codeNotFound, Message: "not found"}
+				}
+				return map[string]any{"closed": state == "closed"}, nil
+			}
+			rt.mu.Unlock()
+			r := workspaceCall(t, n, "release", req)
+			if state == "closed" {
+				if r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
+					t.Fatalf("closed session retained: %+v", r)
+				}
+			} else if r.Error == nil || r.Error.Code != "worktree_in_use" {
+				t.Fatalf("%s session released: %+v", state, r)
+			}
+		}
+	})
+
 	t.Run("known runtime session live vs evicted", func(t *testing.T) {
 		n, f, rh, req := setupWorkspace(t, "ws_rt_known", "op_rt_known", "launch_rt_known")
 		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
