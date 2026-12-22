@@ -93,10 +93,8 @@ func (n *Node) sessionContextDetail(ctx context.Context, id string) (*localext.C
 	if s != nil {
 		if guest, _, _, _, _ := n.guestSessionInfoFast(id, s.Cwd); !guest {
 			src := n.contextSources(s, true)
-			if s.Assistant {
-				src.AssistantDir = n.assistantDirOf(".persona/assistant")
-				src.MemoryDir = n.memoryDir(cmp.Or(s.Cwd, src.AssistantDir))
-			}
+			src.AssistantDir = n.assistantDirOf(".persona/assistant")
+			src.MemoryDir = n.memoryDir(cmp.Or(s.Cwd, src.AssistantDir))
 			return src.Collect(ctx, s)
 		}
 	}

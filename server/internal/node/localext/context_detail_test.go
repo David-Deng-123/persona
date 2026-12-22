@@ -51,7 +51,7 @@ func TestContextDetailAgy(t *testing.T) {
 	if len(d.Rules) != 4 || !d.Rules[0].Truncated || len(d.Rules[0].Preview) > 16<<10 || d.Rules[2].Scope != "supervision" || d.MemoryIndex == nil {
 		t.Fatalf("unexpected rules or memory: %d", len(d.Rules))
 	}
-	if len(d.Skills) != 1 || d.Skills[0].Name != "plan" || d.Skills[0].Description != "Workflow notes" || !strings.Contains(d.Skills[0].Preview, "Read me") {
+	if len(d.Skills) != 1 || d.Skills[0].Name != "plan" || d.Skills[0].Description != "Workflow notes" || !strings.Contains(d.Skills[0].Preview, "Read me") || strings.HasPrefix(d.Skills[0].Preview, "---") {
 		t.Fatal(d.Skills)
 	}
 	if len(d.MCPServers) != 1 || !slices.Equal(d.MCPServers[0].Lazy, []string{"a", "z"}) {

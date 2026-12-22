@@ -351,14 +351,13 @@ export function SessionInsightsPopover({
   const detail = response?.path === path ? response.detail : undefined;
   const expanded = selected !== null;
   useEffect(() => {
-    if (!expanded) return;
     const controller = new AbortController();
     void api<ContextDetail>(path, { signal: controller.signal }).then(
       detail => { if (!controller.signal.aborted) setResponse({ path, detail }); },
       () => { if (!controller.signal.aborted) setResponse({ path }); },
     );
     return () => controller.abort();
-  }, [expanded, path]);
+  }, [path]);
   const [compactingNow, setCompactingNow] = useState(false);
   const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
 
@@ -582,14 +581,15 @@ export function SessionInsightsPopover({
       );
 
   const model = session.model ? modelLabel(session.model) : tokens?.models[0]?.label;
+  const barCurrent = context?.tokens ?? current;
   if (selected) {
     const pane = anchor.current?.closest("[data-chat-pane]");
     return createPortal(
       <ContextInspector key={path} data={inspector} selected={selected} loading={response?.path !== path}
-        title={session.title} current={current} model={model} insights={insights} compact={compactButton}
-        bar={select => context && inspector.breakdown.partial && inspector.breakdown.occupiedTokens > current
+        title={session.title} current={barCurrent} model={model} insights={insights} compact={compactButton}
+        bar={select => context && inspector.breakdown.partial && inspector.breakdown.occupiedTokens > barCurrent
           ? <ContextUsageBar usage={context} className="h-2.5 w-full" />
-          : <StackedBreakdownBar breakdown={inspector.breakdown} current={current} onSelect={select} lab />}
+          : <StackedBreakdownBar breakdown={inspector.breakdown} current={barCurrent} onSelect={select} lab />}
         onSelect={setSelected} onBack={onClose}
         onJumpToItem={onJumpToItem ? id => { onClose(); onJumpToItem(id); } : undefined} />,
       pane ?? document.body,

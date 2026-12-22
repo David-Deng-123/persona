@@ -163,8 +163,9 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		return d, nil
 	}
 	cwd := s.Cwd
+	isAssistant := s.Assistant || (src.AssistantDir != "" && cwd != "" && filepath.Clean(cwd) == filepath.Clean(src.AssistantDir))
 	scope := "workspace"
-	if s.Assistant {
+	if isAssistant {
 		scope = "assistant"
 	}
 	rule := func(root, rel, scope string) {
@@ -187,15 +188,15 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 	case "agy":
 		global := filepath.Join(src.Home, ".gemini")
 		rule(global, "GEMINI.md", "global")
-		if s.Assistant && src.AssistantDir != cwd {
+		if isAssistant && src.AssistantDir != cwd {
 			rule(src.AssistantDir, "AGENTS.md", "assistant")
 			addSkills(src.AssistantDir, ".agents/skills", "assistant")
 			addSkills(src.AssistantDir, ".claude/skills", "assistant")
 		}
-		if s.Assistant && cwd != src.AssistantDir {
+		if isAssistant && cwd != src.AssistantDir {
 			scope = "workspace"
 		}
-		if conv, _, ok := agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID); ok && s.Assistant {
+		if conv, _, ok := agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID); ok && isAssistant {
 			policies := filepath.Join(src.Profile, "persona-supervision")
 			if filepath.Join(policies, conv) == cwd {
 				scope = "supervision"
@@ -232,7 +233,7 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 	default:
 		return d, nil
 	}
-	if s.Assistant {
+	if isAssistant {
 		d.MemoryIndex = readHomeDocument(src.Home, src.MemoryDir, MemoryIndexName, "assistant", 8<<10)
 	}
 	if err := ctx.Err(); err != nil {
@@ -314,8 +315,9 @@ func (d *ContextDetail) skills(ctx context.Context, home, root, rel, scope strin
 		}
 		var meta struct{ Name, Description string }
 		if rest, ok := strings.CutPrefix(doc.Preview, "---\n"); ok {
-			if front, _, ok := strings.Cut(rest, "\n---"); ok {
+			if front, body, ok := strings.Cut(rest, "\n---"); ok {
 				_ = yaml.Unmarshal([]byte(front), &meta)
+				doc.Preview = strings.TrimLeft(body, "\r\n")
 			}
 		}
 		doc.Name = entry.Name()

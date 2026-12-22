@@ -179,9 +179,13 @@ export function ContextInspector({ data, selected, title, current: currentTokens
               <Icon name="chevron" size={12} className={cx("shrink-0 text-ink-3", !open && "-rotate-90")} />
               <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: inspectorColor(b.key) }} />
               <span className="min-w-0 flex-1 truncate">{inspectorLabel(b.key)}</span>
-              {(b.key === "skills" || b.key === "tools_and_mcp") && b.rows.length > 0 &&
-                <span className="text-submeta font-normal tabular-nums text-ink-3">{b.rows.filter(s => s.document || s.server).length || ""}</span>}
-              <span className="text-submeta font-normal tabular-nums text-ink-3">{b.unavailable ? "—" : formatTokens(b.tokens)}</span>
+              {(() => {
+                const count = (b.key === "skills" || b.key === "tools_and_mcp") ? b.rows.filter(s => s.document || s.server).length : 0;
+                const tok = b.unavailable ? "—" : formatTokens(b.tokens);
+                return <span className="shrink-0 text-submeta font-normal tabular-nums text-ink-3">
+                  {count > 0 ? `${count} · ${tok}` : tok}
+                </span>;
+              })()}
             </button>
             {open && <div className="pl-3">
               {b.top.length > 0 && <div data-inspector-top>

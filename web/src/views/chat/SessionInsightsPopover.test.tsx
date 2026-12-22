@@ -586,7 +586,7 @@ describe("progressive context inspector", () => {
     { id: "result", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c", text: "<script>bad()</script>" + "x".repeat(20000) },
   ];
   const click = async (selector: string) => { await act(async () => document.querySelector<HTMLButtonElement>(selector)!.click()); };
-  it("loads details only on expansion and searches rule bodies, skills, tools and injections in the chat pane", async () => {
+  it("prefetches details when opened, reuses them on expansion, and searches rule bodies, skills, tools and injections in the chat pane", async () => {
     host.setAttribute("data-chat-pane", "");
     const session: Session = { ...baseSession, context_breakdown: {
       source: "estimated", system_and_rules: 400, tools_and_mcp: 100, conversation: 200, tool_outputs: 300,
@@ -599,9 +599,9 @@ describe("progressive context inspector", () => {
     });
     const close = vi.fn();
     await mount(<SessionInsightsPopover anchor={{ current: host }} session={session} items={visible} onClose={close} />);
-    expect(mocks.api).not.toHaveBeenCalled();
-    await click("[data-insights-expand]");
     expect(mocks.api).toHaveBeenCalledWith("/sessions/m1/s1/context-detail", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    await click("[data-insights-expand]");
+    expect(mocks.api).toHaveBeenCalledOnce();
     expect(document.querySelector("[data-session-insights]")).toBeNull();
     const view = host.querySelector("[data-context-inspector]")!;
     expect(view.querySelectorAll("[data-inspector-group] > button[aria-expanded=true]")).toHaveLength(4);
