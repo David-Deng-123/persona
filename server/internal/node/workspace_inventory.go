@@ -22,7 +22,7 @@ func (n *Node) workspaceLaunchStopped(ctx context.Context, root, id string, conf
 	if !known && !runtimeSessionID(id) {
 		return e.terminalLaunchStopped(ctx, id, confirmedStarted)
 	}
-	if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
+	if err := n.refreshHostInventory(ctx, true); err != nil && !errors.Is(err, errNoHost) {
 		return false
 	}
 	if _, live := n.agent(id); live || n.runtimeSessionLocallyHeld(id) {
@@ -45,13 +45,6 @@ func (e launchInventory) launchMatchesWorkspace(cwd string) bool {
 	return within(realPath(filepath.Clean(cwd)), realPath(root))
 }
 
-func (e launchInventory) refreshTerminalHostsForRelease(ctx context.Context) error {
-	if err := e.n.refreshHostInventory(ctx, true); err != nil && !errors.Is(err, errNoHost) {
-		return err
-	}
-	return nil
-}
-
 func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeConn, id string, stale *proto.Session) bool {
 	if h == nil || h.peer == nil {
 		return false
@@ -59,8 +52,7 @@ func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeC
 	cctx, cancel := context.WithTimeout(ctx, runtimeClaimTimeout)
 	defer cancel()
 	var page struct {
-		Items  []json.RawMessage `json:"items"`
-		Closed bool              `json:"closed"`
+		Closed bool `json:"closed"`
 	}
 	err := h.peer.Call(cctx, "session.items", map[string]any{"session_id": id, "limit": 1}, &page)
 	row, listed := h.row(id)

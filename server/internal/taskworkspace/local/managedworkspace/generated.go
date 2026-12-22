@@ -5,9 +5,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Only Git's ignored records reach this classifier. A directory name alone
@@ -94,14 +95,14 @@ func (roots dependencyRoots) generated(checkout, rel string) bool {
 
 // Match the individual outputs of the web build. In particular, a .zip,
 // .json or image anywhere else in dist is not proof of a generated file.
-var webOutput = regexp.MustCompile(`^(?:dist/(?:` +
+var webOutput = lazyre.New(`^(?:dist/(?:` +
 	`\.build\.json|browser-extension\.zip|third-party-licenses\.txt|manifest\.webmanifest|` +
 	`apple-touch-icon\.png|app-icon(?:-dark|-maskable)?(?:-64|-128|-192|-512)?\.png|` +
 	`assets/[^/]+-[\w-]{8}\.(?:svg|webp|woff2|js\.br|css\.br)|` +
 	`public-review/review-assets/graph\.json|public-share/share-assets/graph\.json)|` +
 	`(?:public|dist)/pake/(?:client\.wasm|wasm_exec\.js|THIRD_PARTY_NOTICES\.txt|\.pake-build-stamp\.json))$`)
 
-var nodeBuildCache = regexp.MustCompile(`^(?:` +
+var nodeBuildCache = lazyre.New(`^(?:` +
 	`\.vite/deps/(?:_metadata\.json|package\.json|[^/]+\.js(?:\.map)?)|` +
 	`\.vite/vitest/[a-f0-9]{40}/results\.json|` +
 	`\.cache/tsc/(?:declarations/.+\.d\.ts|[^/]+\.tsbuildinfo)|` +

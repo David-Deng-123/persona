@@ -733,8 +733,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 		}
 		rt := dialRuntimeAt(t, rh.path, hello)
 		probeResult := error(&rpc.Error{Code: codeNotFound, Message: "session not found"})
-		rt.mu.Lock()
-		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		setRuntimeAnswer(rt, func(method string, _ json.RawMessage) (any, error) {
 			if method == "session.items" {
 				if probeResult != nil {
 					return nil, probeResult
@@ -742,8 +741,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 				return map[string]any{"items": []any{}}, nil
 			}
 			return map[string]any{"ok": true}, nil
-		}
-		rt.mu.Unlock()
+		})
 		if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
 			t.Fatalf("unlisted runtime released checkout: %+v", r)
 		}
@@ -777,81 +775,51 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("listed runtime requires explicit closure", func(t *testing.T) {
-		n, f, rh, req := setupWorkspace(t, "ws_listed", "op_listed", "launch_listed")
-		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-		const sid = "paseo-session-02"
-		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
-		rt := dialRuntimeAt(t, rh.path, paseoEngineHello())
-		if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
-			{SessionID: sid, Cwd: req.Plan.RootPath, Status: proto.StatusDone},
-		}}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "listed session", func() bool { h, _, _ := n.runtimes.belongs(sid); return h != nil })
-		for _, state := range []string{"missing", "open", "closed"} {
-			rt.mu.Lock()
-			rt.answer = func(method string, _ json.RawMessage) (any, error) {
-				if method == "session.items" && state == "missing" {
+	for _, reply := range []string{"evicted", "missing", "open", "closed"} {
+		t.Run("known runtime session "+reply, func(t *testing.T) {
+			n, f, rh, req := setupWorkspace(t, "ws_rt_known", "op_rt_known", "launch_rt_known")
+			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+			const sid = "paseo-session-01"
+			writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
+			rt := dialRuntimeAt(t, rh.path, paseoEngineHello())
+			setRuntimeAnswer(rt, func(method string, _ json.RawMessage) (any, error) {
+				if method == "session.items" && (reply == "missing" || reply == "evicted") {
 					return nil, &rpc.Error{Code: codeNotFound, Message: "not found"}
 				}
-				return map[string]any{"closed": state == "closed"}, nil
+				return map[string]any{"closed": reply == "closed"}, nil
+			})
+			publish := func(rows ...proto.Session) {
+				if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": rows}); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "runtime session list", func() bool {
+					h, _, known := n.runtimes.belongs(sid)
+					if !known || h == nil {
+						return false
+					}
+					row, listed := h.row(sid)
+					return !listed && len(rows) == 0 || listed && len(rows) == 1 && row.Status == rows[0].Status
+				})
 			}
-			rt.mu.Unlock()
+			publish(proto.Session{SessionID: sid, Cwd: req.Plan.RootPath, Status: proto.StatusWorking})
+			if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
+				t.Fatal("live runtime session released checkout")
+			}
+			if reply == "evicted" {
+				publish([]proto.Session{}...)
+			} else {
+				publish(proto.Session{SessionID: sid, Cwd: req.Plan.RootPath, Status: proto.StatusDone})
+			}
 			r := workspaceCall(t, n, "release", req)
-			if state == "closed" {
+			if reply == "evicted" || reply == "closed" {
 				if r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
-					t.Fatalf("closed session retained: %+v", r)
+					t.Fatalf("stopped runtime retained: %+v", r)
 				}
 			} else if r.Error == nil || r.Error.Code != "worktree_in_use" {
-				t.Fatalf("%s session released: %+v", state, r)
+				t.Fatalf("unconfirmed session released: %+v", r)
 			}
-		}
-	})
-
-	t.Run("known runtime session live vs evicted", func(t *testing.T) {
-		n, f, rh, req := setupWorkspace(t, "ws_rt_known", "op_rt_known", "launch_rt_known")
-		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-		const sid = "paseo-session-01"
-		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, SessionID: sid, TaskDispatch: true})
-
-		rt := dialRuntimeAt(t, rh.path, paseoEngineHello())
-		rt.mu.Lock()
-		rt.answer = func(method string, _ json.RawMessage) (any, error) {
-			if method == "session.items" {
-				return nil, &rpc.Error{Code: codeNotFound, Message: "not found"}
-			}
-			return map[string]any{"ok": true}, nil
-		}
-		rt.mu.Unlock()
-		if err := rt.peer.Notify("runtime.sessions", map[string]any{
-			"sessions": []map[string]any{{"session_id": sid, "cwd": req.Plan.RootPath, "status": proto.StatusWorking}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "runtime owns live session", func() bool { h, _, known := n.runtimes.belongs(sid); return known && h != nil })
-
-		// Live runtime session must refuse release.
-		if r := workspaceCall(t, n, "release", req); r.Error == nil || r.Error.Code != "worktree_in_use" {
-			t.Fatalf("live runtime session released checkout: %+v", r)
-		}
-
-		// Runtime removes session from list (still known in registry) and answers not_found: release succeeds.
-		if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "runtime dropped session from list", func() bool {
-			h, _, known := n.runtimes.belongs(sid)
-			if !known || h == nil {
-				return false
-			}
-			_, listed := h.row(sid)
-			return !listed
 		})
-		if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil || len(r.Uses) != 0 {
-			t.Fatalf("evicted known runtime session did not release: %+v", r)
-		}
-	})
+	}
 
 	t.Run("terminal session vanished after restart vs host failure and loading state", func(t *testing.T) {
 		n, f, _, req := setupWorkspace(t, "ws_term_gone", "op_term_gone", "launch_term_gone")
