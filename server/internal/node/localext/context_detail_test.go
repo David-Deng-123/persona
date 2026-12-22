@@ -24,7 +24,13 @@ func contextFixture(t *testing.T, root, rel, body string) {
 }
 
 func TestContextDetailAgy(t *testing.T) {
-	src := ContextSources{Home: t.TempDir(), Profile: t.TempDir(), AssistantDir: t.TempDir(), MemoryDir: t.TempDir()}
+	home := t.TempDir()
+	src := ContextSources{
+		Home:         home,
+		Profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
+		AssistantDir: filepath.Join(home, ".persona", "assistant"),
+		MemoryDir:    filepath.Join(home, ".claude", "memory"),
+	}
 	row := proto.Session{SessionID: "agy-abcd1234", Agent: "agy", Cwd: t.TempDir(), Assistant: true}
 	contextFixture(t, src.Home, ".gemini/GEMINI.md", "global rules\nAPI_KEY=hidden\n"+src.Home+"/docs\n"+strings.Repeat("a", 18000))
 	contextFixture(t, src.AssistantDir, "AGENTS.md", "assistant")
@@ -57,8 +63,56 @@ func TestContextDetailAgy(t *testing.T) {
 	}
 }
 
+func TestContextDetailHomeSymlinksAndDedup(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	src := ContextSources{
+		Home:         home,
+		Profile:      filepath.Join(home, ".gemini", "antigravity-cli"),
+		AssistantDir: filepath.Join(home, ".persona", "assistant"),
+	}
+	row := proto.Session{SessionID: "agy-sym", Agent: "agy", Cwd: src.AssistantDir, Assistant: true}
+	contextFixture(t, home, "config/GEMINI.md", "linked global rules")
+	contextFixture(t, home, "packs/my-skill/SKILL.md", "---\nname: my-skill\ndescription: Linked skill\n---\nBody")
+	contextFixture(t, src.AssistantDir, ".claude/skills/persona-work/SKILL.md", "---\nname: persona-work\ndescription: Work skill\n---\nBody")
+	contextFixture(t, outside, "escape/SKILL.md", "---\nname: escape\ndescription: Outside home\n---\nsecret")
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "skills"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src.AssistantDir, ".agents", "skills"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "config", "GEMINI.md"), filepath.Join(home, ".gemini", "GEMINI.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "packs", "my-skill"), filepath.Join(home, ".gemini", "skills", "my-skill")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "escape"), filepath.Join(home, ".gemini", "skills", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(src.AssistantDir, ".claude", "skills", "persona-work"), filepath.Join(src.AssistantDir, ".agents", "skills", "persona-work")); err != nil {
+		t.Fatal(err)
+	}
+	d, err := src.Collect(t.Context(), &row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Rules) != 1 || !strings.Contains(d.Rules[0].Preview, "linked global rules") {
+		t.Fatalf("expected symlinked global GEMINI.md, got %+v", d.Rules)
+	}
+	var names []string
+	for _, s := range d.Skills {
+		names = append(names, s.Scope+":"+s.Name)
+	}
+	if !slices.Equal(names, []string{"user:my-skill", "assistant:persona-work"}) {
+		t.Fatalf("expected symlinked home skill + deduplicated assistant skill without outside escape, got %v", names)
+	}
+}
+
 func TestContextDetailProfiles(t *testing.T) {
-	src := ContextSources{Home: t.TempDir(), Profile: t.TempDir()}
+	home := t.TempDir()
+	src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex")}
 	row := proto.Session{SessionID: "s", Agent: "codex", Cwd: t.TempDir()}
 	contextFixture(t, src.Profile, "config.toml", `[mcp_servers.notes]
 enabled_tools = ["write","read"]
@@ -85,7 +139,8 @@ enabled=false`)
 }
 
 func TestContextDetailEscapedBudget(t *testing.T) {
-	src := ContextSources{Home: t.TempDir(), Profile: t.TempDir()}
+	home := t.TempDir()
+	src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex")}
 	for i := range 130 {
 		contextFixture(t, src.Profile, fmt.Sprintf("skills/skill%d/SKILL.md", i), "---\ndescription: '"+strings.Repeat("<", 512)+"'\n---\n"+strings.Repeat("&", 5000))
 	}

@@ -102,6 +102,41 @@ func readDocument(root, rel, scope string, limit int) *contextDocument {
 		return nil
 	}
 	defer f.Close()
+	return readDocumentFile(f, info, rel, scope, limit)
+}
+
+// Owner-managed home/profile configs and skill packs commonly use symlinks
+// (e.g. ~/.gemini/GEMINI.md or ~/.gemini/skills/* -> ~/.agents/skills/*).
+// Follow them only when the resolved regular file remains inside the owner's home.
+func readHomeDocument(home, root, rel, scope string, limit int) *contextDocument {
+	if !filepath.IsAbs(home) || !filepath.IsAbs(root) {
+		return nil
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		realHome = filepath.Clean(home)
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return nil
+	}
+	relToHome, err := filepath.Rel(realHome, target)
+	if err != nil || relToHome == ".." || strings.HasPrefix(relToHome, ".."+string(filepath.Separator)) || filepath.IsAbs(relToHome) {
+		return nil
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil
+	}
+	return readDocumentFile(f, info, rel, scope, limit)
+}
+
+func readDocumentFile(f *os.File, info os.FileInfo, rel, scope string, limit int) *contextDocument {
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(info, actual) {
 		return nil
@@ -131,9 +166,19 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		scope = "assistant"
 	}
 	rule := func(root, rel, scope string) {
-		if doc := readDocument(root, rel, scope, 16<<10); doc != nil {
+		var doc *contextDocument
+		if scope == "workspace" {
+			doc = readDocument(root, rel, scope, 16<<10)
+		} else {
+			doc = readHomeDocument(src.Home, root, rel, scope, 16<<10)
+		}
+		if doc != nil {
 			d.Rules = append(d.Rules, *doc)
 		}
+	}
+	seenSkills := map[string]bool{}
+	addSkills := func(root, rel, scope string) {
+		d.skills(ctx, src.Home, root, rel, scope, seenSkills)
 	}
 	var configs []string
 	switch s.Agent {
@@ -142,8 +187,8 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		rule(global, "GEMINI.md", "global")
 		if s.Assistant && src.AssistantDir != cwd {
 			rule(src.AssistantDir, "AGENTS.md", "assistant")
-			d.skills(ctx, src.AssistantDir, ".agents/skills", "assistant")
-			d.skills(ctx, src.AssistantDir, ".claude/skills", "assistant")
+			addSkills(src.AssistantDir, ".agents/skills", "assistant")
+			addSkills(src.AssistantDir, ".claude/skills", "assistant")
 		}
 		if s.Assistant && cwd != src.AssistantDir {
 			scope = "workspace"
@@ -160,18 +205,18 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		if cwd != global {
 			rule(cwd, "GEMINI.md", scope)
 		}
-		d.skills(ctx, global, "skills", "user")
-		d.skills(ctx, src.Profile, "builtin/skills", "builtin")
-		d.skills(ctx, cwd, ".agents/skills", scope)
-		d.skills(ctx, cwd, ".claude/skills", scope)
+		addSkills(global, "skills", "user")
+		addSkills(src.Profile, "builtin/skills", "builtin")
+		addSkills(cwd, ".agents/skills", scope)
+		addSkills(cwd, ".claude/skills", scope)
 	case "codex":
 		rule(src.Profile, "AGENTS.md", "global")
 		if cwd != src.Profile {
 			rule(cwd, "AGENTS.md", scope)
 		}
-		d.skills(ctx, src.Profile, "skills", "user")
-		d.skills(ctx, src.Profile, "skills/.system", "builtin")
-		d.skills(ctx, cwd, ".agents/skills", scope)
+		addSkills(src.Profile, "skills", "user")
+		addSkills(src.Profile, "skills/.system", "builtin")
+		addSkills(cwd, ".agents/skills", scope)
 		configs = []string{filepath.Join(src.Profile, "config.toml")}
 	case "claude":
 		global := cmp.Or(src.Profile, filepath.Join(src.Home, ".claude"))
@@ -179,14 +224,14 @@ func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*Conte
 		if cwd != global {
 			rule(cwd, "CLAUDE.md", scope)
 		}
-		d.skills(ctx, global, "skills", "user")
-		d.skills(ctx, cwd, ".claude/skills", scope)
+		addSkills(global, "skills", "user")
+		addSkills(cwd, ".claude/skills", scope)
 		configs = []string{usagequota.ClaudeGlobalConfigPath(src.Home, src.Profile), filepath.Join(cwd, ".mcp.json")}
 	default:
 		return d, nil
 	}
 	if s.Assistant {
-		d.MemoryIndex = readDocument(src.MemoryDir, MemoryIndexName, "assistant", 8<<10)
+		d.MemoryIndex = readHomeDocument(src.Home, src.MemoryDir, MemoryIndexName, "assistant", 8<<10)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -227,7 +272,7 @@ func (d *ContextDetail) limitResponse() {
 	}
 }
 
-func (d *ContextDetail) skills(ctx context.Context, root, rel, scope string) {
+func (d *ContextDetail) skills(ctx context.Context, home, root, rel, scope string, seen map[string]bool) {
 	if !filepath.IsAbs(root) {
 		return
 	}
@@ -243,6 +288,7 @@ func (d *ContextDetail) skills(ctx context.Context, root, rel, scope string) {
 	defer f.Close()
 	entries, _ := f.ReadDir(256)
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	allowSymlink := scope != "workspace"
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return
@@ -251,10 +297,16 @@ func (d *ContextDetail) skills(ctx context.Context, root, rel, scope string) {
 			d.Truncated = true
 			return
 		}
-		if !entry.IsDir() || !proto.ValidContextIdentifier(entry.Name()) || privateSetting.MatchString(entry.Name()) {
+		isLink := allowSymlink && entry.Type()&os.ModeSymlink != 0
+		if (!entry.IsDir() && !isLink) || !proto.ValidContextIdentifier(entry.Name()) || privateSetting.MatchString(entry.Name()) {
 			continue
 		}
-		doc := readDocument(root, filepath.Join(rel, entry.Name(), "SKILL.md"), scope, 4<<10)
+		var doc *contextDocument
+		if allowSymlink {
+			doc = readHomeDocument(home, root, filepath.Join(rel, entry.Name(), "SKILL.md"), scope, 4<<10)
+		} else {
+			doc = readDocument(root, filepath.Join(rel, entry.Name(), "SKILL.md"), scope, 4<<10)
+		}
 		if doc == nil {
 			continue
 		}
@@ -268,6 +320,11 @@ func (d *ContextDetail) skills(ctx context.Context, root, rel, scope string) {
 		if proto.ValidContextIdentifier(meta.Name) && !privateSetting.MatchString(meta.Name) {
 			doc.Name = meta.Name
 		}
+		key := scope + "\x00" + doc.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		doc.Label = doc.Name
 		doc.ID = scope + "-" + strings.ReplaceAll(rel, "/", "-") + "-" + entry.Name()
 		doc.Description = cutPreview(cleanPreview(strings.TrimSpace(meta.Description)), 512)
