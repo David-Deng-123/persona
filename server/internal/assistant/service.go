@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convorganize"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -492,6 +493,7 @@ type Service struct {
 	reports        reportBook             // reports.go
 	dispatch       dispatchBook           // dispatch.go: dispatch_start, dispatch_read
 	admission      admissionBook          // admission.go: execution-agent resource and direction gate
+	poolOwners     poolOwnerBook          // pool_owners.go: which execution pool started which work
 	placementSched placementSchedulerBook // placement_queue.go: pending_placement scheduler leases and fallback loop
 	adoptMu        sync.Mutex             // agent_control.go: one agent_supervise at a time
 	placeBook      placeBook              // places.go
@@ -968,6 +970,19 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
+	kept, before := "", (func(string) (bool, error))(nil) // a visitor's start: kept as theirs under the id it is given, and the one it answers unless known before (larkxdm/visitor_starts.go)
+	if p := larkxComponent(s).StartRequest(params, agentnaming.StartsSession(method) || method == DeviceAssistantSend); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil || method == "assistant.aside" {
+		todo, _ := s.todoNow(cmp.Or(p["todo_creation_id"], p["creation_id"], ctx.Value(placementTaskKey{}), any("")).(string)) // the to-do it is for
+		from, _ := ctx.Value(startFromKey{}).(string)                                                                          // else what started it
+		root, known, err := larkxComponent(s).KeepStart(ctx, cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", cmp.Or(todo.Origin, from))), cmp.Or(todo.Origin, from), device, method, p, s.startRuns, s.knownBefore)
+		if kept, before = root, known; err != nil {
+			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go)
+		} else if root != "" {
+			params = p // a typed request too: as kept, under the id it is given
+		} else if known != nil {
+			defer known("") // the owner's: under way until it answers, or is not sent (unless its answer was lost)
+		}
+	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
 	// A write is checked/counted under the guard's read side, never held across the node call (#18578).
 	if conversationWrite(method) {
@@ -1239,6 +1254,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		attempted.Store(true)
 	}
 	res, err := s.callDevice(cctx, p)
+	res, err = larkxComponent(s).KeepAnswer(ctx, kept, device, method, params, res, err, before) // answered under another id: kept theirs too, stopped, or refused
 	if err != nil && sessionSend {
 		if sent, ok := params.(map[string]any); ok {
 			id, _ := sent["session_id"].(string)
@@ -1411,6 +1427,7 @@ type startParams struct {
 	LegacyTaskExecution bool
 	PromptSelections    bool
 	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
+	DMVisitor           string               // whose private-DM visitor's tree (StartParams.DMVisitor): a task one of theirs scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's
@@ -1602,6 +1619,7 @@ func (s *Service) seedBookSessionViews(ctx context.Context, cfg Settings) (map[s
 		pick.Pinned = pinned[id]
 		view(id, p.MachineID).ModelPick = pick
 	}
+	convpins.ApplyPlacementViews(views, view, cfg.AgentConversations, cfg.Main, cfg.BackgroundSupervisor, s.supervisors(ctx).ActiveIDs(ctx), validSessionID)
 	return views, view, titles, partial
 }
 
