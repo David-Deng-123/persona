@@ -84,6 +84,48 @@ func TestCodexGoalSyncTaskParkAndWake(t *testing.T) {
 	}
 }
 
+func TestCodexGoalSyncSkipsClosedTaskWithLiveLink(t *testing.T) {
+	s, d := newGoalSyncService()
+	closed := goalSyncTodo(true)
+	s.syncCodexGoalsForTask(t.Context(), closed)
+	closed.DoneAt = new(time.Time)
+	s.syncCodexGoalsForTask(t.Context(), closed)
+	s.syncCodexGoalsForTask(t.Context(), closed, true)
+	if calls := d.Calls(); len(calls) != 1 || !calls[0].Waiting {
+		t.Fatalf("want only the original pause, got %+v", calls)
+	}
+
+	open := goalSyncTodo(false)
+	open.ID = "other"
+	s.todos.todos = map[string]*Todo{closed.ID: &closed, open.ID: &open}
+	s.syncCodexGoalsForTask(t.Context(), open)
+	if calls := d.Calls(); len(calls) != 2 || !calls[1].WakeCheck {
+		t.Fatalf("open task should wake the shared session once, got %+v", calls)
+	}
+}
+
+func TestCodexGoalWakeStopsWhenTaskClosesBetweenAttempts(t *testing.T) {
+	oldDelay := goalResumeRetryDelay
+	goalResumeRetryDelay = time.Millisecond
+	t.Cleanup(func() { goalResumeRetryDelay = oldDelay })
+
+	s, d := newGoalSyncService()
+	task := goalSyncTodo(false)
+	s.todos.todos = map[string]*Todo{task.ID: &task}
+	d.Fail = true
+	s.logf = func(format string, _ ...any) {
+		if strings.Contains(format, "recovery attempt") {
+			task.DoneAt = new(time.Time)
+		}
+	}
+	s.goalSyncReportFailure = func(Todo, SessionRef, string) { t.Error("unexpected wake alert") }
+	ref := SessionRef{MachineID: "box", SessionID: "thread-1"}
+	params := assistantwire.GoalSyncParams{SessionID: "thread-1", Generation: "wake:park-1", WakeCheck: true}
+	if _, err := s.resumeCodexGoalForWake(t.Context(), task, ref, params); err != nil || len(d.Calls()) != 1 {
+		t.Fatalf("err=%v calls=%+v, want one quiet attempt", err, d.Calls())
+	}
+}
+
 func TestCodexGoalSyncFailureIsNotRetriedForSameGeneration(t *testing.T) {
 	s, d := newGoalSyncService()
 	d.Fail = true
