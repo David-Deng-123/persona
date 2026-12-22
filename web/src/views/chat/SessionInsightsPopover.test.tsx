@@ -729,6 +729,10 @@ describe("context inspector review regressions", () => {
     expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("95");
     expect(document.querySelector('[data-breakdown-row="free"]')).toBeNull();
     expect(document.querySelector('[data-breakdown-source="estimated"]')).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-insights-expand]")!.click());
+    const bar = document.querySelector("[data-context-inspector] [data-insights-stacked-bar]")!;
+    const filled = [...bar.querySelectorAll<HTMLElement>("[data-breakdown-segment], [data-inspector-unattributed]")];
+    expect(filled.reduce((sum, item) => sum + parseFloat(item.style.width), 0)).toBeCloseTo(95);
   });
   it("marks the split of exact totals into transcript estimates and keeps headroom", async () => {
     const items: Item[] = [{ id: "u", seq: 1, role: "user", kind: "text", text: '<persona-context kind="memory">visible</persona-context>hi' }];

@@ -102,41 +102,6 @@ func readDocument(root, rel, scope string, limit int) *contextDocument {
 		return nil
 	}
 	defer f.Close()
-	return readDocumentFile(f, info, rel, scope, limit)
-}
-
-// Owner-managed home/profile configs and skill packs commonly use symlinks
-// (e.g. ~/.gemini/GEMINI.md or ~/.gemini/skills/* -> ~/.agents/skills/*).
-// Follow them only when the resolved regular file remains inside the owner's home.
-func readHomeDocument(home, root, rel, scope string, limit int) *contextDocument {
-	if !filepath.IsAbs(home) || !filepath.IsAbs(root) {
-		return nil
-	}
-	realHome, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		realHome = filepath.Clean(home)
-	}
-	target, err := filepath.EvalSymlinks(filepath.Join(root, rel))
-	if err != nil {
-		return nil
-	}
-	relToHome, err := filepath.Rel(realHome, target)
-	if err != nil || relToHome == ".." || strings.HasPrefix(relToHome, ".."+string(filepath.Separator)) || filepath.IsAbs(relToHome) {
-		return nil
-	}
-	f, err := os.Open(target)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return nil
-	}
-	return readDocumentFile(f, info, rel, scope, limit)
-}
-
-func readDocumentFile(f *os.File, info os.FileInfo, rel, scope string, limit int) *contextDocument {
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(info, actual) {
 		return nil
@@ -153,6 +118,43 @@ func readDocumentFile(f *os.File, info os.FileInfo, rel, scope string, limit int
 		EstimatedTokens: transcript.EstimateTokens(min(info.Size(), 1<<30)),
 		Preview:         cutPreview(clean, limit), Truncated: len(b) > limit || len(clean) > limit,
 	}
+}
+
+// Owner-managed rules and skills can be links. Resolve the destination
+// before opening it and reuse the rooted regular-file checks. A link to a
+// credential file is unsafe even when that file lives in the same home.
+func readHomeDocument(home, root, rel, scope string, limit int) *contextDocument {
+	if !filepath.IsAbs(home) || !filepath.IsAbs(root) {
+		return nil
+	}
+	path := filepath.Join(root, rel)
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil
+	}
+	if target == path {
+		return readDocument(root, rel, scope, limit)
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return nil
+	}
+	relative, err := filepath.Rel(realHome, target)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil
+	}
+	label := filepath.Base(rel)
+	if !strings.EqualFold(filepath.Base(target), label) {
+		if label == "SKILL.md" || label == MemoryIndexName || !strings.EqualFold(filepath.Ext(target), ".md") {
+			return nil
+		}
+	}
+	doc := readDocument(realHome, relative, scope, limit)
+	if doc != nil {
+		doc.Label = label
+		doc.ID = scope + "-" + label
+	}
+	return doc
 }
 
 func (src ContextSources) Collect(ctx context.Context, s *proto.Session) (*ContextDetail, error) {

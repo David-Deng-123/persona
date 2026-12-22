@@ -71,11 +71,15 @@ async function requestAssistantCompaction(session: Session): Promise<boolean> {
   }
 }
 
-function StackedBreakdownBar({ breakdown, onSelect, lab }: {
+function StackedBreakdownBar({ breakdown, onSelect, lab, current = 0 }: {
+  current?: number;
   breakdown: OverviewBreakdown;
   onSelect: (key: OverviewKey) => void;
   lab?: boolean;
 }) {
+  // Earlier nodes may report occupancy without enough history to attribute it.
+  const missing = breakdown.partial && breakdown.totalTokens > 0
+    ? Math.min(current, breakdown.totalTokens) - breakdown.occupiedTokens : 0;
   const markerShare = breakdown.autoCompactShare !== null ? Math.min(99, Math.max(1, breakdown.autoCompactShare)) : null;
   const markerLabel =
     breakdown.autoCompactThreshold !== null && breakdown.autoCompactShare !== null
@@ -107,6 +111,8 @@ function StackedBreakdownBar({ breakdown, onSelect, lab }: {
             />
           );
         })}
+        {missing > 0 && <span data-inspector-unattributed title={t("chat-sessioninsights.inspector_unavailable")}
+          className="h-full shrink-0 rounded-r-full bg-ink-3" style={{ width: `${missing / breakdown.totalTokens * 100}%` }} />}
       </div>
       {markerShare !== null && markerLabel && (
         <span
@@ -581,7 +587,9 @@ export function SessionInsightsPopover({
     return createPortal(
       <ContextInspector key={path} data={inspector} selected={selected} loading={response?.path !== path}
         title={session.title} current={current} model={model} insights={insights} compact={compactButton}
-        bar={select => <StackedBreakdownBar breakdown={inspector.breakdown} onSelect={select} lab />}
+        bar={select => context && inspector.breakdown.partial && inspector.breakdown.occupiedTokens > current
+          ? <ContextUsageBar usage={context} className="h-2.5 w-full" />
+          : <StackedBreakdownBar breakdown={inspector.breakdown} current={current} onSelect={select} lab />}
         onSelect={setSelected} onBack={onClose}
         onJumpToItem={onJumpToItem ? id => { onClose(); onJumpToItem(id); } : undefined} />,
       pane ?? document.body,

@@ -110,6 +110,26 @@ func TestContextDetailHomeSymlinksAndDedup(t *testing.T) {
 	}
 }
 
+func TestContextDetailRejectsHomeLinksToNonDocuments(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(home, ".codex")
+	contextFixture(t, home, "private/config.json", "private data")
+	for _, name := range []string{"AGENTS.md", "skills/example/SKILL.md", "memory/MEMORY.md"} {
+		link := filepath.Join(profile, name)
+		if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, "private", "config.json"), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := ContextSources{Home: home, Profile: profile, MemoryDir: filepath.Join(profile, "memory")}
+	d, err := src.Collect(t.Context(), &proto.Session{Agent: "codex", Assistant: true})
+	if err != nil || len(d.Rules) != 0 || len(d.Skills) != 0 || d.MemoryIndex != nil {
+		t.Fatal("a link exposed a non-document file")
+	}
+}
+
 func TestContextDetailProfiles(t *testing.T) {
 	home := t.TempDir()
 	src := ContextSources{Home: home, Profile: filepath.Join(home, ".codex")}
