@@ -652,9 +652,8 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return http.StatusOK, append(out, '\n'), outcome
 	case rpcCodeOf(err) == devicewire.CodeHeld && holdOf(ctx) != nil:
 		turn.Queued()
-		// The machine's manager holds it until the computer is back (withHold, #10661): nothing was typed, it goes by
-		// itself, and a retry of the id is answered as kept (sendLater). Only for a send that asked to be held: any other
-		// held answer is an ordinary refusal, never a kept message its client cannot draw.
+		// The manager sends it when the computer returns and answers retries as kept (#10661).
+		// Without an explicit hold request, a held answer remains an ordinary refusal.
 		status, body := clientop.HeldBody(err)
 		return status, body, sendLater
 	case outcome == sendUnknown && !hasDelivered(err):
