@@ -510,6 +510,25 @@ func (c *Client) BotMeetingMessage(ctx context.Context, meetingID, text, uuid st
 	return c.call(ctx, "bot_meeting_message", http.MethodPost, "/open-apis/vc/v1/bots/message", in, nil)
 }
 
+// BotMeetingReaction sends an in-meeting emoji feedback reaction (e.g. "OK", "ThumbsUp")
+// via POST /open-apis/vc/v1/bots/message with msg_type="reaction" (scope vc:meeting.message:write).
+func (c *Client) BotMeetingReaction(ctx context.Context, meetingID, emojiKey, uuid string) error {
+	mid := strings.TrimSpace(meetingID)
+	key := strings.TrimSpace(emojiKey)
+	if mid == "" || key == "" {
+		return errors.New("feishu bot_meeting_reaction: meeting_id and emoji_key are required")
+	}
+	in := map[string]string{
+		"meeting_id": mid,
+		"msg_type":   "reaction",
+		"content":    key,
+	}
+	if strings.TrimSpace(uuid) != "" {
+		in["uuid"] = strings.TrimSpace(uuid)
+	}
+	return c.call(ctx, "bot_meeting_reaction", http.MethodPost, "/open-apis/vc/v1/bots/message", in, nil)
+}
+
 // MeetingEvent represents a single caption / chat / lifecycle item returned by GET /open-apis/vc/v1/bots/events.
 type MeetingEvent struct {
 	EventID   string `json:"event_id"`

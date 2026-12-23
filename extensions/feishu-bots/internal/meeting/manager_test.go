@@ -784,6 +784,7 @@ func TestMeetingQAAndSummaryEffortFallbackAndModelForwarding(t *testing.T) {
 	var mu sync.Mutex
 	var startBodies []map[string]any
 	var postedReplies []string
+	var postedReactions []string
 
 	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -823,7 +824,11 @@ func TestMeetingQAAndSummaryEffortFallbackAndModelForwarding(t *testing.T) {
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			postedReplies = append(postedReplies, body["content"])
+			if body["msg_type"] == "reaction" {
+				postedReactions = append(postedReactions, body["content"])
+			} else {
+				postedReplies = append(postedReplies, body["content"])
+			}
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
 		case "/open-apis/vc/v1/bots/events":
@@ -857,6 +862,7 @@ func TestMeetingQAAndSummaryEffortFallbackAndModelForwarding(t *testing.T) {
 			Launcher:      "fast-launcher",
 			Model:         "fast-model",
 			Effort:        "none",
+			AckReaction:   "OK",
 		},
 	}
 	client := feishu.NewClient("cli_fb", "sec_fb", "feishu").WithBaseURL(feishuSrv.URL)
@@ -882,7 +888,11 @@ func TestMeetingQAAndSummaryEffortFallbackAndModelForwarding(t *testing.T) {
 
 	mu.Lock()
 	gotReplies := append([]string(nil), postedReplies...)
+	gotReactions := append([]string(nil), postedReactions...)
 	mu.Unlock()
+	if len(gotReactions) != 1 || gotReactions[0] != "OK" {
+		t.Fatalf("expected ack reaction OK posted, got %v", gotReactions)
+	}
 	if len(gotReplies) != 1 || gotReplies[0] != "Fallback worked." {
 		t.Fatalf("expected effort fallback reply posted, got %v", gotReplies)
 	}

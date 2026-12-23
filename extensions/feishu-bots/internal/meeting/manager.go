@@ -658,6 +658,15 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 	ctx, cancel := context.WithTimeout(sess.ctx, qaTurnTimeout)
 	defer cancel()
 
+	// Optional lightweight emoji acknowledgement on wake trigger (best-effort; never blocks Q&A).
+	if ackEmoji := strings.TrimSpace(sess.bot.Meeting.AckReaction); ackEmoji != "" {
+		ackCtx, ackCancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := sess.client.BotMeetingReaction(ackCtx, sess.record.MeetingID, ackEmoji, "ack-"+sess.record.ID+"-"+store.NewID("r")); err != nil {
+			m.logf("feishu-bots [%s]: meeting %s ack reaction %q failed: %v", sess.bot.ID, sess.record.MeetingID, ackEmoji, err)
+		}
+		ackCancel()
+	}
+
 	pollInterval := m.qaPollInterval
 	if pollInterval <= 0 {
 		pollInterval = defaultQAPollInterval

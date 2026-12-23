@@ -97,7 +97,8 @@
             "meeting_effort": {
               "type": "string",
               "enum": ["default", "off", "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-            }
+            },
+            "meeting_ack_reaction": {"type": "string", "maxLength": 64}
           }
         }
       },

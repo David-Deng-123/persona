@@ -324,3 +324,30 @@ func TestPollMeetingActivitiesFeishuEventsShape(t *testing.T) {
 		t.Fatalf("unexpected chat act: %+v", acts[1])
 	}
 }
+
+func TestBotMeetingReaction(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok_test", "expire": 7200})
+		case "/open-apis/vc/v1/bots/message":
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient("cli_1", "sec_1", "feishu").WithBaseURL(srv.URL)
+	if err := c.BotMeetingReaction(context.Background(), "7000111", "ThumbsUp", "ack-1"); err != nil {
+		t.Fatalf("BotMeetingReaction failed: %v", err)
+	}
+	if got["meeting_id"] != "7000111" || got["msg_type"] != "reaction" || got["content"] != "ThumbsUp" || got["uuid"] != "ack-1" {
+		t.Fatalf("unexpected reaction payload: %+v", got)
+	}
+	if err := c.BotMeetingReaction(context.Background(), "7000111", "", ""); err == nil {
+		t.Fatal("expected error when emoji_key is empty")
+	}
+}

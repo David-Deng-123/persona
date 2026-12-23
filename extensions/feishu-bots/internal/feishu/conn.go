@@ -680,47 +680,47 @@ type activityChatItemRaw struct {
 }
 
 type activityPayloadRaw struct {
-	EventID                string                        `json:"event_id"`
-	ID                     string                        `json:"id"`
-	MessageID              string                        `json:"message_id"`
-	MeetingID              string                        `json:"meeting_id"`
-	ActivityEventType      string                        `json:"activity_event_type"`
-	ActivityType           string                        `json:"activity_type"`
-	EventType              string                        `json:"event_type"`
-	Type                   string                        `json:"type"`
-	SpeakerName            string                        `json:"speaker_name"`
-	SpeakerOpenID          string                        `json:"speaker_open_id"`
-	SenderName             string                        `json:"sender_name"`
-	SenderOpenID           string                        `json:"sender_open_id"`
-	UserName               string                        `json:"user_name"`
-	OpenID                 string                        `json:"open_id"`
-	SenderType             json.RawMessage               `json:"sender_type"`
-	UserType               json.RawMessage               `json:"user_type"`
-	IsBot                  bool                          `json:"is_bot"`
-	Text                   string                        `json:"text"`
-	Content                string                        `json:"content"`
-	MsgType                string                        `json:"msg_type"`
-	MessageType            string                        `json:"message_type"`
-	Timestamp              json.RawMessage               `json:"timestamp"`
-	CreateTime             json.RawMessage               `json:"create_time"`
-	EventTime              json.RawMessage               `json:"event_time"`
-	TimeMs                 json.RawMessage               `json:"time_ms"`
-	Time                   json.RawMessage               `json:"time"`
-	Speaker                *activityUser                 `json:"speaker"`
-	Sender                 *activityUser                 `json:"sender"`
-	Operator               *activityUser                 `json:"operator"`
-	User                   *activityUser                 `json:"user"`
-	Meeting                *struct {
+	EventID           string          `json:"event_id"`
+	ID                string          `json:"id"`
+	MessageID         string          `json:"message_id"`
+	MeetingID         string          `json:"meeting_id"`
+	ActivityEventType string          `json:"activity_event_type"`
+	ActivityType      string          `json:"activity_type"`
+	EventType         string          `json:"event_type"`
+	Type              string          `json:"type"`
+	SpeakerName       string          `json:"speaker_name"`
+	SpeakerOpenID     string          `json:"speaker_open_id"`
+	SenderName        string          `json:"sender_name"`
+	SenderOpenID      string          `json:"sender_open_id"`
+	UserName          string          `json:"user_name"`
+	OpenID            string          `json:"open_id"`
+	SenderType        json.RawMessage `json:"sender_type"`
+	UserType          json.RawMessage `json:"user_type"`
+	IsBot             bool            `json:"is_bot"`
+	Text              string          `json:"text"`
+	Content           string          `json:"content"`
+	MsgType           string          `json:"msg_type"`
+	MessageType       string          `json:"message_type"`
+	Timestamp         json.RawMessage `json:"timestamp"`
+	CreateTime        json.RawMessage `json:"create_time"`
+	EventTime         json.RawMessage `json:"event_time"`
+	TimeMs            json.RawMessage `json:"time_ms"`
+	Time              json.RawMessage `json:"time"`
+	Speaker           *activityUser   `json:"speaker"`
+	Sender            *activityUser   `json:"sender"`
+	Operator          *activityUser   `json:"operator"`
+	User              *activityUser   `json:"user"`
+	Meeting           *struct {
 		ID        string `json:"id"`
 		MeetingID string `json:"meeting_id"`
 	} `json:"meeting"`
-	Message                *activityMessageRaw           `json:"message"`
-	ChatMessage            *activityMessageRaw           `json:"chat_message"`
-	Caption                *activityMessageRaw           `json:"caption"`
-	Mentions               []activityMentionRaw          `json:"mentions"`
-	TranscriptReceivedItem []activityTranscriptItemRaw   `json:"transcript_received_items"`
-	ChatReceivedItems      []activityChatItemRaw         `json:"chat_received_items"`
-	Payload                *activityPayloadRaw           `json:"payload"`
+	Message                *activityMessageRaw         `json:"message"`
+	ChatMessage            *activityMessageRaw         `json:"chat_message"`
+	Caption                *activityMessageRaw         `json:"caption"`
+	Mentions               []activityMentionRaw        `json:"mentions"`
+	TranscriptReceivedItem []activityTranscriptItemRaw `json:"transcript_received_items"`
+	ChatReceivedItems      []activityChatItemRaw       `json:"chat_received_items"`
+	Payload                *activityPayloadRaw         `json:"payload"`
 }
 
 // ParseMeetingActivityEvents decodes a vc.bot.meeting_activity_v1 push event (or a raw
