@@ -341,10 +341,10 @@ func TestBotMeetingReaction(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient("cli_1", "sec_1", "feishu").WithBaseURL(srv.URL)
-	if err := c.BotMeetingReaction(context.Background(), "7000111", "ThumbsUp", "ack-1"); err != nil {
+	if err := c.BotMeetingReaction(context.Background(), "7000111", "THUMBSUP", "ack-1"); err != nil {
 		t.Fatalf("BotMeetingReaction failed: %v", err)
 	}
-	if got["meeting_id"] != "7000111" || got["msg_type"] != "reaction" || got["content"] != "ThumbsUp" || got["uuid"] != "ack-1" {
+	if got["meeting_id"] != "7000111" || got["msg_type"] != "reaction" || got["content"] != "THUMBSUP" || got["uuid"] != "ack-1" {
 		t.Fatalf("unexpected reaction payload: %+v", got)
 	}
 	if err := c.BotMeetingReaction(context.Background(), "7000111", "", ""); err == nil {

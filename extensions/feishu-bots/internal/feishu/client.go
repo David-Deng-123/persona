@@ -510,7 +510,7 @@ func (c *Client) BotMeetingMessage(ctx context.Context, meetingID, text, uuid st
 	return c.call(ctx, "bot_meeting_message", http.MethodPost, "/open-apis/vc/v1/bots/message", in, nil)
 }
 
-// BotMeetingReaction sends an in-meeting emoji feedback reaction (e.g. "OK", "ThumbsUp")
+// BotMeetingReaction sends an in-meeting emoji feedback reaction (e.g. "OK", "THUMBSUP", "Get")
 // via POST /open-apis/vc/v1/bots/message with msg_type="reaction" (scope vc:meeting.message:write).
 func (c *Client) BotMeetingReaction(ctx context.Context, meetingID, emojiKey, uuid string) error {
 	mid := strings.TrimSpace(meetingID)

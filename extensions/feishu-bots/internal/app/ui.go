@@ -244,7 +244,7 @@ func (s *Service) buildView() *wire.View {
 		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_space", Label: "会中会话空间 Space（可选，缺省回退机器人 Space）", Placeholder: "留空使用默认"},
 		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_launcher", Label: "会中问答执行器 Launcher（可选，低延迟推荐）", Placeholder: "留空回退机器人默认执行器"},
 		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_model", Label: "会中问答轻量模型（可选）", Placeholder: "例如快速响应模型 ID"},
-		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_ack_reaction", Label: "会中唤醒确认表情（可选，飞书表情 key，留空不发）", Placeholder: "例如 OK 或 ThumbsUp"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_ack_reaction", Label: "会中唤醒确认表情（可选，飞书表情 key，留空不发）", Placeholder: "例如 OK、THUMBSUP 或 Get"},
 		{
 			Type: wire.ComponentField, Name: "meeting_effort", Label: "会中问答思考档位（可选）", Kind: wire.FieldKindChoice, Value: "default",
 			Choices: []wire.Choice{
