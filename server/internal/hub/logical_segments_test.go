@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -171,21 +170,15 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 	target.SessionID = targetSessionID
 	target.Engine = "claude"
 	target.SourceHistory = "target-history"
-	if err := database.PrepareConversationSegment(ctx, "root", conversationID, switchID, target, db.SegmentRoute{}, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.ActivateConversationSegment(ctx, "root", conversationID, switchID, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.PutConversationPage(ctx, db.ConversationPage{
+	requireNoError(t, database.PrepareConversationSegment(ctx, "root", conversationID, switchID, target, db.SegmentRoute{}, 1))
+	requireNoError(t, database.ActivateConversationSegment(ctx, "root", conversationID, switchID, 1))
+	requireNoError(t, database.PutConversationPage(ctx, db.ConversationPage{
 		MachineID: "root", SessionID: conversationID, History: "source-history", ThroughSeq: 1, Tail: true,
 		Items: []proto.Item{
 			{ID: "saved#media0", Seq: 1, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Data: "eQ=="}},
 			{ID: "gone#media0", Seq: 1, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	dialAssistantWithStore(t, h, srv.URL, false, database, func(o *assistant.BusOptions) { o.Devices = raw; o.Logf = func(string, ...any) {} })
 	h.applyDeviceStatesFrom(devicesOwner, devicewire.States{Machines: []devicewire.State{
 		{Machine: proto.Machine{ID: "root", Online: true}, Info: proto.NodeInfo{Home: "/home/example"}, Connected: true},
@@ -196,21 +189,8 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 	}
 	get := func(path string) (int, string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/sessions/"+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
-		resp, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp.StatusCode, string(body)
+		status, body := historyGet(t, srv, h.cfg.Token, "/api/v1/sessions/"+path)
+		return status, string(body)
 	}
 	const logicalItems = "root/" + conversationID + "/items/"
 	if status, body := get(logicalItems + "segment:" + targetSegmentID + ":line1%230/image?preview=800"); status != http.StatusOK || body != "x" || imageReads.Load() != 1 {
