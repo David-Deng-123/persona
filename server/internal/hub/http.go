@@ -2697,6 +2697,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 			m.watcherJoined(msg.SessionID)
 			h.fleetClientsChanged()
 		}
+		h.sendLiveText(c, m.cfg.ID, msg.SessionID)
 		m.replayLiveTools(c, msg.SessionID)
 		// Watch setup can wait for the node and must leave the socket reader free.
 		go func() {
@@ -2849,9 +2850,6 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 		}
 		if !more {
-			if !res.Stale() {
-				h.sendLiveText(c, m.cfg.ID, sid)
-			}
 			return
 		}
 		after = nextAfter
