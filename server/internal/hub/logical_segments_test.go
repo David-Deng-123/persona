@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type segmentTestDevices struct {
@@ -143,6 +144,9 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 			return nil, err
 		}
 		if method == "session.item" {
+			if p.ItemID == "gone#media0" || p.ItemID == "saved#media0" {
+				return nil, &rpc.Error{Code: proto.CodeNotFound, Message: "item not found"}
+			}
 			seq := 1
 			if p.ItemID == "late#0" {
 				seq = 2
@@ -171,6 +175,15 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := database.ActivateConversationSegment(ctx, "root", conversationID, switchID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutConversationPage(ctx, db.ConversationPage{
+		MachineID: "root", SessionID: conversationID, History: "source-history", ThroughSeq: 1, Tail: true,
+		Items: []proto.Item{
+			{ID: "saved#media0", Seq: 1, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Data: "eQ=="}},
+			{ID: "gone#media0", Seq: 1, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	dialAssistantWithStore(t, h, srv.URL, false, database, func(o *assistant.BusOptions) { o.Devices = raw; o.Logf = func(string, ...any) {} })
@@ -202,6 +215,12 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 	const logicalItems = "root/" + conversationID + "/items/"
 	if status, body := get(logicalItems + "segment:" + targetSegmentID + ":line1%230/image?preview=800"); status != http.StatusOK || body != "x" || imageReads.Load() != 1 {
 		t.Fatalf("visible preview status=%d body=%q source calls=%d", status, body, imageReads.Load())
+	}
+	if status, body := get(logicalItems + "saved%23media0/image"); status != http.StatusOK || body != "y" || imageReads.Load() != 1 {
+		t.Fatalf("archived image status=%d body=%q source calls=%d", status, body, imageReads.Load())
+	}
+	if status, body := get(logicalItems + "gone%23media0/image?preview=800"); status != http.StatusNotFound || !strings.Contains(body, `"code":"not_found"`) || imageReads.Load() != 1 {
+		t.Fatalf("missing retired image status=%d body=%q source calls=%d", status, body, imageReads.Load())
 	}
 	for _, path := range []string{logicalItems + "late%230", logicalItems + "segment:image-other:line1%230", "target/" + targetSessionID + "/items/line1%230"} {
 		if status, body := get(path + "/image?preview=800"); status < 400 || imageReads.Load() != 1 {
