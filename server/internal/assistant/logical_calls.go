@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autocompact"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
@@ -249,6 +250,11 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	active, ok := c.Active()
 	if !ok {
 		return nil, true, logicalRefusal(ctx, "unavailable")
+	}
+	if method == DeviceAssistantCompact {
+		if epoch, auto := autocompact.ExpectedEpoch(ctx); auto && (epoch != c.Epoch || s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, active)) {
+			return nil, true, logicalRefusal(ctx, "conversation_changed")
+		}
 	}
 	if logicalSendMethod(method) && c.Switch == nil && s.logicalHistory().IsVanishedZeroTurnSegment(ctx, c, active) {
 		client, _ := p["client_msg_id"].(string)

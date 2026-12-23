@@ -203,7 +203,7 @@ func (h *autoCompactHost) AuditWaits(ctx context.Context, machine, sid, summary 
 func (h *autoCompactHost) AuditConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
 	st, ok := h.s.store().(logicalhistory.LogicalConversationStore)
 	if !ok {
-		return nil, db.ErrConversationDeleted
+		return nil, nil
 	}
 	return h.s.physicalLogicalConversation(ctx, st, machine, sid)
 }

@@ -11,6 +11,7 @@ import (
 
 // Host is the minimal surface Book.TryCompact needs from the Assistant service.
 type Host interface {
+	SegmentEpoch() int64
 	ReadSession(ctx context.Context, ref Ref) (proto.Session, bool)
 	SessionIdle(ref Ref, sess proto.Session, policy Policy, ignoreQueuedRelays bool) bool
 	ProbeItems(ctx context.Context, ref Ref, limit int) ([]proto.Item, error)
@@ -70,6 +71,8 @@ type timeOutput struct {
 }
 
 type state struct {
+	epoch int64
+
 	// Transcript Item.Seq watermarks (strictly from session.items probes; never mixed with Session.Rev).
 	baselineSeq        int64
 	baselineKnown      bool
@@ -425,9 +428,23 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 		return false, false
 	}
 
+	epoch := host.SegmentEpoch()
 	b.mu.Lock()
 	now := b.clockLocked()
 	st := b.stateLocked(ref)
+	if epoch < st.epoch {
+		b.mu.Unlock()
+		return false, false
+	}
+	if epoch > 1 && epoch > st.epoch {
+		// The logical root keeps its activity guards, but transcript sequences,
+		// token samples and compaction attempts belong to the physical segment.
+		st = &state{lastInputAt: st.lastInputAt, lastTurnEndAt: st.lastTurnEndAt,
+			inputPending: st.inputPending, sawWorkingSinceInput: st.sawWorkingSinceInput,
+			pendingDelayedCheck: st.pendingDelayedCheck, delayedScheduled: st.delayedScheduled}
+		b.bySession[ref] = st
+	}
+	st.epoch = epoch
 	b.observeLocked(st, sess, now)
 	if st.inFlight {
 		b.mu.Unlock()
@@ -445,7 +462,6 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 
 	b.mu.Lock()
 	now = b.clockLocked()
-	st = b.stateLocked(ref)
 	b.observeLocked(st, sess, now)
 	if st.inFlight {
 		b.mu.Unlock()
@@ -468,7 +484,6 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 		pageItems, probeErr := host.ProbeItems(ctx, ref, ItemsLimit)
 		b.mu.Lock()
 		now = b.clockLocked()
-		st = b.stateLocked(ref)
 		window := effectiveContextWindow(st, sess)
 		plausible := int(sess.ContextTokens) > 0 && PlausibleContext(int(sess.ContextTokens), window)
 		effectiveFloor := st.baselineSeq
@@ -572,7 +587,6 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 		}
 		if sess.Compaction != nil && sess.Compaction.State == proto.CompactionRunning {
 			b.mu.Lock()
-			st = b.stateLocked(ref)
 			b.observeLocked(st, sess, b.clockLocked())
 			inFlight := st.inFlight
 			b.mu.Unlock()
@@ -585,7 +599,11 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 
 	b.mu.Lock()
 	now = b.clockLocked()
-	st = b.stateLocked(ref)
+	// A concurrent check can replace the state while a probe is in progress.
+	if b.bySession[ref] != st {
+		b.mu.Unlock()
+		return false, false
+	}
 	b.observeLocked(st, sess, now)
 	if st.inFlight {
 		b.mu.Unlock()
@@ -619,7 +637,6 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 
 	b.mu.Lock()
 	doneAt := b.clockLocked()
-	st = b.stateLocked(ref)
 	if err == nil {
 		// Stay inFlight until SessionsChanged reports CompactionDone/Failed (bounded by pendingTimeout),
 		// and enforce the minimum cooldown immediately so a fast completion cannot re-trigger at once.

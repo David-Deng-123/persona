@@ -17,8 +17,13 @@ import (
 
 // bookHost is maincompact's Host over the component: what the book asks while it tries a compaction.
 type bookHost struct {
-	c *Component
+	c        *Component
+	physical auditHost
+	source   maincompact.Ref
+	epoch    int64
 }
+
+func (h bookHost) SegmentEpoch() int64 { return h.epoch }
 
 var _ maincompact.Host = bookHost{}
 
@@ -31,6 +36,10 @@ func (h bookHost) SessionIdle(ref maincompact.Ref, sess proto.Session, policy ma
 }
 
 func (h bookHost) ProbeItems(ctx context.Context, ref maincompact.Ref, limit int) ([]proto.Item, error) {
+	// Logical history spans retired segments. Measure only the runtime that would compact.
+	if h.physical != nil {
+		return probeItems(ctx, h.source, limit, h.physical.AuditRead)
+	}
 	return probeItems(ctx, ref, limit, h.c.host.Call)
 }
 
@@ -47,7 +56,16 @@ func probeItems(ctx context.Context, ref maincompact.Ref, limit int, call func(c
 	return res.Items, nil
 }
 
+type compactEpochKey struct{}
+
+// ExpectedEpoch pins automatic compaction to the segment measured before dispatch.
+func ExpectedEpoch(ctx context.Context) (int64, bool) {
+	epoch, ok := ctx.Value(compactEpochKey{}).(int64)
+	return epoch, ok
+}
+
 func (h bookHost) Compact(ctx context.Context, ref maincompact.Ref) error {
+	ctx = context.WithValue(ctx, compactEpochKey{}, h.epoch)
 	return h.c.host.Call(ctx, ref.Machine(), assistantwire.DeviceAssistantCompact, map[string]any{"session_id": ref.Session(), "compact_origin": "auto"}, nil)
 }
 
@@ -152,7 +170,18 @@ func (c *Component) tryMainAutoCompact(ctx context.Context, machine, sid string,
 	if role != "main" {
 		policy = policy.WithTag(role)
 	}
-	return c.book.TryCompact(ctx, bookHost{c: c}, maincompact.NewRef(machine, sid), policy, ignoreQueuedRelays)
+	ref := maincompact.NewRef(machine, sid)
+	host := bookHost{c: c}
+	if h, ok := c.host.(auditHost); ok {
+		host.source, host.epoch, ok = auditSource(ctx, h, ref)
+		if !ok {
+			return false, false
+		}
+		if host.epoch > 0 {
+			host.physical = h
+		}
+	}
+	return c.book.TryCompact(ctx, host, ref, policy, ignoreQueuedRelays)
 }
 
 func (c *Component) mainAutoCompactSessionIdle(machine string, sess proto.Session, policy maincompact.Policy, ignoreQueuedRelays bool) bool {
