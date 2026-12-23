@@ -1485,6 +1485,7 @@ func RenderTodoDirection(d DirectionNotes) string {
 // SegmentHandoff continues the same logical conversation on a new engine.
 type SegmentHandoff struct {
 	Previous          EngineHandoffTranscript
+	Older             []EngineHandoffTranscript
 	Language          string
 	FromLauncher      string
 	FromModel         string
@@ -1494,6 +1495,17 @@ type SegmentHandoff struct {
 	WorkflowProtocols string
 	Text              string
 	Partial           bool
+}
+
+// SegmentHistoryLimit includes the immediately preceding session.
+const SegmentHistoryLimit = 5
+
+// Sessions lists previous sessions newest first, including handoffs saved before Older was added.
+func (h SegmentHandoff) Sessions() []EngineHandoffTranscript {
+	if h.Previous.Session == "" {
+		return nil
+	}
+	return append([]EngineHandoffTranscript{h.Previous}, h.Older[:min(len(h.Older), SegmentHistoryLimit-1)]...)
 }
 
 func RenderSegmentHandoff(h SegmentHandoff) string { return render("assistant/segment_handoff", h) }
