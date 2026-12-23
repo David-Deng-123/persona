@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -319,13 +320,18 @@ func (r *reading) failedStart() placement {
 
 // ---- row 2: a run asks, or was cut off ----
 
-// runAsks: a run waits on the owner (agent_asks; every run that asks is an ask, the oldest first) or was cut off by a
-// model error (interrupted). Unattended closeouts are handled separately, after explicit owner decisions.
+// runAsks: a run waits on the owner (agent_asks; every run that asks is an ask, the oldest first, one card once: a
+// sub-agent's card two of its runs see is one ask) or was cut off by a model error (interrupted). Unattended closeouts
+// are handled separately, after explicit owner decisions.
 func (r *reading) runAsks() (placement, bool) {
 	var asking []run
+	asked := map[string]bool{}
 	for _, rn := range r.runs {
-		if rn.kind == runAsks {
+		if rn.kind == runAsks && (rn.card == nil || rn.card.ID == "" || !asked[rn.card.ID]) {
 			asking = append(asking, rn)
+			if rn.card != nil && rn.card.ID != "" {
+				asked[rn.card.ID] = true
+			}
 		}
 	}
 	if len(asking) > 0 {
@@ -521,11 +527,56 @@ func (r *reading) ownAsk() (assistantwire.OwnerAsk, *Ask) {
 	round := listed(a.AskedAt)
 	out := assistantwire.OwnerAsk{ID: DecisionAskID(a.AskedAt), Kind: assistantwire.OwnerAskKindDecision,
 		Home: assistantwire.OwnerAskHomeTodo, Round: round, Text: a.Question, Recommend: a.Recommend,
-		Options: a.Options, CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
+		Options: a.Options, Link: validOwnerAskURL(a.Link), Links: validOwnerAskLinks(a.Links),
+		CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
 	if a.Default == defaultTaken && a.Deadline != nil {
 		out.DefaultAt = utc(*a.Deadline)
 	}
 	return withRisk(out, a.Risk), a
+}
+
+// validOwnerAskURL keeps only valid http(s) URLs without whitespace, control characters, or embedded credentials.
+func validOwnerAskURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	for _, r := range u {
+		if r <= 0x20 || r == 0x7f || r == '<' || r == '>' {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
+}
+
+// validOwnerAskLinks keeps only valid http(s) links, deduplicated by URL.
+func validOwnerAskLinks(links []proto.TodoCardLink) []assistantwire.OwnerAskLink {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make([]assistantwire.OwnerAskLink, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	for _, lk := range links {
+		u := validOwnerAskURL(lk.URL)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, assistantwire.OwnerAskLink{Label: lk.Label, URL: u, Kind: string(lk.Kind)})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // canWaitDecision: a decision that can wait for the briefing.
@@ -538,8 +589,8 @@ func (r *reading) canWaitAsk(a *Ask) bool {
 	if !canWaitDecision(a) {
 		return false
 	}
-	duration, enabled := canWaitSLADuration(r.f)
-	return !enabled || r.now.Before(a.AskedAt.Add(duration))
+	held, _ := CanWaitHeld(a.AskedAt, r.now, r.f.CanWaitSLAHours, r.f.CanWaitSLADisabled)
+	return held
 }
 
 // pendingReviewWaiting reports whether f is in pending_review without an open owner ask.
@@ -601,6 +652,9 @@ func (r *reading) ownerDecides() (placement, bool) {
 // canWait keeps deferred owner decisions visible and counted, with their urgency marker intact.
 // A run awaiting a plain-text reply stays in the uncounted fold.
 func (r *reading) canWait() (placement, bool) {
+	if r.liveWork() {
+		return placement{}, false
+	}
 	if a, src := r.ownAsk(); src != nil && a.CanWait {
 		p := r.at(assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonCanWait)
 		p.CanWait = true
@@ -639,7 +693,11 @@ func (r *reading) externalRunAsks() (placement, bool) {
 // local execution axis that is not idle).
 func (r *reading) localRunActive() bool {
 	return slices.ContainsFunc(r.runs, func(rn run) bool {
-		return rn.kind == runRunning || rn.kind == runPersona || rn.kind == runStarting || rn.kind == runBackground
+		kind := rn.kind
+		if r.f.Canonical != nil {
+			kind = runReading(rn, r.now)
+		}
+		return kind == runRunning || kind == runPersona || kind == runStarting || kind == runBackground
 	})
 }
 
@@ -1020,10 +1078,11 @@ func withArg(l *assistantwire.TodoLine, name, value string) *assistantwire.TodoL
 	if l == nil {
 		return nil
 	}
-	args := map[string]string{name: value}
+	args := make(map[string]string, len(l.Args)+1)
 	for k, a := range l.Args {
 		args[k] = a
 	}
+	args[name] = value
 	return &assistantwire.TodoLine{Key: l.Key, Args: args}
 }
 
@@ -1096,12 +1155,7 @@ func nextChange(f *Facts, now time.Time, v assistantwire.TodoSummary) time.Time 
 // of a due day, when the board's due buckets move the to-do from later into today (DueMoments).
 func NextReadBoundary(facts *Facts, now time.Time) time.Time {
 	var next time.Time
-	if supervision := facts.Supervision; supervision != nil {
-		if parked := supervision.Parked; parked != nil && parked.FollowUpAt.After(now) {
-			next = parked.FollowUpAt
-		}
-	}
-	if _, day, _, ok := DueMoments(facts); ok && day.After(now) && (next.IsZero() || day.Before(next)) {
+	if _, day, _, ok := DueMoments(facts); ok && day.After(now) {
 		next = day
 	}
 	for _, at := range moments(facts, now) {
@@ -1155,6 +1209,9 @@ func moments(f *Facts, now time.Time) []time.Time {
 		add(u.Add(inactiveAfter))
 	}
 	add(f.DecisionLaterUntil)
+	if sv := f.Supervision; sv != nil && sv.Parked != nil {
+		add(sv.Parked.FollowUpAt)
+	}
 	add(lastActivity(f, now).Add(inactiveAfter))
 	if due, ok := dueEnd(f); ok {
 		add(due)
@@ -1167,8 +1224,8 @@ func moments(f *Facts, now time.Time) []time.Time {
 		}
 	}
 	if ask := openAsk(f); ask != nil && canWaitDecision(ask) {
-		if duration, ok := canWaitSLADuration(f); ok {
-			add(ask.AskedAt.Add(duration))
+		if _, until := CanWaitHeld(ask.AskedAt, now, f.CanWaitSLAHours, f.CanWaitSLADisabled); !until.IsZero() {
+			add(until)
 		}
 	}
 	for i := range f.Steps {

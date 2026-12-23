@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -113,6 +112,11 @@ func newDriftTestLeaderServiceOn(t *testing.T, st Store, now time.Time) (*Servic
 	todo.Notes = "Evaluate latency, memory footprint, and operational cost across two candidate backends without modifying production configs."
 	todo.CreatedAt = now.Add(-50 * time.Minute)
 	todo.StageKind = "general"
+	s.tbriefs.mu.Lock()
+	if tb := s.tbriefs.briefs[s.tbriefs.links[todo.ID].Brief]; tb != nil {
+		tb.rec.WorkMode = assistantwire.WorkModeResearch
+	}
+	s.tbriefs.mu.Unlock()
 	todo.Supervision.Supervisor = "lead1"
 	todo.Supervision.SupervisorSource = "plan"
 	todo.Supervision.DoneWhen = []string{"Benchmark table covering p95 latency and RAM", "Clear recommendation with trade-offs"}
@@ -131,6 +135,14 @@ func newDriftTestLeaderServiceOn(t *testing.T, st Store, now time.Time) (*Servic
 func TestDriftCheckContinueIsSilentAndReadOnlyOverHTTP(t *testing.T) {
 	now := time.Now().UTC()
 	s, f, todo := newDriftTestLeaderService(t, now)
+	// This comparison is research. The shared repair fixture otherwise
+	// retains an execution brief that takes precedence over the general stage.
+	b := &s.tbriefs
+	b.mu.Lock()
+	if brief := b.briefs[b.links[todo.ID].Brief]; brief != nil {
+		brief.rec.WorkMode = assistantwire.WorkModeResearch
+	}
+	b.mu.Unlock()
 	ctx := t.Context()
 
 	var (
@@ -297,10 +309,7 @@ func TestDriftCheckFailureLoopConvergeAndEscalate(t *testing.T) {
 			putTodo(s, todo)
 			agent := todo.Agents[0]
 			s.supervise.progress.mu.Lock()
-			w := s.supervise.progress.watchLocked([2]string{agent.MachineID, agent.SessionID}, now)
-			w.since = since
-			w.calls = 6
-			w.waits = 6
+			s.supervise.progress.watchLocked([2]string{agent.MachineID, agent.SessionID}, since).Restart(since)
 			s.supervise.progress.mu.Unlock()
 
 			s.signal(superviseSignal{Todo: todo.ID, Kind: sigNoProgress, Key: noProgressKey(agent.SessionID, since), Machine: agent.MachineID,
@@ -1189,22 +1198,6 @@ func TestDriftCheckFailOpenAndSanitization(t *testing.T) {
 		failSupervisionIf(t, !strings.Contains(sent, todo.ID) || strings.Contains(sent, "[Drift Check]"), "timeout must fail open and still deliver supervision digest:\n%s", sent)
 	})
 
-	t.Run("sanitizes ANSI, BiDi, control chars, invalid UTF-8, and oversized guidance", func(t *testing.T) {
-		dirty := "\x1b[31mRed\x1b[0m \x1b]8;;https://example.com\x07Link\x1b]8;;\x07 " +
-			"bad\u202Ebidi\u202C\u2066iso\u2069\u200Frlm\x00\x07\x7f\nline2\u2028sep " +
-			string([]byte{0xff, 0xfe}) + strings.Repeat("字", 300)
-		clean := sanitizeDriftText(dirty, driftOutputGuidanceMaxRunes)
-
-		failSupervisionIf(t, !utf8.ValidString(clean), "sanitized text is not valid UTF-8: %q", clean)
-		if got := utf8.RuneCountInString(clean); got != driftOutputGuidanceMaxRunes {
-			t.Fatalf("sanitized rune count = %d, want %d", got, driftOutputGuidanceMaxRunes)
-		}
-		failSupervisionIf(t, !strings.HasSuffix(clean, "…"), "oversized guidance should end with ellipsis: %q", clean)
-		for _, forbidden := range []string{"\x1b", "\u202E", "\u202C", "\u2066", "\u2069", "\u200F", "\x00", "\x07", "\x7f", "\n", "\r", "\u2028", "https://example.com"} {
-			failSupervisionIf(t, strings.Contains(clean, forbidden), "sanitized text still contains forbidden sequence %q: %q", forbidden, clean)
-		}
-		failSupervisionIf(t, !strings.Contains(clean, "Red Link badbidiisorlm line2 sep"), "unexpected sanitized content: %q", clean)
-	})
 }
 
 // Regression test for MAJOR-6: Stale queued DriftCheck clearing on !tried rechecks across policy

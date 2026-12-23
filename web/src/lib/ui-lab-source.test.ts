@@ -7,7 +7,6 @@ import { selectionMenuLabsSource } from "./labs-selection-menu";
 import { codeProjectsLabsSource } from "./labs-code-projects";
 import { reviewReportLabsSource } from "./labs-review-report";
 import { sidebarKeepPlaceLabsSource } from "./labs-sidebar-keep-place";
-import { todoDetailLayoutLabsSource } from "./labs-todo-detail-layout";
 import { verifyDrawerLabsSource } from "./labs-verify-drawer";
 import { uiLabStorageKey } from "./labs-catalog";
 import { api } from "./api";
@@ -28,7 +27,6 @@ afterEach(() => {
 const manager = "example";
 const labs = [
   ...(["focused_directions", "task_detail_tabs", "rpg_role_icons"] as const).map((id) => [id, id, () => uiLabSource(manager, id)] as const),
-  ["todo_detail_layout", "layout", todoDetailLayoutLabsSource],
   ["verify_drawer", "enabled", verifyDrawerLabsSource],
   ["review_report", "review_report", reviewReportLabsSource],
   ["sidebar_keep_place", "keep_place", sidebarKeepPlaceLabsSource],

@@ -156,8 +156,7 @@ func (s *Service) cachedSpaceBlocked(space string) bool {
 	}
 	for _, e := range list {
 		if e.Slug == space {
-			pol := policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: space, Rules: e.Config.Usage})
-			return interactionTrackPolicyBlocked(pol)
+			return interactionTrackPolicyBlocked(e.policy())
 		}
 	}
 	return true
@@ -188,7 +187,8 @@ func (s *Service) interactionSpacePolicyBlocked(ctx context.Context, hintMachine
 		if !ok {
 			return proto.Session{}, false
 		}
-		return s.fleetSessionRow(ctx, m, sid)
+		sess, ok, _ := s.fleetSessionRow(ctx, m, sid)
+		return sess, ok
 	}
 	seen := map[string]bool{}
 	checkMachine := func(mid string) bool {
@@ -310,7 +310,7 @@ func (s *Service) resolveInteractionSessionTitleCached(ix proto.Interaction) pro
 		ix.SessionTitle = cleaned
 		return ix
 	}
-	if ix.Private || s.justMeNow(ix.MachineID, ix.SessionID) {
+	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix
 	}
 	sess, hasSess := s.lookupNodeSession(ix.MachineID, ix.SessionID)
@@ -399,7 +399,7 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 		ix.SessionTitle = cleaned
 		return ix, false
 	}
-	if ix.Private || s.justMeNow(ix.MachineID, ix.SessionID) {
+	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix, true
 	}
 	sess, hasSess := s.lookupNodeSession(ix.MachineID, ix.SessionID)

@@ -37,6 +37,29 @@ Kiro stores one writer per session; keep one companion per Kiro installation.
 
 ## Session behavior
 
+- **Assistant supervision (`caps.supervision_policy`).** Kiro's ACP has no system-prompt field, but it reads
+  agent configs (its ACP modes) once when a process starts. A conversation that receives nonempty
+  `supervision_instructions` gets its own agent `~/.kiro/agents/persona-sup-<native session id>.json`: a full copy
+  of Kiro's `chat.defaultAgent` (looked up in the worker's `.kiro/agents` first, then globally; Kiro's built-in
+  default when none is set), with `name` changed and the policy appended to `prompt` after
+  `# Persona supervision policy`. Tool settings such as `toolsSettings.shell.allowedCommands` are kept. A
+  configured default agent that cannot be read, or one written in Markdown, fails the conversation closed rather
+  than running it with fewer restrictions. The file is written atomically beside a `persona-sup-<id>.meta` digest
+  record. The conversation's dedicated worker starts with `--agent persona-sup-<id>` (next to `--effort`); a new
+  supervised conversation is created on the default agent first, because the native ID exists only after
+  `session/new`, and is then loaded on its policy agent. Kiro restores a session's saved agent on `session/load`
+  whatever `--agent` says, so a conversation that already ran on another agent is moved with `session/set_mode`
+  (the policy agent is among the worker's modes because its file existed when the process started; Kiro
+  remembers the move). A prompt runs only once `currentModeId` is the policy agent or `set_mode` to it succeeded.
+  A different policy on an idle conversation rewrites the file, stops the worker and
+  loads the session in a new one (history stays); while a turn runs it is refused with `busy`; `""` deletes the
+  file and moves the conversation back to the default agent (Kiro would otherwise fall back to its built-in
+  default). A session whose saved agent (`session_state.agent_name` in Kiro's session file) is a
+  `persona-sup-` agent that no longer exists, after an interrupted clear, the expiry sweep or a manual delete, is
+  moved back the same way on its next load. Any failure answers `assistant_supervision_runtime` without sending the
+  message. The policy is never put into a message or into `~/.persona/assistant`. Kiro has no session close, so
+  policy agents no live conversation uses are removed after 7 days without use (checked at start and hourly).
+  Verified with `kiro-cli` 3.14.0: a 48 KB policy applies in full and is still followed after `/compact`.
 - Start and send text in an existing workspace, follow streamed output and inspect tool calls and results.
 - Reopen saved conversations. Kiro has no ACP session listing, so the companion discovers history with
   `kiro-cli chat --list-sessions --all-cwds --format json` and loads a transcript through `session/load`.
@@ -61,6 +84,10 @@ Kiro stores one writer per session; keep one companion per Kiro installation.
 - Each completed turn ends with Kiro's own credit line (turn and session credits). Reopening a conversation
   restores those lines from Kiro's session file, and the companion reports Kiro's subscription usage windows
   to the node while a worker is live. Reading usage never starts a worker.
+- Each completed turn reports Kiro's context usage (`context_tokens` and `context_window`, from
+  `contextUsagePercentage` and the producing model's `context_window_tokens`) on the session row; switching
+  models keeps the last turn's usage until a new turn reports its own, and reopening a saved conversation
+  restores the last saved value from Kiro's session file with the model saved beside it when present.
 
 ## Persona assistant
 
@@ -115,7 +142,16 @@ identity file, so a companion restart still treats it as an assistant conversati
   conversation in Persona.
 - The model can be chosen when creating an Agent or switched in the chat: the launcher lists the models Kiro
   reports and the companion asks Kiro to switch only when the session offers that model. If Kiro cannot
-  switch, the session stays on its current model. Reasoning effort is not supported.
+  switch, the session stays on its current model. Reasoning effort can be chosen when creating an Agent for
+  the models that accept it: Claude Opus 5.5, Opus 5, Opus 4.8, Opus 4.7, Sonnet 5.5 and Sonnet 5 offer `low`,
+  `medium`, `high`, `xhigh` and `max`; Claude Opus 4.6 and Sonnet 4.6 offer `low`, `medium`, `high` and `max`;
+  GPT-5.6 Terra, Sol and Luna offer `low`, `medium`, `high`, `xhigh` and `max`. Kiro's model list does not say
+  which levels a model takes, so the companion uses its own table. The chosen level is passed as
+  `--effort <level>` to the session's worker when its model accepts it, including when an idle conversation is
+  loaded again; a model not in the table, a level it does not accept, or a missing level is ignored and Kiro
+  uses its default. The session row reports the level in effect, cleared when the model no longer accepts it,
+  and a request to change it in a running chat is refused (`unsupported`) because it can only be chosen when
+  starting a session.
 - The permission mode is held in memory; after the companion restarts, sessions start on Kiro's own
   approval (**Launcher default**). Kiro does not remember the selected model across processes, so the
   companion reapplies the chat's choice when it loads a conversation again; after a companion restart the
@@ -124,7 +160,8 @@ identity file, so a companion restart still treats it as an assistant conversati
 - Interrupting a turn keeps the partial reply on screen, but Kiro itself saves that turn as
   "Response was interrupted by the user" without the partial text, so the model can't see it on the next turn and a
   reloaded transcript shows only that notice. This is Kiro CLI's own persistence; the companion does not add it back.
-- Workers run `kiro-cli acp --agent-engine v2`. Kiro CLI 3.8.1's default v3 engine answers `session/set_model`
+- Workers run `kiro-cli acp --agent-engine v2`, plus `--effort <level>` when the session's model and recorded
+  effort call for it. Kiro CLI 3.8.1's default v3 engine answers `session/set_model`
   with an internal error ("no persistence classification"), and its sessions would not be rediscovered as `v2`.
 - Session discovery runs the Kiro CLI with the same environment as workers, minus Kiro's own session
   variables (`KIRO_SESSION_ID`, `KIRO_CLI_*`, `KIRO_FEED_FILE`, `KIRO_TURN_MARKER_DIR`, `KIRO_TUI_*`).

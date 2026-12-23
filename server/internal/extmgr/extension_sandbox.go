@@ -87,6 +87,13 @@ func (ps *extensions) loadSandboxes(ctx context.Context) {
 	if ps.h == nil || ps.h.store == nil {
 		return
 	}
+	// Freeze the pre-migration evidence before this first seed exists: a Core-only first start seeds the sandbox
+	// too, and a later Full start must not read that seed as proof of an older manager with Weekly Review history.
+	if freezer, ok := ps.h.store.(interface{ FreezeBuiltinPriorManager(context.Context) error }); ok {
+		if err := freezer.FreezeBuiltinPriorManager(ctx); err != nil {
+			ps.logf("extensions: built-in migration evidence: %v", err)
+		}
+	}
 	ps.loadEgressAllow(ctx)
 	sb := &ps.sandboxes
 	sb.mu.Lock()
@@ -210,6 +217,9 @@ func (ps *extensions) egress() (*egress.Proxy, error) {
 			}
 		}
 		px := &egress.Proxy{HubAddr: hubAddr, Logf: ps.logf}
+		if ps.h != nil && ps.h.cfg != nil {
+			px.DoH = func() string { return strings.TrimSpace(ps.h.cfg.ExtensionEgress.DoH) }
+		}
 		if ps.stats != nil { // the admin UI's counts (extension_metrics.go)
 			stats := ps.stats
 			px.OnDecision = func(ext, _ string, allowed bool) {

@@ -13,10 +13,24 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// getTodosList is a successful GET /api/v1/todos.
+func getTodosList(t *testing.T, s *Service) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", "/api/v1/todos", nil)
+	r.Header.Set(RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
+	}
+	return w
+}
 
 func TestTodosV2SettingsLifecycle(t *testing.T) {
 	s, _, _ := briefService(t, "Prepare the release checklist")
@@ -38,31 +52,29 @@ func TestTodosV2SettingsLifecycle(t *testing.T) {
 	}
 
 	w, state := permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
-	if w.Code != http.StatusOK || !state.TodosV2 || state.SettingsRevision == "" {
-		t.Fatalf("GET default: code=%d todos_v2=%t settings_revision=%q", w.Code, state.TodosV2, state.SettingsRevision)
+	if w.Code != http.StatusOK || state.SettingsRevision == "" {
+		t.Fatalf("GET default: code=%d settings_revision=%q", w.Code, state.SettingsRevision)
 	}
-	defaultRevision := state.SettingsRevision
+	assertProfileWireAbsent(t, w, "todos_v2")
 
-	// Cross-manager and read-only role are rejected with 403; missing manager target returns 400.
-	put("another", "full", `{"todos_v2":false}`, http.StatusForbidden)
-	put("", "full", `{"todos_v2":false}`, http.StatusBadRequest)
+	// Read-only role is rejected with 403. The retired boolean is an ignored
+	// no-op, so a cross-manager request carrying only it behaves like an empty
+	// patch (200); real settings keys still enforce the manager target gate.
 	put(s.managerIdentity(), "read", `{"todos_v2":false}`, http.StatusForbidden)
+	put("another", "full", `{"todos_v2":false}`, http.StatusOK)
 
-	// An older client expecting off gets a conflict against the unset preference.
-	conflictBody := put(s.managerIdentity(), "full", `{"todos_v2":true,"expected_todos_v2":false}`, http.StatusConflict)
-	var errResp struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal([]byte(conflictBody), &errResp); err != nil || errResp.Code != "configuration_conflict" {
-		t.Fatalf("unexpected conflict response: %s", conflictBody)
-	}
+	// The retired shell is ignored: an untargeted write no longer triggers the
+	// explicit-manager gate, and the stale expected_* conflict is gone.
+	put("", "full", `{"todos_v2":false}`, http.StatusOK)
+	put(s.managerIdentity(), "full", `{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK)
 	if settings, ok := s.savedSettings(t.Context()); !ok || settings.TodosV2 != nil {
-		t.Fatal("conflict changed the unset preference")
+		t.Fatal("retired write changed the unset preference")
 	}
 	w, state = permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
-	if w.Code != http.StatusOK || !state.TodosV2 || state.SettingsRevision != defaultRevision {
-		t.Fatalf("GET after conflict: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET after retired write: %d %s", w.Code, w.Body.String())
 	}
+	assertProfileWireAbsent(t, w, "todos_v2")
 
 	// A rejected patch leaves existing to-dos intact.
 	after, ok := todoByTitle(s, "Release checklist")
@@ -323,13 +335,7 @@ func TestTodosV2CriticalPathRanking(t *testing.T) {
 
 	getViews := func() map[string]assistantwire.TodoSummary {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var resp struct {
 			Todos []struct {
 				ID   string                     `json:"id"`
@@ -423,13 +429,7 @@ func TestTodosV2SharedBlockers(t *testing.T) {
 
 	getRawList := func() map[string]json.RawMessage {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 			t.Fatal(err)
@@ -854,13 +854,7 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 
 	getTodosRaw := func() map[string]map[string]any {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var payload struct {
 			Todos []map[string]any `json:"todos"`
 		}
@@ -963,7 +957,7 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 			t.Fatalf("bound gate did not keep its structured waiting evidence: %+v", wait)
 		}
 		if len(recheck.waits) != 1 || !reflect.DeepEqual(recheck.waits[0], wait) ||
-			todoClassOf(recheck.views[0]) != todoClassOf(full.views[i]) {
+			projection.ClassOf(recheck.views[0]) != projection.ClassOf(full.views[i]) {
 			t.Fatalf("recheck diverged from the bound gate in the list: %+v", recheck)
 		}
 	}

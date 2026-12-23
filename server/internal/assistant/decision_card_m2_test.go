@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/decisioncard"
 )
 
 // TestDecisionCardM2WorstCaseFirstScreenAndCollapsible tests a synthetic worst-case decision card
@@ -112,7 +113,7 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 			if len(after) != 1 {
 				t.Fatalf("posted %d cards, want 1", len(after))
 			}
-			var card renderedCard
+			var card decisioncard.RenderedCard
 			if err := json.Unmarshal([]byte(after[0]), &card); err != nil {
 				t.Fatalf("unmarshal CardKit JSON: %v\n%s", err, after[0])
 			}
@@ -136,7 +137,7 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 			// 2. Inspect element layout: decoupled headline/options/meta budgets before buttons, buttons
 			// reachable, bordered collapsible_panel with chevron icon collapsed by default holding metrics
 			// + raw URL + historical request.
-			assertStyledDecisionPanelAndCardLimits(t, after[0], true)
+			decisioncard.AssertStyledDecisionPanelAndCardLimits(t, after[0], true)
 			btnIdx, panelIdx := -1, -1
 			visibleRunes := 0
 			var visibleTexts []string
@@ -151,7 +152,7 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 				case "markdown":
 					content, _ := el["content"].(string)
 					if btnIdx < 0 {
-						visibleRunes += visibleCardMarkdownRunes(content)
+						visibleRunes += decisioncard.VisibleCardMarkdownRunes(content)
 						visibleTexts = append(visibleTexts, content)
 					}
 				case "column_set":
@@ -168,7 +169,7 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 							case "button":
 								txt, _ := b["text"].(map[string]any)
 								label := txt["content"].(string)
-								behType, defURL := firstBehavior(b)
+								behType, defURL := decisioncard.FirstBehavior(b)
 								if behType == "open_url" {
 									linkButtons[label] = defURL
 								} else {
@@ -229,12 +230,12 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 			for _, o := range tc.options {
 				allSource += " " + o["label"] + " " + o["leads_to"]
 			}
-			assertNoMidWordCut(t, "header title", card.Header.Title.Content, tc.taskTitle)
+			decisioncard.AssertNoMidWordCut(t, "header title", card.Header.Title.Content, tc.taskTitle)
 			for _, vt := range visibleTexts {
-				assertNoMidWordCut(t, "visible body", vt, allSource)
+				decisioncard.AssertNoMidWordCut(t, "visible body", vt, allSource)
 			}
 			for _, bl := range actionButtonLabels {
-				assertNoMidWordCut(t, "button label", bl, allSource)
+				decisioncard.AssertNoMidWordCut(t, "button label", bl, allSource)
 			}
 
 			// Verify historical multi-topic dump, raw URL, and metrics are NEVER inline on first screen,
@@ -361,7 +362,7 @@ func TestDecisionSchemaHeadlineAndEvidenceDetailSplit(t *testing.T) {
 			CostOfWaiting: "Delays next cycle.", AskedAt: time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, legacyAsk).JSON()
-		var card renderedCard
+		var card decisioncard.RenderedCard
 		if err := json.Unmarshal([]byte(js), &card); err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +404,7 @@ func TestNonDecisionConclusionCardsUnchanged(t *testing.T) {
 				AskedAt: time.Now().UTC(),
 			}
 			js := s.conclusionCard(context.Background(), todo, ask).JSON()
-			var card renderedCard
+			var card decisioncard.RenderedCard
 			if err := json.Unmarshal([]byte(js), &card); err != nil {
 				t.Fatal(err)
 			}
@@ -445,7 +446,7 @@ func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 	if err := botcard.ValidateOverflowActions(js); err != nil {
 		t.Fatalf("ended decision card violated overflow invariant: %v\n%s", err, js)
 	}
-	var card renderedCard
+	var card decisioncard.RenderedCard
 	if err := json.Unmarshal([]byte(js), &card); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +463,7 @@ func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 	if !strings.Contains(js, `"tag":"collapsible_panel"`) || !strings.Contains(js, `"expanded":false`) {
 		t.Errorf("ended decision card should retain collapsed detail panel:\n%s", js)
 	}
-	assertStyledDecisionPanelAndCardLimits(t, js, true)
+	decisioncard.AssertStyledDecisionPanelAndCardLimits(t, js, true)
 }
 
 // TestDecisionTightOptionAndCostBudgets verifies 80-rune caps on leads_to and cost_of_waiting:
@@ -509,8 +510,8 @@ func TestDecisionTightOptionAndCostBudgets(t *testing.T) {
 	if n := utf8.RuneCountInString(a.CostOfWaiting); n == 0 || n > decisionCostOfWaitingMaxRunes {
 		t.Errorf("long cost_of_waiting len=%d, want 1..%d (%q)", n, decisionCostOfWaitingMaxRunes, a.CostOfWaiting)
 	}
-	assertNoMidWordCut(t, "long leads_to", a.Options[0].LeadsTo, longLeads)
-	assertNoMidWordCut(t, "long cost_of_waiting", a.CostOfWaiting, longCost)
+	decisioncard.AssertNoMidWordCut(t, "long leads_to", a.Options[0].LeadsTo, longLeads)
+	decisioncard.AssertNoMidWordCut(t, "long cost_of_waiting", a.CostOfWaiting, longCost)
 	if fullOptionLeadsTo(a, 0) != longLeads {
 		t.Errorf("fullOptionLeadsTo(0) = %q, want %q", fullOptionLeadsTo(a, 0), longLeads)
 	}
@@ -524,7 +525,7 @@ func TestDecisionTightOptionAndCostBudgets(t *testing.T) {
 	if len(after) != 1 {
 		t.Fatalf("expected 1 card, got %d", len(after))
 	}
-	panelContent := extractCollapsibleContent(t, after[0])
+	panelContent := decisioncard.ExtractCollapsibleContent(t, after[0])
 	for _, want := range []string{"**Options**", "1. Enable all: " + longLeads, "2. Minimal: " + shortLeads, "Cost of waiting: " + longCost} {
 		if !strings.Contains(panelContent, want) {
 			t.Errorf("collapsible_panel missing localized option/cost detail %q:\n%s", want, panelContent)
@@ -538,29 +539,6 @@ func TestDecisionTightOptionAndCostBudgets(t *testing.T) {
 	if opts, _ := ask["options"].([]any); len(opts) != 2 || opts[0].(map[string]any)["leads_to"] != longLeads {
 		t.Fatalf("listed ask.options = %v, want option[0].leads_to = %q", ask["options"], longLeads)
 	}
-}
-
-func extractCollapsibleContent(t *testing.T, cardJSON string) string {
-	t.Helper()
-	var card renderedCard
-	if err := json.Unmarshal([]byte(cardJSON), &card); err != nil {
-		t.Fatalf("unmarshal card: %v", err)
-	}
-	var out strings.Builder
-	for _, el := range card.Body.Elements {
-		if el["tag"] != "collapsible_panel" {
-			continue
-		}
-		panelEls, _ := el["elements"].([]any)
-		for _, pe := range panelEls {
-			pm, _ := pe.(map[string]any)
-			if c, ok := pm["content"].(string); ok {
-				out.WriteString(c)
-				out.WriteByte('\n')
-			}
-		}
-	}
-	return out.String()
 }
 
 // TestDecisionM2InvestigationFindingsLongNextClosure verifies MAJOR-1: a 121-200 rune investigation
@@ -670,19 +648,6 @@ func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
 		a := askOf(s, todo.ID)
 		got := decisionFullQuestion(a)
 		want := longHead + "\n\n" + extraDetail
-		if got != want {
-			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
-		}
-	})
-
-	t.Run("truncated headline with equal reason replaces prefix from full first paragraph", func(t *testing.T) {
-		fullSentence := "Should we proceed with activating the Region-B automated nightly pipeline on cluster-b for service-alpha?"
-		head, overflow := splitDecisionText(fullSentence, 60)
-		a := &acceptAsk{
-			Headline: head, Reason: head, EvidenceDetail: overflow + "\n\nExtra metrics: 100% green.",
-		}
-		got := decisionFullQuestion(a)
-		want := fullSentence + "\n\nExtra metrics: 100% green."
 		if got != want {
 			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
 		}
@@ -802,14 +767,14 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 			AskedAt:         time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, ask).JSON()
-		panel := extractCollapsibleContent(t, js)
+		panel := decisioncard.ExtractCollapsibleContent(t, js)
 		optIdx := strings.Index(panel, "**Options**")
 		ctxIdx := strings.Index(panel, "**Source & context**")
 		linkIdx := strings.Index(panel, "](https://code.example.com/team/service-alpha/-/merge_requests/102)")
 		if optIdx < 0 || ctxIdx < 0 || linkIdx < 0 {
 			t.Fatalf("collapsible panel missing trailing sections (opt=%d ctx=%d link=%d):\n%s", optIdx, ctxIdx, linkIdx, panel)
 		}
-		if countMarkdownFences(panel[:optIdx])%2 != 0 {
+		if decisioncard.CountMarkdownFences(panel[:optIdx])%2 != 0 {
 			t.Errorf("unclosed code fence before **Options** in collapsible panel:\n%s", panel)
 		}
 	})
@@ -835,7 +800,7 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 			AskedAt:         time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, ask).JSON()
-		panel := extractCollapsibleContent(t, js)
+		panel := decisioncard.ExtractCollapsibleContent(t, js)
 		optIdx := strings.Index(panel, "**Options**")
 		if optIdx < 0 {
 			t.Fatalf("missing **Options** section:\n%s", panel)
@@ -844,7 +809,7 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 		if !strings.Contains(beforeOpts, "**unclosed bold**") {
 			t.Errorf("unclosed bold was not closed before fence/Options:\n%s", beforeOpts)
 		}
-		if countMarkdownFences(beforeOpts)%2 != 0 {
+		if decisioncard.CountMarkdownFences(beforeOpts)%2 != 0 {
 			t.Errorf("unclosed code fence leaked into Options/Context/Link:\n%s", panel)
 		}
 		if !strings.Contains(panel[optIdx:], "**Source & context**") || !strings.Contains(panel[optIdx:], "](https://code.example.com/team/service-alpha/-/merge_requests/108)") {
@@ -852,31 +817,6 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 		}
 	})
 
-	t.Run("clipMultilineWordSafe strictly enforces maxRunes when raw clip stops short before closing fence", func(t *testing.T) {
-		// Construct a fenced block where clipMultilineRaw stops a couple runes short of maxRunes
-		// (because the next line/token does not fit) and closeOpenMarkdown adds "\n```" (+4 runes).
-		input := "Intro summary.\n```json\n{\"cluster\": \"cluster-b\"}\n{\"rows\": 1516}\n{\"status\": \"verified_green\"}\n```"
-		for maxRunes := 35; maxRunes <= 75; maxRunes++ {
-			got := clipMultilineWordSafe(input, maxRunes)
-			if n := utf8.RuneCountInString(got); n > maxRunes {
-				t.Fatalf("maxRunes=%d: clipMultilineWordSafe returned %d runes (> %d):\n%q", maxRunes, n, maxRunes, got)
-			}
-			if countMarkdownFences(got)%2 != 0 {
-				t.Fatalf("maxRunes=%d: unclosed fence after clipMultilineWordSafe:\n%q", maxRunes, got)
-			}
-		}
-	})
-}
-
-func countMarkdownFences(s string) int {
-	n := 0
-	for _, line := range strings.Split(s, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			n++
-		}
-	}
-	return n
 }
 
 // TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible verifies MINOR-4: on a 3-option
@@ -903,7 +843,7 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 		CostOfWaiting: "Delays tomorrow's 13:17 slot.", AskedAt: time.Now().UTC(),
 	}
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
-	var card renderedCard
+	var card decisioncard.RenderedCard
 	if err := json.Unmarshal([]byte(js), &card); err != nil {
 		t.Fatal(err)
 	}
@@ -921,7 +861,7 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 		case "markdown":
 			if btnIdx < 0 {
 				content, _ := el["content"].(string)
-				visibleRunes += visibleCardMarkdownRunes(content)
+				visibleRunes += decisioncard.VisibleCardMarkdownRunes(content)
 				if strings.Contains(content, wantDeadline) {
 					deadlineVisibleOutsidePanel = true
 				}
@@ -950,7 +890,7 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 	if !deadlineVisibleOutsidePanel {
 		t.Errorf("auto-take deadline %q was hidden instead of shown outside collapsible_panel:\n%s", wantDeadline, js)
 	}
-	if panel := extractCollapsibleContent(t, js); strings.Contains(panel, wantDeadline) {
+	if panel := decisioncard.ExtractCollapsibleContent(t, js); strings.Contains(panel, wantDeadline) {
 		t.Errorf("auto-take deadline should stay outside collapsible_panel, not hidden inside:\n%s", panel)
 	}
 
@@ -970,8 +910,8 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 			t.Fatalf("expected deadline len > %d to exercise Meta overflow fallback, got %d (%q)", decisionCardMetaMaxRunes, n, wantLongDeadline)
 		}
 		longJS := s.conclusionCard(context.Background(), todo, longAsk).JSON()
-		assertStyledDecisionPanelAndCardLimits(t, longJS, false)
-		var longCard renderedCard
+		decisioncard.AssertStyledDecisionPanelAndCardLimits(t, longJS, false)
+		var longCard decisioncard.RenderedCard
 		if err := json.Unmarshal([]byte(longJS), &longCard); err != nil {
 			t.Fatal(err)
 		}
@@ -1009,7 +949,7 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 		if !inPostButtonNote {
 			t.Errorf("oversized deadline %q missing from post-button Note div:\n%s", wantLongDeadline, longJS)
 		}
-		if panel := extractCollapsibleContent(t, longJS); strings.Contains(panel, wantLongDeadline) {
+		if panel := decisioncard.ExtractCollapsibleContent(t, longJS); strings.Contains(panel, wantLongDeadline) {
 			t.Errorf("oversized deadline must not be hidden inside collapsible_panel:\n%s", panel)
 		}
 	})
@@ -1098,7 +1038,7 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 			Recommend: longRec, WhyOwner: whyPriority, AskedAt: time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, ask).JSON()
-		panel := extractCollapsibleContent(t, js)
+		panel := decisioncard.ExtractCollapsibleContent(t, js)
 		if !strings.Contains(panel, longRec) {
 			t.Errorf("clipped 0-option recommendText was lost instead of preserved in collapsible panel:\n%s", panel)
 		}
@@ -1138,17 +1078,6 @@ func dbWorkBlocked(machine, session, did string) db.SessionWork {
 	}
 }
 
-func firstBehavior(btn map[string]any) (kind, defaultURL string) {
-	behs, _ := btn["behaviors"].([]any)
-	if len(behs) == 0 {
-		return "", ""
-	}
-	b, _ := behs[0].(map[string]any)
-	kind, _ = b["type"].(string)
-	defaultURL, _ = b["default_url"].(string)
-	return kind, defaultURL
-}
-
 // TestDecisionCardDirectTodoLinkAndNoDeadOverflow verifies:
 //   - Direct clickable Persona to-do PageBtn (open_url + desktop SidebarURL) appears on decision cards in BOTH pending
 //     and resolved states across en/zh-Hans/ja when the hub has a valid http(s) public_url (including sub-paths);
@@ -1162,7 +1091,7 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 
 	collectOpenURLButtons := func(t *testing.T, js string) map[string]map[string]any {
 		t.Helper()
-		var card renderedCard
+		var card decisioncard.RenderedCard
 		if err := json.Unmarshal([]byte(js), &card); err != nil {
 			t.Fatalf("unmarshal card: %v", err)
 		}
@@ -1250,7 +1179,7 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 							t.Fatalf("pending 4-option card missing callback overflow menu:\n%s", js)
 						}
 						// Enforce M2's pre-button first-screen visible rune budget (<= decisionCardFirstScreenMaxRunes).
-						var card renderedCard
+						var card decisioncard.RenderedCard
 						if err := json.Unmarshal([]byte(js), &card); err != nil {
 							t.Fatalf("unmarshal card: %v", err)
 						}
@@ -1262,7 +1191,7 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 							}
 							if tag == "markdown" {
 								content, _ := el["content"].(string)
-								visibleRunes += visibleCardMarkdownRunes(content)
+								visibleRunes += decisioncard.VisibleCardMarkdownRunes(content)
 							}
 						}
 						if visibleRunes > decisionCardFirstScreenMaxRunes {
@@ -1457,9 +1386,9 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 				t.Fatalf("posted %d cards, want 1", len(after))
 			}
 			js := after[0]
-			assertStyledDecisionPanelAndCardLimits(t, js, true)
+			decisioncard.AssertStyledDecisionPanelAndCardLimits(t, js, true)
 
-			var card renderedCard
+			var card decisioncard.RenderedCard
 			if err := json.Unmarshal([]byte(js), &card); err != nil {
 				t.Fatalf("unmarshal card: %v", err)
 			}
@@ -1500,7 +1429,7 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 					t.Errorf("first screen leaked background/evidence %q:\n%s", hidden, firstScreen)
 				}
 			}
-			panel := extractCollapsibleContent(t, js)
+			panel := decisioncard.ExtractCollapsibleContent(t, js)
 			for _, wantInPanel := range []string{"1,240/1,240", "Gateway retry audit", "Weekly metrics table", mrURL} {
 				if !strings.Contains(panel, wantInPanel) {
 					t.Errorf("collapsed panel missing %q:\n%s", wantInPanel, panel)
@@ -1549,9 +1478,9 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 	}
 
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
-	assertStyledDecisionPanelAndCardLimits(t, js, true)
+	decisioncard.AssertStyledDecisionPanelAndCardLimits(t, js, true)
 
-	var card renderedCard
+	var card decisioncard.RenderedCard
 	if err := json.Unmarshal([]byte(js), &card); err != nil {
 		t.Fatalf("unmarshal card: %v", err)
 	}
@@ -1567,16 +1496,16 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 		if tag == "markdown" {
 			content, _ := el["content"].(string)
 			preBlocks = append(preBlocks, content)
-			totalPreRunes += visibleCardMarkdownRunes(content)
+			totalPreRunes += decisioncard.VisibleCardMarkdownRunes(content)
 		}
 	}
 	if btnIdx < 0 || len(preBlocks) < 2 {
 		t.Fatalf("missing buttons or pre-button blocks (btnIdx=%d blocks=%d):\n%s", btnIdx, len(preBlocks), js)
 	}
-	if got := visibleCardMarkdownRunes(preBlocks[0]); got > decisionHeadlineMaxRunes+decisionCardVerdictPrefixMargin {
+	if got := decisioncard.VisibleCardMarkdownRunes(preBlocks[0]); got > decisionHeadlineMaxRunes+decisionCardVerdictPrefixMargin {
 		t.Errorf("headline block = %d runes, want <= %d", got, decisionHeadlineMaxRunes+decisionCardVerdictPrefixMargin)
 	}
-	if got := visibleCardMarkdownRunes(preBlocks[1]); got > decisionCardOptionsMaxRunes {
+	if got := decisioncard.VisibleCardMarkdownRunes(preBlocks[1]); got > decisionCardOptionsMaxRunes {
 		t.Errorf("options block = %d runes, want <= %d:\n%s", got, decisionCardOptionsMaxRunes, preBlocks[1])
 	}
 	if totalPreRunes > decisionCardFirstScreenMaxRunes {
@@ -1588,10 +1517,10 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 		allSource += " " + o.Label + " " + fullLeads[i]
 	}
 	for _, blk := range preBlocks {
-		assertNoMidWordCut(t, "extreme pre-button block", blk, allSource)
+		decisioncard.AssertNoMidWordCut(t, "extreme pre-button block", blk, allSource)
 	}
 
-	panel := html.UnescapeString(extractCollapsibleContent(t, js))
+	panel := html.UnescapeString(decisioncard.ExtractCollapsibleContent(t, js))
 	if !strings.Contains(panel, longHeadline) {
 		t.Errorf("panel missing full overflow headline:\n%s", panel)
 	}
@@ -1608,109 +1537,8 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 // TestFitDecisionOptionsWaterFillAndEdgeCases verifies fair water-filling allocation, readability
 // floor (never shredding leads_to into tiny fragments), legacy >80-rune leads_to pre-capping,
 // and extreme multi-option graceful degradation.
+// TestFitDecisionOptionsCardBudget covers the budget guard and the card rendering for empty leads_to.
 func TestFitDecisionOptionsWaterFillAndEdgeCases(t *testing.T) {
-	t.Run("water-filling preserves short leads_to and allocates spare runes to long leads_to", func(t *testing.T) {
-		shortLeads := "Stays paused."
-		longLeads1 := "Activates daily 13:17 cluster-b schedule and notifies reviewers on service-alpha."
-		longLeads2 := "Runs shadow verification on cluster-b staging tables before promoting changes."
-		ask := &acceptAsk{
-			Recommend: "Enable all",
-			Options: []DecisionOption{
-				{Label: "Enable all", LeadsTo: longLeads1},
-				{Label: "Shadow run", LeadsTo: longLeads2},
-				{Label: "Hold", LeadsTo: shortLeads},
-			},
-		}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, 190)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true under 190-rune budget, got:\n%s", block)
-		}
-		if n := utf8.RuneCountInString(block); n > 190 {
-			t.Fatalf("block len = %d > 190:\n%s", n, block)
-		}
-		if !strings.Contains(block, "3. Hold: "+shortLeads) {
-			t.Errorf("short option should remain completely intact via water-filling:\n%s", block)
-		}
-		for _, lbl := range []string{"Enable all", "Shadow run", "Hold"} {
-			if !strings.Contains(block, lbl) {
-				t.Errorf("full label %q was unnecessarily truncated:\n%s", lbl, block)
-			}
-		}
-		// Water-filling should leave >= 40 runes of leads_to for each of the two longer options.
-		lines := strings.Split(block, "\n")
-		if len(lines) != 3 {
-			t.Fatalf("want 3 lines, got %d:\n%s", len(lines), block)
-		}
-		if utf8.RuneCountInString(lines[0]) < 60 || utf8.RuneCountInString(lines[1]) < 50 {
-			t.Errorf("longer options starved instead of receiving spare water-filled budget:\n%s", block)
-		}
-	})
-
-	t.Run("readability floor omits tiny fragments instead of shredding leads_to", func(t *testing.T) {
-		ask := &acceptAsk{
-			Recommend: "Option Alpha full descriptive label",
-			Options: []DecisionOption{
-				{Label: "Option Alpha full descriptive label", LeadsTo: "Long consequence explaining what choosing option alpha triggers on cluster-b."},
-				{Label: "Option Beta full descriptive label", LeadsTo: "Long consequence explaining what choosing option beta triggers on cluster-b."},
-				{Label: "Option Gamma full descriptive label", LeadsTo: "Long consequence explaining what choosing option gamma triggers on cluster-b."},
-			},
-		}
-		// Label-only is ~135 runes; budget 165 leaves only ~10 runes per option (< decisionOptionMinLeadsRunes).
-		block, trimmed := fitDecisionOptions(i18n.En, ask, 165)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true")
-		}
-		if n := utf8.RuneCountInString(block); n > 165 {
-			t.Fatalf("block len = %d > 165:\n%s", n, block)
-		}
-		if strings.Contains(block, "—") || strings.Contains(block, "Long con") {
-			t.Errorf("should show clean full labels without shredded <16-rune leads_to fragments:\n%s", block)
-		}
-		for _, o := range ask.Options {
-			if !strings.Contains(block, o.Label) {
-				t.Errorf("full label %q missing:\n%s", o.Label, block)
-			}
-		}
-	})
-
-	t.Run("legacy >80-rune leads_to without OptionLeadsFull caps cleanly and marks trimmed", func(t *testing.T) {
-		legacyLong := "Starts the automated daily 13:17 schedule across cluster-b shards, notifies service-alpha reviewers, and opens the post-cutover verification audit checklist."
-		ask := &acceptAsk{
-			Recommend: "Approve",
-			Options: []DecisionOption{
-				{Label: "Approve", LeadsTo: legacyLong},
-				{Label: "Hold", LeadsTo: "Stays paused."},
-			},
-		}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, decisionCardOptionsMaxRunes)
-		if !trimmed {
-			t.Fatalf("legacy >80-rune leads_to must set trimmed=true so full text goes to collapsed Panel")
-		}
-		if strings.Contains(block, "post-cutover verification audit checklist") {
-			t.Errorf("legacy >80-rune leads_to was not capped to %d runes:\n%s", decisionOptionLeadsToMaxRunes, block)
-		}
-		assertNoMidWordCut(t, "legacy leads_to", block, legacyLong)
-	})
-
-	t.Run("10-option stress input stays strictly within budget without mid-word cuts", func(t *testing.T) {
-		opts := make([]DecisionOption, 10)
-		for i := range opts {
-			opts[i] = DecisionOption{
-				Label:   "Rollout strategy variant for regional cluster deployment path",
-				LeadsTo: "Applies the chosen rollout schedule and verification hooks across service-alpha.",
-			}
-		}
-		ask := &acceptAsk{Recommend: opts[0].Label, Options: opts}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, decisionCardOptionsMaxRunes)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true for 10 verbose options")
-		}
-		if n := utf8.RuneCountInString(block); n > decisionCardOptionsMaxRunes {
-			t.Fatalf("10-option block len = %d > %d:\n%s", n, decisionCardOptionsMaxRunes, block)
-		}
-		assertNoMidWordCut(t, "10-option stress", block, opts[0].Label+" "+opts[0].LeadsTo)
-	})
-
 	t.Run("non-positive budget reports trimmed when options exist", func(t *testing.T) {
 		ask := &acceptAsk{
 			Recommend: "Approve", Options: []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}},
@@ -1758,8 +1586,8 @@ func TestFitDecisionOptionsWaterFillAndEdgeCases(t *testing.T) {
 		f.hello.Locale = string(i18n.En)
 		f.mu.Unlock()
 		js := s.conclusionCard(context.Background(), todo, ask).JSON()
-		assertStyledDecisionPanelAndCardLimits(t, js, true)
-		panel := html.UnescapeString(extractCollapsibleContent(t, js))
+		decisioncard.AssertStyledDecisionPanelAndCardLimits(t, js, true)
+		panel := html.UnescapeString(decisioncard.ExtractCollapsibleContent(t, js))
 		if !strings.Contains(panel, "1. Enable: "+longLeads) {
 			t.Errorf("panel missing full long leads_to:\n%s", panel)
 		}

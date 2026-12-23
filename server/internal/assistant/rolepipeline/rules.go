@@ -20,6 +20,8 @@ const (
 	reworksMost  = 10
 	promptMost   = 2000
 	findingsMost = 12
+	// BodyMost bounds one request body or one personal Agent reply.
+	BodyMost = 64 << 10
 )
 
 // ValidRoleSlug reports whether role names a collaboration role: "@" then a /model-roles handle, one to 24
@@ -96,7 +98,7 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 			}
 			st.ReadOnly, st.Worktree = true, false
 		}
-		if role.ReadOnly {
+		if role.ReadOnly || kind == assistantwire.RoleStageReview || kind == assistantwire.RoleStageVerify {
 			if st.Worktree || kind == assistantwire.RoleStageImplement {
 				return nil, fmt.Errorf("%w: stage %d role %s is read-only and cannot write in a worktree", ErrInvalid, pos, st.Role)
 			}
@@ -127,11 +129,25 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 				st.Contract = ContractForKind(kind)
 			}
 		}
+		if kind == assistantwire.RoleStageReview || kind == assistantwire.RoleStageVerify {
+			st.Contract.Verdict = true
+		}
 		if parallel {
-			st.Contract.Commit, st.Contract.Verdict = true, true
+			st.Contract.Commit = true
 			st.VerifySeats = InitialSeats(st.ParallelRoles)
 		} else {
 			st.VerifySeats = nil
+		}
+		if st.PersonalAgent != nil {
+			if parallel {
+				return nil, fmt.Errorf("%w: stage %d cannot assign a personal Agent to a parallel verification group", ErrInvalid, pos)
+			}
+			if st.Worktree || st.PersonalAgent.AccountID == "" {
+				return nil, fmt.Errorf("%w: stage %d needs a personal Agent account and cannot require a local worktree", ErrInvalid, pos)
+			}
+			st.Launcher, st.Runtime, st.Model = "", "", ""
+			stages = append(stages, st)
+			continue
 		}
 		if st.Launcher == "" {
 			st.Launcher = role.Launcher
@@ -177,6 +193,9 @@ func Normalize(todoID string, title string, in assistantwire.RolePipelineStartRe
 // says why.
 func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt, now time.Time) (assistantwire.RolePipelineDecision, error) {
 	decision := assistantwire.RolePipelineDecision{NextStage: p.Current, State: p.State}
+	if p.Delivery != nil {
+		return decision, ErrConflict
+	}
 	if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
 		return decision, fmt.Errorf("%w: the pipeline is %s", ErrInvalid, p.State)
 	}
@@ -199,6 +218,10 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 		StageIndex: p.Current, Role: stage.Role, Kind: in.Kind, Round: p.ReworkRounds + 1,
 		Head: in.Head, ArtifactRef: in.ArtifactRef, Verdict: in.Verdict, Summary: in.Summary,
 		Findings: in.Findings, At: now,
+	}
+	if p.PersonalTurn != nil {
+		attempt.PersonalSession = p.PersonalTurn.SessionKey
+		p.PersonalTurn = nil
 	}
 	refuse := func(reason string) (assistantwire.RolePipelineDecision, error) {
 		attempt.Accepted, attempt.Reason = false, reason
@@ -264,6 +287,7 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 		})
 		p.Current = to
 		p.State = assistantwire.RolePipelineStateRework
+		EnterParallelStage(p, to)
 		p.Attempts = appendAttempt(p.Attempts, attempt)
 		p.UpdatedAt = now
 		decision.Accepted, decision.Rework, decision.NextStage = true, true, to
@@ -337,6 +361,9 @@ func PrepareHotSwap(p *assistantwire.RolePipeline, in assistantwire.RolePipeline
 	}
 	if p == nil {
 		return 0, "", false, ErrNotFound
+	}
+	if p.Delivery != nil {
+		return 0, "", false, ErrConflict
 	}
 	if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework && p.State != assistantwire.RolePipelineReady {
 		return 0, "", false, fmt.Errorf("%w: the pipeline is %s", ErrInvalid, p.State)

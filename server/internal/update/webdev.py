@@ -44,6 +44,30 @@ GO_TARGET = re.compile(
 # Automatic adoption must prove ancestry within this bounded history window.
 # Older/divergent installations can still explicitly choose a manual update.
 HISTORY_LIMIT = 1024
+# The pre-build compatibility preview reads only this one small blob from the
+# pinned commit. It never checks out or executes target-repository code.
+PROTOCOL_PATH = "server/internal/proto/features_protocol.go"
+PROTOCOL_READ_TIMEOUT = 10
+# Go int is at least 64-bit on the Hub's linux/darwin targets; a larger literal
+# would fail JSON decoding into the Go candidate, so it is treated as absent.
+PROTOCOL_MAX_VALUE = (1 << 63) - 1
+PROTOCOL_FIELDS = (
+    ("Protocol", "protocol"),
+    ("MinClientProtocol", "min_client_protocol"),
+    ("MinAppBuild", "min_app_build"),
+)
+PROTOCOL_FIELD_KEYS = dict(PROTOCOL_FIELDS)
+# A whole declaration line: name = one pure Go integer literal, followed by
+# only whitespace and an optional trailing line comment. Anchoring the tail
+# rejects expressions such as "2 + 1", "1 << 2" or "2, extra" instead of
+# truncating them to their first token.
+PROTOCOL_INT_LITERAL = (
+    r"(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|0[0-7_]*|[1-9][0-9_]*)"
+)
+PROTOCOL_CONST_LINE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(" + PROTOCOL_INT_LITERAL + r")"
+    r"\s*(?://[^\n]*|/\*.*?\*/)?\s*$"
+)
 BUILD_PATHS = ("web", "browser-extension", "server", "sdk/go", "integrations", "scripts",
                "schema/extension", "schema/configuration", "spec/fixtures")
 PROGRESS_INTERVAL = 0.75
@@ -59,7 +83,7 @@ class RuntimePathSpec(NamedTuple):
     scope: str = "runtime"
 
 
-BACKUP_POLICY_VERSION = 4
+BACKUP_POLICY_VERSION = 7
 PREVIOUS_WEB = "web.prev/"
 # The Hub generates Manager IDs with six hex digits after m-.
 MANAGER_ID_SUFFIX = "-m-" + "[0-9a-f]" * 6 + "/"
@@ -122,6 +146,8 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec(".search/", "excluded", False, False, "knowledge_search_index", "Full-text index can be rebuilt from the knowledge files.", "knowledge"),
     RuntimePathSpec(".lock", "excluded", False, False, "knowledge_lock", "Process lock for the active knowledge-base writer.", "knowledge"),
     RuntimePathSpec("recordings/*/attachments/audio/", "excluded", False, False, "meeting_audio", "Intermediate Hub-transcribed audio is deleted after minutes are written.", "knowledge"),
+    RuntimePathSpec("outbound_compose.jsonl*", "excluded", False, False, "outbound_compose_telemetry", "Anonymous rotating outbound composer telemetry log is transient operational diagnostics.", "knowledge"),
+    RuntimePathSpec("outbound_doc_writes.jsonl*", "excluded", False, False, "outbound_doc_write_ledger", "Anonymous rotating local doc write ledger for zero-RPC freshness hints is transient operational diagnostics.", "knowledge"),
     RuntimePathSpec("docker/*", "excluded", False, True, "docker_other", "Container setup and upgrade artifacts. Only the declared database password is archived here."),
     RuntimePathSpec("start-requests/", "excluded", False, False, "start_requests", "Node-owned Agent start reservations and receipts survive Hub upgrades in place."),
     RuntimePathSpec("finished-terminal-tails/", "excluded", False, False, "finished_terminal_tails", "Node-local terminal tails saved before reclaiming finished Agent panes."),
@@ -170,6 +196,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("assistant-bins/", "excluded", False, False, "assistant_bins", "Generated per-launcher variants of Assistant shims."),
     RuntimePathSpec("launcher-settings/", "excluded", False, False, "generated_launcher_settings", "Merged launcher settings are regenerated on launch by the Node."),
     RuntimePathSpec("agy-profiles/", "excluded", False, False, "node_agy_profiles", "Private Node Antigravity profiles and OAuth credentials remain local across Hub upgrades."),
+    RuntimePathSpec("agy-usage/", "excluded", False, False, "node_agy_usage_dirs", "Node-local usage-only Antigravity directories: links to sign-ins, rebuilt before every quota read."),
     RuntimePathSpec("model-settings.key", "excluded", False, False, "node_model_settings_key", "Node-local signing key for generated launcher settings."),
     RuntimePathSpec("agent-plugin/", "excluded", False, False, "agent_plugin", "Generated Agent skill and hook package belongs to the Node."),
     RuntimePathSpec("agent-rules.md", "excluded", False, False, "node_agent_rules", "Optional instructions for Agent dispatch are configured on the Node."),
@@ -178,6 +205,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("agent-sandbox.on", "excluded", False, False, "node_sandbox_switch", "Local Agent sandbox opt-in belongs to the computer."),
     RuntimePathSpec("agent-sandbox-status.json", "excluded", False, False, "node_sandbox_status", "Node-local Agent sandbox status for running sessions."),
     RuntimePathSpec("agent-dirs-blocked.json", "excluded", False, False, "node_blocked_dirs", "Local policy for which Agent directories the Node exposes."),
+    RuntimePathSpec("fold-grants.json", "excluded", False, False, "node_fold_grants", "Node-local per-session grant cache for non-sensitive folded MCP tool calls."),
     RuntimePathSpec("herdr-sessions-blocked.json", "excluded", False, False, "node_blocked_sessions", "Local policy for which terminal sessions the Node exposes."),
     RuntimePathSpec("net-expose.json", "excluded", False, False, "node_net_expose", "Local policy for which loopback ports the user's other computers may reach through a tunnel."),
     RuntimePathSpec("claude-code-plugin/", "excluded", False, False, "claude_code_plugin", "Persona Link's local Claude Code marketplace and installation."),
@@ -201,6 +229,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("agy-proxy", "excluded", False, False, "agy_proxy", "Node-local Antigravity bridge endpoint information."),
     RuntimePathSpec("agy-hooks.off", "excluded", False, False, "agy_hooks_opt_out", "Local preference to leave Antigravity hooks uninstalled."),
     RuntimePathSpec("cursor-hooks.off", "excluded", False, False, "cursor_hooks_opt_out", "Local preference to leave Cursor CLI hooks uninstalled."),
+    RuntimePathSpec("cursor-usage.off", "excluded", False, False, "cursor_usage_opt_out", "Local preference to skip Cursor CLI quota probes."),
     RuntimePathSpec("traex/", "excluded", False, False, "traex_runtime", "Files owned by the Node's local TraeX runtime."),
     RuntimePathSpec("attachments/mail/", "excluded", False, False, "mail_downloads", "Mail attachments downloaded on the Node can be fetched again."),
     RuntimePathSpec("browser-downloads/", "excluded", False, False, "browser_downloads", "Files downloaded by the browser tool live on the Node."),
@@ -472,6 +501,61 @@ def backup_failure_reason(exc):
     return "validation"
 
 
+def parse_protocol_floors(text):
+    # Strictly read Go const integer literals from the one protocol file. The
+    # target repository's code is never executed; only matching name = literal
+    # lines are accepted, so expressions, identifiers and negatives are ignored.
+    floors = {}
+    for line in text.splitlines():
+        match = PROTOCOL_CONST_LINE.match(line)
+        if not match:
+            continue
+        name, literal = match.group(1), match.group(2)
+        key = PROTOCOL_FIELD_KEYS.get(name)
+        if key is None:
+            continue
+        value = parse_go_int_literal(literal)
+        if value is None or value < 0 or value > PROTOCOL_MAX_VALUE:
+            continue
+        floors[key] = value
+    return floors
+
+
+def parse_go_int_literal(literal):
+    # Go integer literals: decimal, 0x/0X hex, 0o/0O octal, 0b/0B binary, with
+    # optional underscores between digits. The file's constants are plain small
+    # decimals; accepting the full legal grammar keeps the reader honest.
+    literal = literal.rstrip(",")
+    if literal == "":
+        return None
+    try:
+        if literal[:2].lower() == "0x":
+            return int(literal[2:].replace("_", ""), 16)
+        if literal[:2].lower() == "0o":
+            return int(literal[2:].replace("_", ""), 8)
+        if literal[:2].lower() == "0b":
+            return int(literal[2:].replace("_", ""), 2)
+        if len(literal) > 1 and literal[0] == "0" and literal[1].isdigit():
+            return int(literal.replace("_", ""), 8)
+        return int(literal.replace("_", ""), 10)
+    except ValueError:
+        return None
+
+
+def read_protocol_floors(source, commit):
+    # Best-effort single-blob read against the tree:0 partial fetch. A missing
+    # file, a lazy-fetch timeout, a decode problem or an unparseable value omits
+    # the fields; resolve() must never fail because of this preview. The
+    # authoritative manifest still comes from the compiled binary's export.
+    try:
+        text = run(
+            ["git", "-C", str(source), "show", f"{commit}:{PROTOCOL_PATH}"],
+            output=True, timeout=PROTOCOL_READ_TIMEOUT)
+        return parse_protocol_floors(text)
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError):
+        return {}
+
+
 def resolve(request):
     refs = run(["git", "ls-remote", REPOSITORY, "refs/heads/main"], output=True)
     match = re.fullmatch(r"([a-f0-9]{40})\trefs/heads/main\n?", refs)
@@ -484,7 +568,9 @@ def resolve(request):
     run(["git", "-C", str(source), "fetch", "--depth=1", "--filter=tree:0", "--no-tags", "origin", match[1]])
     # Read the pinned commit's date without the lazy tree fetch that git show can trigger.
     updated_at = run(["git", "-C", str(source), "log", "-1", "--format=%cI", match[1]], output=True).strip()
-    return {"branch": "main", "commit": match[1], "updated_at": updated_at}
+    result = {"branch": "main", "commit": match[1], "updated_at": updated_at}
+    result.update(read_protocol_floors(source, match[1]))
+    return result
 
 
 def binary_name(program, platform):
@@ -1078,6 +1164,84 @@ class ConninfoOption(ctypes.Structure):
     _fields_ = [(name, ctypes.c_char_p) for name in ("keyword", "envvar", "compiled", "val", "label", "dispchar")] + [("dispsize", ctypes.c_int)]
 
 
+def libpq_candidates():
+    names = ("libpq.5.dylib", "libpq.dylib") if sys.platform == "darwin" else ("libpq.so.5", "libpq.so")
+    seen = set()
+    candidates = []
+
+    def add_candidate(value):
+        if not value:
+            return
+        key = str(value)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(key)
+
+    add_candidate(ctypes.util.find_library("pq"))
+    lib_dirs = []
+    seen_dirs = set()
+
+    def add_dir(directory):
+        if not directory.is_absolute() or directory in seen_dirs:
+            return
+        seen_dirs.add(directory)
+        lib_dirs.append(directory)
+
+    for tool in ("pg_dump", "pg_restore", "psql", "pg_config"):
+        found = shutil.which(tool)
+        if not found:
+            continue
+        raw = Path(found)
+        paths = []
+        try:
+            resolved = raw.resolve(strict=True)
+            paths.append(resolved)
+        except OSError:
+            resolved = None
+        if raw.is_absolute() and raw != resolved:
+            paths.append(raw)
+        for tool_path in paths:
+            prefix = tool_path.parent.parent
+            add_dir(prefix / "lib")
+            add_dir(prefix / "lib" / "postgresql")
+
+    if sys.platform == "darwin":
+        for prefix in ("/opt/homebrew/opt/libpq/lib", "/opt/homebrew/lib",
+                       "/usr/local/opt/libpq/lib", "/usr/local/lib"):
+            add_dir(Path(prefix))
+
+    seen_real = set()
+    for directory in lib_dirs:
+        for name in names:
+            path = directory / name
+            try:
+                if not path.is_file():
+                    continue
+                real = str(path.resolve(strict=True))
+            except OSError:
+                continue
+            if real in seen_real:
+                continue
+            seen_real.add(real)
+            add_candidate(real)
+    if sys.platform != "darwin":
+        for soname in names:
+            add_candidate(soname)
+    return candidates
+
+
+def load_libpq():
+    for candidate in libpq_candidates():
+        try:
+            pq = ctypes.CDLL(candidate)
+            for symbol in ("PQconninfoParse", "PQconninfoFree", "PQfreemem"):
+                getattr(pq, symbol)
+            return pq
+        except (OSError, AttributeError):
+            continue
+    raise BackupValidationError("missing", "development backups require libpq beside PostgreSQL tools")
+
+
 def database_environment(database):
     if not isinstance(database, str) or not database or "\x00" in database:
         raise BackupValidationError("database", "invalid database connection")
@@ -1087,10 +1251,7 @@ def database_environment(database):
         return env
     # Use the same libpq parser as PostgreSQL tools, including escaped passwords,
     # query options and keyword strings. Never put the connection string in argv.
-    library = ctypes.util.find_library("pq")
-    if not library:
-        raise BackupValidationError("missing", "development backups require libpq beside PostgreSQL tools")
-    pq = ctypes.CDLL(library)
+    pq = load_libpq()
     pq.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
     pq.PQconninfoParse.restype = ctypes.POINTER(ConninfoOption)
     pq.PQconninfoFree.argtypes = [ctypes.POINTER(ConninfoOption)]

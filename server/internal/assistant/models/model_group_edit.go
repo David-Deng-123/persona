@@ -1,11 +1,16 @@
 package models
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -15,18 +20,22 @@ import (
 // the assistant root package keeps shrinking. Fields stay unexported with accessors because the domain ratchet
 // counts exported structs with exported fields as app-exported-record.
 type ModelGroupPreparation struct {
-	purpose         ModelPurpose
-	selectedKind    string
-	binding         assistantwire.ModelBinding
-	before, after   assistantwire.ModelBinding
-	inheritedBefore bool
-	inheritedAfter  bool
-	unchanged       bool
-	apiWarning      string
+	purpose                      ModelPurpose
+	patch                        ModelPatch
+	providerRequired, strictList bool
+	digest                       string
+	guard                        settings.PayloadGuardVerdict
+	binding                      assistantwire.ModelBinding
+	before, after                assistantwire.ModelBinding
+	inheritedBefore              bool
+	inheritedAfter               bool
+	unchanged                    bool
+	apiWarning                   string
 }
 
 func (p ModelGroupPreparation) Purpose() ModelPurpose               { return p.purpose }
-func (p ModelGroupPreparation) SelectedKind() string                { return p.selectedKind }
+func (p ModelGroupPreparation) Digest() string                      { return p.digest }
+func (p ModelGroupPreparation) Guard() settings.PayloadGuardVerdict { return p.guard }
 func (p ModelGroupPreparation) Binding() assistantwire.ModelBinding { return p.binding }
 func (p ModelGroupPreparation) Before() assistantwire.ModelBinding  { return p.before }
 func (p ModelGroupPreparation) After() assistantwire.ModelBinding   { return p.after }
@@ -60,11 +69,22 @@ func (c *Component) prepareModelGroupPatchLocked(ctx context.Context, id string,
 	if c.host.Store() == nil {
 		return out, i18n.Err("assistant-models.err_no_database")
 	}
-	providers := c.ModelProviders(ctx)
-	p, err := c.ModelPurpose(ctx, id, providers)
+	ctx = c.freshModelRead(ctx)
+	stored, err := c.ReadStoredLaunchers(ctx)
 	if err != nil {
 		return out, err
 	}
+	ctx = WithManagedSnapshot(ctx, stored)
+	p, err := c.ModelPurposeDef(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	basis, result, err := c.modelEvaluator(ctx).bindingSnapshot(p)
+	if err != nil {
+		return out, err
+	}
+	providers := c.ModelProviders(ctx)
+	p = c.describeModelPurpose(ctx, p, providers, stored, result)
 	providerID := p.Override.Provider
 	if in.Provider != nil && string(in.Provider) != "null" {
 		if err := json.Unmarshal(in.Provider, &providerID); err != nil {
@@ -99,7 +119,8 @@ func (c *Component) prepareModelGroupPatchLocked(ctx context.Context, id string,
 			}
 		}
 	}
-	out.purpose, out.selectedKind, out.before, out.inheritedBefore = p, selected.Kind, p.Effective, !BindingOverridden(p.Override)
+	out.patch, out.providerRequired, out.strictList = in, providerRequired, strictList
+	out.purpose, out.before, out.inheritedBefore = p, p.Effective, !BindingOverridden(p.Override)
 	b, err := PatchModel(p.Override, in)
 	if err != nil {
 		return out, err
@@ -138,27 +159,130 @@ func (c *Component) prepareModelGroupPatchLocked(ctx context.Context, id string,
 		out.after.Model = selected.Model
 	}
 	out.unchanged = b == p.Override
+	// Decide spend and permission scope on the same provider snapshot as the edit.
+	if id == "assistant" {
+		name := strings.TrimPrefix(b.Provider, "launcher.")
+		out.guard = settings.EvaluateLauncherGuard(c.IsAPILauncher(ctx, name), c.LauncherAPIWarning(ctx, name, ""), effective.PermissionMode)
+	} else if providerRequired || strictList {
+		kind := selected.Kind
+		if kind != "api" && c.IsAPIProvider(ctx, cmp.Or(b.Provider, effective.Provider)) {
+			kind = "api"
+		}
+		warning := out.apiWarning
+		if warning == "" {
+			warning = c.BindingAPIWarning(ctx, "api", out.after)
+		}
+		out.guard = settings.EvaluateModelGroupGuard(kind, warning, out.after)
+	}
+	out.digest = bindingDigest(basis.digest, b, out.before, out.after, out.apiWarning, out.guard.DecisionClass(), c.inheritanceRevisionBinding(ctx, p.MachineID, effective))
 	return out, nil
 }
 
-// ApplyModelGroupPatch revalidates the exact approved card and writes under the same model lock. A record revision
-// or approved effective-binding change invalidates the approval instead of rebasing it onto something else.
-func (c *Component) ApplyModelGroupPatch(ctx context.Context, id string, in ModelPatch, providerRequired, strictList bool, revision int64, l i18n.Lang, approved, what string) (string, error) {
-	c.LockModels()
-	defer c.UnlockModels()
-	fresh, err := c.prepareModelGroupPatchLocked(ctx, id, in, providerRequired, strictList)
+// CommitModelGroupPatch revalidates the complete approval, including fields omitted from the
+// localized card. A concurrent change requires a new decision, never a rebase of the patch.
+func (c *Component) CommitModelGroupPatch(ctx context.Context, approved ModelGroupPreparation) error {
+	c.models.Mu.Lock()
+	defer c.models.Mu.Unlock()
+	return c.commitModelGroupPatchLocked(ctx, approved)
+}
+
+func (c *Component) commitModelGroupPatchLocked(ctx context.Context, approved ModelGroupPreparation) error {
+	id := approved.purpose.ID
+	fresh, err := c.prepareModelGroupPatchLocked(ctx, id, approved.patch, approved.providerRequired, approved.strictList)
 	if err != nil {
-		return "", fmt.Errorf("%w: revalidate the approved model-group %s: %v", approvalops.ErrNotApplied, what, err)
+		return fmt.Errorf("%w: revalidate the approved model binding: %w", approvalops.ErrNotApplied, err)
 	}
-	if fresh.unchanged || fresh.purpose.Revision != revision || fresh.Card(l) != approved {
-		return "", fmt.Errorf("the model group or its providers changed after the card was shown, so nothing was saved: %w", approvalops.ErrStale)
+	if fresh.unchanged || fresh.digest != approved.digest {
+		return fmt.Errorf("%w: %w", approvalops.ErrStale, ErrModelConflict)
 	}
-	if err := c.WriteModelRecord(ctx, id, fresh.purpose.Revision, fresh.binding, nil, false); err != nil {
+	err = c.SaveModelRecord(ctx, id, fresh.Revision(), fresh.binding)
+	if errors.Is(err, ErrModelConflict) {
+		return fmt.Errorf("%w: %w", approvalops.ErrStale, err)
+	}
+	return err
+}
+
+// ApplyModelGroupPatch also reads the saved view for the settings tool's receipt.
+func (c *Component) ApplyModelGroupPatch(ctx context.Context, approved ModelGroupPreparation) (string, error) {
+	c.models.Mu.Lock()
+	defer c.models.Mu.Unlock()
+	if err := c.commitModelGroupPatchLocked(ctx, approved); err != nil {
 		return "", err
 	}
-	text, err := c.ModelGroupSetting(ctx, id)
+	id := approved.purpose.ID
+	text, err := c.ModelGroupSetting(c.freshModelRead(ctx), id)
 	if err != nil {
 		return fmt.Sprintf("Saved %s, but reading back the saved view failed: %v", ModelKey(id), err), nil
 	}
 	return text, nil
+}
+
+// PrepareGroupSetting accepts a provider name, a sparse edit or a reset to
+// inheritance. The same preparation drives the approval, restore and batch write.
+func (c *Component) PrepareGroupSetting(ctx context.Context, id string, value json.RawMessage) (ModelGroupPreparation, string, error) {
+	var patch ModelPatch
+	var err error
+	raw := bytes.TrimSpace(value)
+	background := !IsConversationModelGroup(id)
+	reset := bytes.Equal(raw, []byte("null"))
+	providerOnly := background && (len(raw) > 0 && raw[0] == '"' || reset && id == "kb")
+	strict := background && !providerOnly && !reset
+	var provider string
+	switch {
+	case providerOnly:
+		provider, err = ModelGroupProviderValue(value)
+		patch.Provider, _ = json.Marshal(provider)
+	case background && reset:
+		clear := json.RawMessage("null")
+		patch = ModelPatch{Provider: clear, Model: clear, Effort: clear, Orchestrator: clear}
+	default:
+		patch, err = ParseModelGroupValue(value, PurposeName(i18n.En, id))
+	}
+	if err != nil {
+		return ModelGroupPreparation{}, "", err
+	}
+	prep, err := c.PrepareModelGroupPatch(ctx, id, patch, providerOnly, strict)
+	if err != nil || !prep.Unchanged() {
+		return prep, "", err
+	}
+	if !providerOnly {
+		return prep, fmt.Sprintf("%s is unchanged; nothing to do.", ModelKey(id)), nil
+	}
+	text := fmt.Sprintf("%s already has provider %s; nothing to change.", ModelKey(id), provider)
+	if warning := c.BindingAPIWarning(ctx, prep.purpose.Kind, prep.purpose.Effective); warning != "" {
+		text += "\n\n" + warning
+	}
+	return prep, text, nil
+}
+
+func (p ModelGroupPreparation) Guarded() bool { return p.providerRequired || p.strictList }
+
+// Restore binds the exact before and after images and the inverse of the approved patch.
+func (prep ModelGroupPreparation) Restore() (json.RawMessage, json.RawMessage, json.RawMessage) {
+	id := prep.purpose.ID
+	before := prep.Purpose().Override
+	var restoreArgs json.RawMessage
+	var beforeAudit any
+	if prep.providerRequired {
+		restoreProvider := before.Provider
+		if restoreProvider == "" {
+			restoreProvider = prep.Before().Provider
+		}
+		if restoreProvider != "" {
+			restoreArgs = settings.SettingJSON(map[string]any{"action": "set", "key": ModelKey(id), "value": restoreProvider})
+		}
+		beforeAudit = map[string]any{"revision": prep.Revision(), "provider": restoreProvider, "override": before, "effective": prep.Before(), "inherited": prep.InheritedBefore()}
+	} else {
+		orNull := func(v string) any {
+			if v == "" {
+				return nil
+			}
+			return v
+		}
+		restoreValue := map[string]any{"provider": orNull(before.Provider), "model": orNull(before.Model), "effort": orNull(before.Effort)}
+		restoreArgs = settings.SettingJSON(map[string]any{"action": "set", "key": ModelKey(id), "value": restoreValue})
+		beforeAudit = map[string]any{"revision": prep.Revision(), "override": before, "effective": prep.Before(), "inherited": prep.InheritedBefore()}
+	}
+	after := settings.SettingJSON(map[string]any{"revision": prep.Revision(), "override": prep.Binding(), "effective": prep.After()})
+	return settings.SettingJSON(beforeAudit), after, restoreArgs
 }

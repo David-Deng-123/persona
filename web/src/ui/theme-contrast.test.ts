@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../styles.css?raw", () => ({ default: "" }));
 import { extensionThemeTokens } from "./apply-extension-theme";
-import { contrast, meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST } from "./extension-theme";
-import { ACCENT_PRESETS, accentTokens, PRESET_COLORS } from "./look";
+import { contrast, meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST, pageToken } from "./extension-theme";
+import { ACCENT_PRESETS, accentTokens, PRESET_COLORS, REPLY_HIGHLIGHTS } from "./look";
 import { COLORS } from "../lib/extension-ui-v6";
 import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
 import { MODULES } from "../modules";
@@ -40,6 +40,70 @@ function tokens(scheme: "light" | "dark"): Record<string, string> {
   const block = (scheme === "light" ? /:root\s*\{([^}]+)\}/ : /\.dark\s*\{([^}]+)\}/).exec(css)?.[1] ?? "";
   return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{3,8})\s*;/gi)].map((m) => [m[1], m[2]]));
 }
+
+describe("Reply highlights contrast", () => {
+  const ROLES = ["strong", "h2", "heading", "code", "link", "marker", "quote"];
+  // A palette's values as the stylesheet writes them, by the selector that opens its block.
+  const palette = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {\n  --reply-highlight-`);
+    expect(start, selector).toBeGreaterThan(-1);
+    const block = css.slice(start, css.indexOf("}", start));
+    return Object.fromEntries([...block.matchAll(/--reply-highlight-([\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!]));
+  };
+  const selectors = (name: string, scheme: "light" | "dark") => {
+    if (name === "auto") return scheme === "light" ? ':root, [data-reply-highlight="auto"]' : '.dark, .dark [data-reply-highlight="auto"]';
+    return `${scheme === "light" ? "" : ":is(.dark, .dark *)"}[data-reply-highlight="${name}"]`;
+  };
+
+  for (const scheme of ["light", "dark"] as const) {
+    for (const name of REPLY_HIGHLIGHTS.filter((v) => v !== "off" && v !== "accent")) {
+      it(`${scheme}: every ${name} role reads on every built-in tone`, () => {
+        const colors = palette(selectors(name, scheme));
+        expect(Object.keys(colors)).toEqual(ROLES);
+        for (const role of ROLES) {
+          expect(colors[role], role).toMatch(/^#[0-9a-f]{6}$/i);
+          for (const tone of TONES) for (const background of BACKGROUNDS) {
+            expect(contrast(colors[role]!, pageToken(background, scheme, tone)), `${tone} ${role} on ${background}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      });
+    }
+
+    it(`${scheme}: every Theme color role reads on every built-in tone, whichever theme color is chosen`, () => {
+      const colors = palette('[data-reply-highlight="accent"]');
+      expect(Object.keys(colors)).toEqual(ROLES);
+      const short: string[] = [];
+      for (const tone of TONES) {
+        const token = (role: string) => pageToken(role, scheme, tone);
+        const inks = [token("accent-ink"), ...ACCENT_PRESETS.map((preset) => accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme]["--accent-ink"]!)];
+        for (const accentInk of inks) for (const role of ROLES) {
+          const value = colors[role]!;
+          const share = /^color-mix\(in srgb, var\(--accent-ink\) (\d+)%, var\(--ink\)\)$/.exec(value);
+          const color = share ? mix(token("ink"), accentInk, Number(share[1]) / 100) : value === "var(--accent-ink)" ? accentInk : token(/^var\(--([\w-]+)\)$/.exec(value)![1]!);
+          expect(color, `${role}: ${value}`).toMatch(/^#[0-9a-f]{6}$/i);
+          for (const background of BACKGROUNDS) {
+            const ratio = contrast(color, token(background));
+            if (ratio < 4.5) short.push(`${tone} ${role} (${accentInk}) on ${background}: ${ratio.toFixed(2)}`);
+          }
+        }
+      }
+      expect(short).toEqual([]);
+    });
+  }
+
+  it("uses the independent preference and leaves bubbles and metadata alone", () => {
+    expect(css).toContain(":root[data-reply-highlight]:not([data-extension-theme]");
+    expect(css).toContain("& h1:not(");
+    expect(css).toContain("& h2:not(");
+    expect(css).toContain("& :is(h3, h4, h5, h6):not(");
+    expect(css).toContain("& li:not(:where(blockquote *, mark *, [data-assistant-card] *))::marker");
+    expect(css).toContain("& blockquote { color: var(--reply-highlight-quote); }");
+    expect(css).not.toContain('data-accent="reply-highlight"');
+    expect(css).not.toContain("--reply-highlight-bubble");
+    expect(css).not.toContain("--reply-highlight-meta");
+    expect(css).not.toContain("[data-reply-preview-bubble]");
+  });
+});
 
 it("marks quotes with a square accent rule on the page background", () => {
   const quote = /\.prose-j blockquote\s*\{([^}]+)\}/.exec(css)![1];

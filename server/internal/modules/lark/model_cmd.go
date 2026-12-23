@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"slices"
 	"strings"
 	"unicode"
@@ -37,7 +38,7 @@ func reservedModelWord(word string) bool {
 		"/工作台", "/主页", "/今日", "/今天", "/收件箱": // i18n-ignore: workbench commands
 		return true
 	}
-	return strings.Contains(strings.TrimPrefix(word, "/"), "/") || slices.Contains(botCommandNames, word) || agentCommandNames[word] ||
+	return strings.Contains(strings.TrimPrefix(word, "/"), "/") || botcard.IsCommandName(word) || botcard.IsAgentCommandName(word) ||
 		slices.Contains([]string{"/agent", "/compact", "/home", "/today", "/inbox", "/decision", "/todo", "/ai", "/topics", "/roundtable", "/review"}, word)
 }
 
@@ -51,7 +52,7 @@ func channelSelector(id string) string {
 }
 
 func modelWord(word string) string {
-	if rest, ok := strings.CutPrefix(word, "/／"); ok {
+	if rest, ok := strings.CutPrefix(word, "/／"); ok { // i18n-ignore: user input prefix with full-width slash
 		return "/" + rest
 	}
 	if strings.HasPrefix(word, "//") {

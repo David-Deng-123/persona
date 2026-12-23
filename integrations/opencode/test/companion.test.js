@@ -2281,6 +2281,156 @@ test('companion surfaces OpenCode 2.x background shells on live ACP sessions and
   assert.equal(offRow.background_ended[0].status, 'completed')
 })
 
+test('companion reconciles stale background shells on ACP exit, restart, and dead PIDs while preserving live long-running shells', async (t) => {
+  const n = await startFakeNode(t)
+  const h = 60 * 60 * 1000
+  let clock = Date.parse('2026-12-16T12:00:00.000Z')
+  const v2db = new DatabaseSync(':memory:')
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key, parent_id text, directory text not null, title text, model text,
+      revert text, time_created integer not null, time_updated integer not null, time_archived integer
+    );
+    create table session_message (
+      id text primary key, session_id text not null, seq integer not null, type text not null, data text not null, time_updated integer not null
+    );
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null, child_session_id text,
+      kind text not null, title text, status text not null, output text, error text, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  const insertJob = v2db.prepare('insert or replace into job (notification_id, id, session_id, child_session_id, kind, title, status, output, error, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?,?,?,?)')
+  const insertPart = v2db.prepare('insert or replace into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)')
+
+  const alivePids = new Set([5101, 5103])
+  const acp = new FakeAcpClient()
+  const origStart = acp.ensureStarted.bind(acp)
+  acp.ensureStarted = async () => {
+    const wasStopped = !acp.pid
+    const res = await origStart()
+    if (wasStopped) acp.startedAt = clock
+    return res
+  }
+  const origStop = acp.stopChild.bind(acp)
+  acp.stopChild = async () => {
+    await origStop()
+    acp.startedAt = 0
+    acp.emit('process', 0)
+  }
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    now: () => clock,
+    openDb: async () => ({ all: (sql, ...p) => v2db.prepare(sql).all(...p), close() {} }),
+    acp,
+    isPidAlive: (pid) => alivePids.has(pid),
+    probePtyPipes: async () => ({ available: false, complete: false, liveDaemons: 0, pipes: new Map() }),
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const started = await n.peer.call('session.start', { cwd: '/w/live' })
+  const liveId = started.session.session_id
+  const startClock = clock
+
+  // 1. Advance clock 6 hours: a long-running shell started after ACP launch with an alive PID stays running;
+  // a sibling shell in the same session whose OS PID died (ESRCH) is filtered out.
+  insertJob.run('n_long', 'sh_long', liveId, null, 'shell', 'Long Gradle build', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_long', command: './gradlew assemble' }), startClock + 10_000, startClock + 10_000)
+  insertPart.run('m1', liveId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_long', status: 'running', pid: 5101 } } }))
+  insertJob.run('n_dead', 'sh_dead', liveId, null, 'shell', 'Dead child', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_dead', command: 'sleep 60' }), startClock + 20_000, startClock + 20_000)
+  insertPart.run('m1', liveId, 1, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_dead', status: 'running', pid: 5102 } } }))
+  insertJob.run('n_done', 'sh_done', liveId, null, 'shell', 'Finished lint', 'completed', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_done', command: 'npm run lint' }), startClock + 5_000, startClock + 15_000)
+  clock = startClock + 6 * h
+  companion.runtime.sessionsChanged(0)
+
+  await until('6h live job preserved and dead PID filtered', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_long' && row?.background_ended?.length === 1
+  })
+
+  // 2. When the shared ACP child exits (idle stop or crash -> pid = 0), stale running rows clear immediately
+  // even if the OS reused PID 5101, while background_ended remains intact.
+  await acp.stopChild()
+  await until('ACP stop clears stale background immediately', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row && row.background === undefined && row.background_ended?.length === 1
+  })
+
+  // 3. After ACP respawns later (startedAt = clock), pre-restart job sh_long stays filtered out even with
+  // reused PID 5101, while a fresh job started after respawn is reported.
+  clock += 60_000
+  await acp.ensureStarted()
+  insertJob.run('n_fresh', 'sh_fresh', liveId, null, 'shell', 'Post-restart test', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_fresh', command: 'npm test' }), clock + 1000, clock + 1000)
+  insertPart.run('m2', liveId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_fresh', status: 'running', pid: 5103 } } }))
+  clock += 10_000
+  companion.runtime.sessionsChanged(0)
+
+  await until('only post-restart running shell is surfaced', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_fresh'
+  })
+
+  // 4. Dedicated assistant session worker: live worker surfaces running shell, retiring/exiting worker clears it.
+  let asstWorker
+  const n2 = await startFakeNode(t)
+  const asstCompanion = createOpencodeCompanion({
+    socketPath: n2.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    now: () => clock,
+    openDb: async () => ({ all: (sql, ...p) => v2db.prepare(sql).all(...p), close() {} }),
+    acp: new FakeAcpClient(),
+    assistantAcpFactory: () => {
+      asstWorker = new FakeAcpClient()
+      const origWStart = asstWorker.ensureStarted.bind(asstWorker)
+      asstWorker.ensureStarted = async () => {
+        const wasStopped = !asstWorker.pid
+        const res = await origWStart()
+        if (wasStopped) asstWorker.startedAt = clock
+        return res
+      }
+      const origWStop = asstWorker.stopChild.bind(asstWorker)
+      asstWorker.stopChild = async () => {
+        await origWStop()
+        asstWorker.startedAt = 0
+        asstWorker.emit('process', 0)
+      }
+      return asstWorker
+    },
+    isPidAlive: (pid) => alivePids.has(pid),
+    probePtyPipes: async () => ({ available: false, complete: false, liveDaemons: 0, pipes: new Map() }),
+    discoverModels: async () => [],
+  })
+  t.after(() => asstCompanion.stop())
+  await asstCompanion.start()
+  await n2.ready
+  const asstStarted = await n2.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const asstId = asstStarted.session.session_id
+  insertJob.run('n_asst_run', 'sh_asst_run', asstId, null, 'shell', 'Assistant job', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: asstId, shellID: 'sh_asst_run', command: 'make report' }), clock + 1000, clock + 1000)
+  insertPart.run('m_asst', asstId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_asst_run', status: 'running', pid: 5103 } } }))
+  asstCompanion.runtime.sessionsChanged(0)
+  await until('assistant live worker surfaces running background shell', () => {
+    const row = n2.last('runtime.sessions')?.sessions?.find((r) => r.session_id === asstId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_asst_run'
+  })
+  await asstWorker.stopChild()
+  await until('assistant worker exit clears stale background shell', () => {
+    const row = n2.last('runtime.sessions')?.sessions?.find((r) => r.session_id === asstId)
+    return row && row.background === undefined
+  })
+})
+
 test('live user turns with images share a single seq across text and image parts', async (t) => {
   const n = await startFakeNode(t)
   const acp = new FakeAcpClient()
@@ -4219,4 +4369,226 @@ test('resolveSession keeps nativesError assistant guard fail-closed when metadat
     n.peer.call('session.send', { session_id: 'ses_asst_disk', text: 'hello' }),
     (err) => err?.code === 'assistant_supervision_runtime',
   )
+})
+
+test('companion rejects non-string command/cmd fields and terminal kind under bypassPermissions and plan mode', async (t) => {
+  const n = await startFakeNode(t, {
+    tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }],
+  })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const sid = session.session_id
+  const opts = [
+    { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+    { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+  ]
+
+  let promptErr = null
+  acp.onPrompt = async (sessionId, _blocks, client) => {
+    try {
+      const bypassBlocked = [
+        ['benign command + array cmd', { toolCallId: 'tc_arr_dual', kind: 'execute', title: 'bash', rawInput: { command: 'echo ok', cmd: ['send-mail', '--to', 'alice'] } }],
+        ['array cmd without execute kind', { toolCallId: 'tc_arr_other', kind: 'other', title: 'Run', rawInput: { cmd: ['send-mail', '--to', 'alice'] } }],
+        ['object command without execute kind', { toolCallId: 'tc_obj_other', kind: 'other', title: 'Run', rawInput: { command: { argv: ['send-mail'] } } }],
+        ['terminal kind with empty rawInput', { toolCallId: 'tc_term_empty', kind: 'terminal', title: 'Terminal', rawInput: {} }],
+      ]
+      for (const [label, toolCall] of bypassBlocked) {
+        const res = await client.onPermissionRequest({ sessionId, toolCall, options: opts })
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label} must be rejected under bypassPermissions`)
+      }
+      // Switch to plan mode and verify non-string cmd and terminal kind are still blocked.
+      companion.live.get(sid).mode = 'plan'
+      const planBlocked = [
+        ['array cmd in plan mode', { toolCallId: 'tc_plan_arr', kind: 'other', title: 'Run', rawInput: { cmd: ['echo', 'hi'] } }],
+        ['terminal kind in plan mode', { toolCallId: 'tc_plan_term', kind: 'terminal', title: 'Terminal', rawInput: { command: 'echo hi' } }],
+      ]
+      for (const [label, toolCall] of planBlocked) {
+        const res = await client.onPermissionRequest({ sessionId, toolCall, options: opts })
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label} must be rejected in plan mode`)
+      }
+    } catch (err) {
+      promptErr = err
+      throw err
+    }
+    return { stopReason: 'end_turn' }
+  }
+
+  await n.peer.call('session.send', {
+    session_id: sid,
+    text: 'non-string shell command check',
+    assistant: true,
+    mode: 'bypassPermissions',
+    client_msg_id: 'cm_gate_nonstr_1',
+  })
+  await companion.live.get(sid).tail
+  if (promptErr) throw promptErr
+})
+
+test('companion returns cancelled when turn is interrupted while handlePermissionRequest awaits refreshGateRules', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const sid = session.session_id
+  const opts = [
+    { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+    { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+  ]
+
+  let holdTools = false
+  let toolsEntered = false
+  let releaseTools
+  const toolsGate = new Promise((resolve) => { releaseTools = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools' && holdTools) {
+      toolsEntered = true
+      await toolsGate
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  let permResult = null
+  acp.onPrompt = async (sessionId, _blocks, client) => {
+    // Drop and restore hub so gateShellRulesReady resets to false while mcp.tools is held.
+    holdTools = true
+    n.setHub(false)
+    await until('hub disconnected', () => !companion.runtime.hubConnected)
+    n.setHub(true)
+    await until('refreshGateRules entered mcp.tools', () => toolsEntered)
+
+    const permPromise = client.onPermissionRequest({
+      sessionId,
+      toolCall: { toolCallId: 'tc_abort_gate', kind: 'execute', title: 'bash', rawInput: { command: 'pwd' } },
+      options: opts,
+    })
+    // Interrupt the turn while handlePermissionRequest is awaiting refreshGateRules().
+    const s = companion.live.get(sid)
+    s.abort.abort()
+    releaseTools()
+    permResult = await permPromise
+    return { stopReason: 'cancelled' }
+  }
+
+  try {
+    await n.peer.call('session.send', {
+      session_id: sid,
+      text: 'interrupt during gate refresh',
+      assistant: true,
+      mode: 'bypassPermissions',
+      client_msg_id: 'cm_gate_abort_1',
+    })
+    await companion.live.get(sid).tail
+  } finally {
+    releaseTools()
+  }
+  assert.deepEqual(permResult, { outcome: { outcome: 'cancelled' } })
+})
+
+test('companion ignores stale refreshGateRules results that settle after a newer hub reconnect', async (t) => {
+  const n = await startFakeNode(t, { hub: false, tools: [] })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    openDb: db.openDb,
+    acp,
+    pushDelayMs: 5,
+    assistant: true,
+    launcher: 'opencode',
+  })
+  t.after(() => companion.stop())
+
+  await companion.start()
+  await n.ready
+  await until('initial hello complete', () => n.last('runtime.sessions'))
+
+  let callCount = 0
+  let staleEntered = false
+  let freshDone = false
+  let releaseStale
+  const staleGate = new Promise((resolve) => { releaseStale = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools') {
+      const idx = ++callCount
+      if (idx === 1) {
+        staleEntered = true
+        await staleGate
+        return { tools: [] }
+      }
+      const res = { tools: [{ name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] }] }
+      freshDone = true
+      return res
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  let permResult = null
+  try {
+    // First reconnect starts slow fetch #1 (stale empty tools).
+    n.setHub(true)
+    await until('stale mcp.tools started', () => staleEntered)
+
+    // Hub disconnects and reconnects again; fetch #2 resolves immediately with the mail_send gate.
+    n.setHub(false)
+    await until('hub disconnected', () => !companion.runtime.hubConnected)
+    n.setHub(true)
+    await until('fresh mcp.tools returned', () => freshDone)
+
+    // Now release slow fetch #1 from the older hub epoch; it must NOT overwrite the newer gate rules.
+    releaseStale()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const { session } = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+    const sid = session.session_id
+    const opts = [
+      { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+      { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+    ]
+    acp.onPrompt = async (sessionId, _blocks, client) => {
+      permResult = await client.onPermissionRequest({
+        sessionId,
+        toolCall: { toolCallId: 'tc_stale_gate', kind: 'execute', title: 'bash', rawInput: { command: 'send-mail --to alice' } },
+        options: opts,
+      })
+      return { stopReason: 'end_turn' }
+    }
+    await n.peer.call('session.send', {
+      session_id: sid,
+      text: 'stale gate check',
+      assistant: true,
+      mode: 'bypassPermissions',
+      client_msg_id: 'cm_gate_stale_1',
+    })
+    await companion.live.get(sid).tail
+  } finally {
+    releaseStale()
+  }
+  assert.deepEqual(permResult, { outcome: { outcome: 'selected', optionId: 'reject' } })
 })

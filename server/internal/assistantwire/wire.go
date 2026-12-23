@@ -20,7 +20,9 @@ import (
 // that knows config.own: the manager lays its manager.json over the hello (assistant/ownconfig); an older hub still
 // sends its hub.json's, which a manager.json section replaces. Its own settings are its own (Profile).
 type Hello struct {
-	Owner string `json:"owner"`
+	// UIPlacementsOwner is present only on the manager serving the hub's shared Interface Layout.
+	UIPlacementsOwner UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
+	Owner             string              `json:"owner"`
 	// OwnerNotes is manager.json's assistant.notes: what the assistant knows about the user until "About me" is edited.
 	OwnerNotes string `json:"owner_notes"`
 	// AssistantName is what the owner calls this assistant (a custom name, else the chosen look's), which its prompts
@@ -50,6 +52,11 @@ type Hello struct {
 	// Locale is the user's language (zh-Hans / en / ja, docs/protocol/i18n.md): the assistant answers in it. "" (an older hub)
 	// is zh-Hans.
 	Locale string `json:"locale,omitempty"`
+	// PublicURL is the hub's web address as the hub runs with it now (hub.json's public_url, without the trailing
+	// slash): what the hub tells the apps its links start with, so a manager writes its links to tasks and
+	// conversations from this one, not from the copy it read at its own start (#36081). "" from a hub that has none
+	// and from an older hub; the manager then goes by its own copy.
+	PublicURL string `json:"public_url,omitempty"`
 	// Mutes are the muted spaces / agents (the hub's settings mutes) of the manager's own machines only (as
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).
@@ -92,6 +99,10 @@ type Hello struct {
 	// handed to the owner on a timeout, a P1 escalation and conclusion / progress cards post nothing. An older hub never
 	// sends it: off. A change of the switch sends manager.updated.
 	QuietPush bool `json:"quiet_push,omitempty"`
+	// UnverifiedP0Held: the hub enforces the notify_user unverified_p0 marker and holds such a push even when its
+	// push grading would push the downgraded P1 level. An older hub ignores the marker and could dispatch it; the
+	// manager then holds the notice locally instead of sending it.
+	UnverifiedP0Held bool `json:"unverified_p0_held,omitempty"`
 	// PushGradingCards is the effective cards section of the hub's push grading configuration for this manager when
 	// QuietPush is on. Nil from an older hub or while push grading is off for the manager.
 	PushGradingCards *PushGradingCards `json:"push_grading_cards,omitempty"`
@@ -171,9 +182,14 @@ type Placement struct {
 	// WorkMachines is retired; kept only for wire compatibility with older hubs and ignored.
 	WorkMachines []string `json:"work_machines,omitempty"`
 	// Standby: this hub is a member of a mesh group, whose center runs the scheduled tasks (docs/server/mesh.md).
-	Standby           bool                        `json:"standby,omitempty"`
-	MemoryDreaming    bool                        `json:"memory_dreaming,omitempty"`
-	OutboundVoiceGate proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	Standby bool `json:"standby,omitempty"`
+	// DRQuarantine: this hub is in disaster-recovery quarantine or self-fenced safe mode; managers halt autonomous
+	// outbound side effects and outbox delivery until cleared.
+	DRQuarantine         bool                        `json:"dr_quarantine,omitempty"`
+	MemoryDreaming       bool                        `json:"memory_dreaming,omitempty"`
+	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	OutboundComposeMode  string                      `json:"outbound_compose_mode,omitempty"`
+	OutboundDocBriefMode string                      `json:"outbound_doc_brief_mode,omitempty"`
 	// CompleteAgentlessTodos lets a supervising conversation complete its own agentless memo without another card.
 	CompleteAgentlessTodos bool `json:"complete_agentless_todos,omitempty"`
 	// AutoApproveReversibleSettings skips confirmation cards only for the exact, restorable Assistant settings allowlist.
@@ -181,7 +197,7 @@ type Placement struct {
 	AutoApproveReversibleSettings bool `json:"auto_approve_reversible_settings,omitempty"`
 	// InternalFleetAutonomy enables audited cardless execution for strictly internal, reversible operations across
 	// the owner's confirmed paired fleet (allowlisted settings, guarded model profile/config edits, confirmed-fleet
-	// task plans, idle agent archive-close, and non-unattended internal schedules/watches without run_if).
+	// task plans, and non-unattended internal schedules/watches without run_if).
 	// It is set only by manager.json (read by assistant/ownconfig and toggled via the owner-only settings route), never
 	// by hub hello payloads or persona_settings; absent is off.
 	InternalFleetAutonomy bool `json:"internal_fleet_autonomy,omitempty"`
@@ -226,6 +242,7 @@ const (
 	// The node's (docs/protocol/protocol.md "hub ↔ node").
 	DeviceSessionItems              = "session.items"                 // {session_id, turns} → {items}
 	DeviceSessionRename             = "session.rename"                // {session_id, title?, tab_name?} → {ok}
+	DeviceAssistantCodexTitle       = "session.name_codex_assistant"  // {session_id, title} → {ok}, only on the creating connection
 	DeviceSessionRenameTabIfCurrent = "session.rename_tab_if_current" // {session_id, tab_id, expected_tab_name, tab_name} → {ok}
 	DeviceAssistantSend             = "assistant.send"                // {session_id, text, resume_only?, permission_mode?, …model} → {session_id}
 	DeviceSessionSend               = "session.send"                  // {session_id, text} → {}
@@ -417,6 +434,8 @@ type NotifyResult struct {
 	Devices      *int   `json:"devices,omitempty"`
 	Kept         int    `json:"kept,omitempty"`
 	Queued       bool   `json:"-"`
+	// Unknown distinguishes a duplicate whose original outcome is unavailable from an allowed delivery.
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 // Notification is one notification intent: a push (kind assistant) to every device whose settings take it, like an
@@ -431,8 +450,14 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked             bool `json:"asked,omitempty"`
+	Asked bool `json:"asked,omitempty"`
+	// ScheduledBriefing: the push delivers a scheduled briefing: its first-turn notify_user (with Asked), or the routine's
+	// own NotifyDone (its counts, or the fallback when the run failed). Honoured only from the assistant while grading is on.
 	ScheduledBriefing bool `json:"scheduled_briefing,omitempty"`
+	// UnverifiedP0 marks a model-filled P0 notify_user the server could not verify as an owner-subscribed,
+	// owner-requested (owner_quote) or urgent-call source. The hub hard-holds it even when grading actions would
+	// otherwise push its downgraded P1 level. Older managers omit it and keep the compatibility heuristic.
+	UnverifiedP0 bool `json:"unverified_p0,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`
 	// TookMS and LongMS are a NotifyDone push's turn: how long it took, and from how long a turn counts as long (the
@@ -503,6 +528,8 @@ type NotifyTodo struct {
 	// with answer, and sends an older manager's push, which has neither, as before.
 	Ask        string `json:"ask,omitempty"`
 	Lockscreen string `json:"lockscreen,omitempty"`
+	// Link is a validated external http(s) link for the decision, excluding self to-do links; omitted when none or redacted.
+	Link string `json:"link,omitempty"`
 }
 
 // NotifyPush is the kind of the assistant's pushes.
@@ -664,6 +691,8 @@ type SessionView struct {
 	Direction *proto.Direction `json:"direction,omitempty"`
 	// ModelPick: what the user set the conversation to run on (assistant/models/model_pick.go, #5033); nil follows the default.
 	ModelPick *proto.ModelPick `json:"model_pick,omitempty"`
+	// ListedInAgents: an eligible Lark-originated assistant conversation placed in the Agents sidebar section (#37843).
+	ListedInAgents bool `json:"listed_in_agents,omitempty"`
 }
 
 // ErrStaleSnapshot is manager.snapshot's stale_snapshot: a newer one came in first (two changes reported at once).

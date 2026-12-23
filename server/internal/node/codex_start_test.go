@@ -723,7 +723,7 @@ func TestCodexStartScopesOrcaHooksWithoutChangingExplicitLaunchers(t *testing.T)
 		{"Orca local", "--no-daemon", true, nil, []string{"--no-daemon"}},
 		{"older CLI", "other options", true, nil, nil},
 		{"other host", "--no-daemon", false, nil, nil},
-		{"explicit remote", "--no-daemon", true, []string{"--remote", "unix:///server"}, []string{"--remote", "unix:///server"}},
+		{"explicit remote", "--no-daemon", true, []string{"--remote", "unix:///server"}, []string{"--config=check_for_update_on_startup=false", "--remote", "unix:///server"}},
 		{"already isolated", "--no-daemon", true, []string{"-c", "model=example"}, []string{"-c", "model=example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1398,5 +1398,22 @@ func TestCodexPlaceholderKeepsLauncherDefault(t *testing.T) {
 	got := codexExecutionArgs([]string{"codex", "--model", "configured-model", "exec"}, modelExecution{Model: "default"})
 	if !slices.Contains(got, "configured-model") {
 		t.Fatalf("lost target launcher default: %v", got)
+	}
+}
+
+func TestVisitorCodexAgentBindsBeforeFirstInput(t *testing.T) {
+	n, _, _, _ := codexStartHerdr(t, 200*time.Millisecond)
+	const given = "00000000-0000-4000-8000-000000000011"
+	res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "visitor": true, "session_id": given, "prompt": "Review the summary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := decodeSessions(t, []any{res["session"]})[0]
+	if s.SessionID != startThread || !n.isVisitorSession(startThread) {
+		t.Fatalf("unmarked thread: %q", s.SessionID)
+	}
+	args := strings.Join(ran, " ")
+	if !strings.Contains(args, given) || !strings.Contains(args, "shell_tool") || !strings.Contains(args, "memories") {
+		t.Error("unbound or unrestricted terminal start")
 	}
 }
