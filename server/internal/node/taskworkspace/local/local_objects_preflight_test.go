@@ -80,6 +80,13 @@ func TestLocalObjectPreflightCoalescesConcurrentBatchAndCachesNegative(t *testin
 	var probeCalls atomic.Int32
 	inProbe := make(chan struct{})
 	releaseProbe := make(chan struct{})
+	allJoined := make(chan struct{})
+	var joinedOnce sync.Once
+	s.state.localObjectPreflights.onWaiterJoin = func(waiters int) {
+		if waiters == batchSize {
+			joinedOnce.Do(func() { close(allJoined) })
+		}
+	}
 	s.state.localObjectPreflights.runPreflight = func(ctx context.Context, commonDir, commit string) localObjectPreflightProbe {
 		call := probeCalls.Add(1)
 		if call == 1 {
@@ -126,18 +133,12 @@ func TestLocalObjectPreflightCoalescesConcurrentBatchAndCachesNegative(t *testin
 			}
 		}(i)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		s.state.localObjectPreflights.mu.Lock()
-		waiters := 0
-		for _, f := range s.state.localObjectPreflights.flights {
-			waiters = f.waiters
-		}
-		s.state.localObjectPreflights.mu.Unlock()
-		if waiters == batchSize {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	waitTimer := time.NewTimer(5 * time.Second)
+	defer waitTimer.Stop()
+	select {
+	case <-allJoined:
+	case <-waitTimer.C:
+		t.Fatal("timed out waiting for concurrent batch callers to join preflight")
 	}
 	close(releaseProbe)
 	wg.Wait()
@@ -267,6 +268,13 @@ func TestLocalObjectPreflightWaiterCancelDoesNotAbortBatch(t *testing.T) {
 	var coord localObjectPreflightCoordinator
 	inProbe := make(chan struct{})
 	release := make(chan struct{})
+	joined := make(chan struct{})
+	var joinedOnce sync.Once
+	coord.onWaiterJoin = func(waiters int) {
+		if waiters == 2 {
+			joinedOnce.Do(func() { close(joined) })
+		}
+	}
 	var probeCalls atomic.Int32
 	coord.runPreflight = func(ctx context.Context, _, _ string) localObjectPreflightProbe {
 		probeCalls.Add(1)
@@ -295,18 +303,12 @@ func TestLocalObjectPreflightWaiterCancelDoesNotAbortBatch(t *testing.T) {
 		res2Ch <- coord.check(t.Context(), nil, "ws2", "op2", "/nonexistent", strings.Repeat("b", 40))
 	}()
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		coord.mu.Lock()
-		waiters := 0
-		for _, f := range coord.flights {
-			waiters = f.waiters
-		}
-		coord.mu.Unlock()
-		if waiters == 2 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	joinTimer := time.NewTimer(3 * time.Second)
+	defer joinTimer.Stop()
+	select {
+	case <-joined:
+	case <-joinTimer.C:
+		t.Fatal("timed out waiting for second caller to join preflight")
 	}
 
 	// Caller 1 gives up; caller 2 must still finish with the shared flight result.
@@ -334,6 +336,13 @@ func TestLocalObjectPreflightConcurrentCompleteRepoSucceeds(t *testing.T) {
 	var probeCalls atomic.Int32
 	inProbe := make(chan struct{})
 	release := make(chan struct{})
+	allJoined := make(chan struct{})
+	var joinedOnce sync.Once
+	s.state.localObjectPreflights.onWaiterJoin = func(waiters int) {
+		if waiters == batchSize {
+			joinedOnce.Do(func() { close(allJoined) })
+		}
+	}
 	s.state.localObjectPreflights.runPreflight = func(ctx context.Context, commonDir, commit string) localObjectPreflightProbe {
 		if probeCalls.Add(1) == 1 {
 			close(inProbe)
@@ -377,18 +386,12 @@ func TestLocalObjectPreflightConcurrentCompleteRepoSucceeds(t *testing.T) {
 			}
 		}(i)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		s.state.localObjectPreflights.mu.Lock()
-		waiters := 0
-		for _, f := range s.state.localObjectPreflights.flights {
-			waiters = f.waiters
-		}
-		s.state.localObjectPreflights.mu.Unlock()
-		if waiters == batchSize {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	joinTimer := time.NewTimer(5 * time.Second)
+	defer joinTimer.Stop()
+	select {
+	case <-allJoined:
+	case <-joinTimer.C:
+		t.Fatal("timed out waiting for concurrent callers to join complete-repo preflight")
 	}
 	close(release)
 	wg.Wait()

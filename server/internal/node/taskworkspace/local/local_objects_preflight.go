@@ -85,6 +85,7 @@ type localObjectPreflightCoordinator struct {
 	timeout      time.Duration
 	negTTL       time.Duration
 	runPreflight func(ctx context.Context, commonDir, commit string) localObjectPreflightProbe
+	onWaiterJoin func(waiters int)
 }
 
 func (c *localObjectPreflightCoordinator) clock() time.Time {
@@ -144,7 +145,12 @@ func (c *localObjectPreflightCoordinator) check(
 
 	if flight, running := c.flights[key]; running {
 		flight.waiters++
+		waiters := flight.waiters
+		onJoin := c.onWaiterJoin
 		c.mu.Unlock()
+		if onJoin != nil {
+			onJoin(waiters)
+		}
 		return c.waitFlight(ctx, flight, true)
 	}
 
