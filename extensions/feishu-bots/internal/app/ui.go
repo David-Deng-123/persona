@@ -162,24 +162,24 @@ func (s *Service) buildView() *wire.View {
 	}
 	for _, b := range bots {
 		statusText := "已停用"
-		tone := "neutral"
+		tone := wire.ToneNeutral
 		if secErr := s.store.BotSecretError(b.ID); secErr != "" {
 			statusText = "密钥错误"
-			tone = "negative"
+			tone = wire.ToneDanger
 		} else if store.IsSealed(b.AppSecret) || store.IsSealed(b.Meeting.CalendarUserToken) {
 			statusText = "凭据已锁定"
-			tone = "negative"
+			tone = wire.ToneDanger
 		} else if b.Enabled {
 			statusText = "连接中"
-			tone = "warning"
+			tone = wire.ToneCaution
 			if r := s.currentRunner(b.ID); r != nil {
 				st := r.conn.State()
 				if st.Connected {
 					statusText = "已连接"
-					tone = "positive"
+					tone = wire.TonePositive
 				} else if st.Error != "" {
 					statusText = "异常"
-					tone = "negative"
+					tone = wire.ToneDanger
 				}
 			}
 		}
