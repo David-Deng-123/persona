@@ -54,6 +54,16 @@ func TestMeetingConfigValidationAndDefaults(t *testing.T) {
 		t.Fatalf("expected cooldown 15, got %d", savedQA.Meeting.EffectiveQACooldown())
 	}
 
+	// "default" clears meeting effort override back to empty.
+	savedQA.Meeting.Effort = "DEFAULT"
+	savedDefault, err := st.UpsertBot(savedQA)
+	if err != nil {
+		t.Fatalf("UpsertBot default effort failed: %v", err)
+	}
+	if savedDefault.Meeting.Effort != "" {
+		t.Fatalf("expected effort 'default' to normalize to empty, got %q", savedDefault.Meeting.Effort)
+	}
+
 	// Invalid configurations must be rejected.
 	badCases := []struct {
 		name string

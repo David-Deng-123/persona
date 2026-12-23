@@ -96,7 +96,7 @@
             "meeting_model": {"type": "string", "maxLength": 128},
             "meeting_effort": {
               "type": "string",
-              "enum": ["", "off", "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+              "enum": ["default", "off", "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
             }
           }
         }

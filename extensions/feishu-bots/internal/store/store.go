@@ -117,6 +117,9 @@ func (m *MeetingConfig) Validate() error {
 	if len(m.Model) > 128 || hasControlOrSpace(m.Model) {
 		return fmt.Errorf("invalid meeting_model %q", m.Model)
 	}
+	if m.Effort == "default" {
+		m.Effort = ""
+	}
 	if m.Effort != "" {
 		if m.Effort == "off" {
 			m.Effort = "none"
@@ -124,7 +127,7 @@ func (m *MeetingConfig) Validate() error {
 		switch m.Effort {
 		case "auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 		default:
-			return fmt.Errorf("invalid meeting_effort %q: want auto|none|minimal|low|medium|high|xhigh|max|ultra", m.Effort)
+			return fmt.Errorf("invalid meeting_effort %q: want default|auto|none|minimal|low|medium|high|xhigh|max|ultra", m.Effort)
 		}
 	}
 	return nil
