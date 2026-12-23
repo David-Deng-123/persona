@@ -11,7 +11,6 @@ import (
 
 // Host is the minimal surface Book.TryCompact needs from the Assistant service.
 type Host interface {
-	SegmentEpoch() int64
 	ReadSession(ctx context.Context, ref Ref) (proto.Session, bool)
 	SessionIdle(ref Ref, sess proto.Session, policy Policy, ignoreQueuedRelays bool) bool
 	ProbeItems(ctx context.Context, ref Ref, limit int) ([]proto.Item, error)
@@ -416,6 +415,19 @@ func (b *Book) ObserveSessions(ref Ref, list []proto.Session) (compactionFinishe
 	return compactionFinished, scheduleDelayed
 }
 
+type segmentEpochKey struct{}
+
+// WithSegmentEpoch pins an idle check and its dispatch to the same conversation epoch.
+func WithSegmentEpoch(ctx context.Context, epoch int64) context.Context {
+	return context.WithValue(ctx, segmentEpochKey{}, epoch)
+}
+
+// SegmentEpoch reports the epoch pinned by an automatic check, absent for manual compaction.
+func SegmentEpoch(ctx context.Context) (int64, bool) {
+	epoch, ok := ctx.Value(segmentEpochKey{}).(int64)
+	return epoch, ok
+}
+
 // TryCompact evaluates whether ref exceeds compaction thresholds and, if idle and eligible, silently triggers
 // assistant.compact through host. It returns whether callers should hold preemptible relays while compaction runs
 // and whether the manager tracks that compaction in-flight.
@@ -428,7 +440,7 @@ func (b *Book) TryCompact(ctx context.Context, host Host, ref Ref, policy Policy
 		return false, false
 	}
 
-	epoch := host.SegmentEpoch()
+	epoch, _ := SegmentEpoch(ctx)
 	b.mu.Lock()
 	now := b.clockLocked()
 	st := b.stateLocked(ref)

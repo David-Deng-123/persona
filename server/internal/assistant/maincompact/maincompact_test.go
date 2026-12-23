@@ -28,8 +28,6 @@ type fakeHost struct {
 	compacts      atomic.Int32
 }
 
-func (*fakeHost) SegmentEpoch() int64 { return 0 }
-
 func newFakeHost() *fakeHost {
 	return &fakeHost{idle: true}
 }

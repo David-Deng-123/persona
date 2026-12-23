@@ -20,10 +20,7 @@ type bookHost struct {
 	c        *Component
 	physical auditHost
 	source   maincompact.Ref
-	epoch    int64
 }
-
-func (h bookHost) SegmentEpoch() int64 { return h.epoch }
 
 var _ maincompact.Host = bookHost{}
 
@@ -56,16 +53,7 @@ func probeItems(ctx context.Context, ref maincompact.Ref, limit int, call func(c
 	return res.Items, nil
 }
 
-type compactEpochKey struct{}
-
-// ExpectedEpoch pins automatic compaction to the segment measured before dispatch.
-func ExpectedEpoch(ctx context.Context) (int64, bool) {
-	epoch, ok := ctx.Value(compactEpochKey{}).(int64)
-	return epoch, ok
-}
-
 func (h bookHost) Compact(ctx context.Context, ref maincompact.Ref) error {
-	ctx = context.WithValue(ctx, compactEpochKey{}, h.epoch)
 	return h.c.host.Call(ctx, ref.Machine(), assistantwire.DeviceAssistantCompact, map[string]any{"session_id": ref.Session(), "compact_origin": "auto"}, nil)
 }
 
@@ -173,12 +161,13 @@ func (c *Component) tryMainAutoCompact(ctx context.Context, machine, sid string,
 	ref := maincompact.NewRef(machine, sid)
 	host := bookHost{c: c}
 	if h, ok := c.host.(auditHost); ok {
-		host.source, host.epoch, ok = auditSource(ctx, h, ref)
+		source, epoch, ok := auditSource(ctx, h, ref)
 		if !ok {
 			return false, false
 		}
-		if host.epoch > 0 {
-			host.physical = h
+		ctx = maincompact.WithSegmentEpoch(ctx, epoch)
+		if epoch > 0 {
+			host.source, host.physical = source, h
 		}
 	}
 	return c.book.TryCompact(ctx, host, ref, policy, ignoreQueuedRelays)
