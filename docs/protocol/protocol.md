@@ -1814,6 +1814,7 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "model":"claude-opus-5-5",                           // assistant items only, optional: the model that wrote the item as the transcript records it (Claude Code's message.model, never its "<synthetic>";
                                                       // a Codex turn's turn_context model). Absent when the transcript does not say and from older nodes. Clients name it under the reply by its name for
                                                       // people, the id itself in the reply's detail, and say when it is not the model picked (#26534, docs/assistant/model-config.md "Model names")
+ "turn_model":"seed-lite",                            // optional on assistant items: model requested for this turn alone, ahead of session or switch attribution. Compare it with model.
  "model_switch":"seed-lite",                          // optional, kind=notice: the notice Claude Code writes when it confirms a switch of the model ("Set model to …") names the model it went to:
                                                       // the id the switch passed (Persona's live switch, a /model typed into the terminal), else the name the confirmation gives. A newer Claude Code's
                                                       // system /model line itself becomes no item: a switch is never a message the owner typed. Clients draw it on the next reply ("Switched to …"),
