@@ -16,7 +16,6 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { useModalFocus } from "../../ui/overlay";
-import { onSegmentKey, SegmentedTrack } from "../../ui/Segmented";
 
 export const INSPECTOR_COLORS: Record<InspectorBucketKey, string> = {
   system_and_rules: USAGE_COLOR.cache_write,
@@ -37,9 +36,6 @@ export const inspectorLabel = (key: InspectorBucketKey) =>
   key === "conversation" || key === "tool_outputs"
     ? t(`chat-sessioninsights.breakdown_${key}`)
     : t(`chat-sessioninsights.inspector_${key}`);
-
-type ViewMode = "category" | "order";
-const VIEW_MODES: readonly ViewMode[] = ["category", "order"];
 
 function injectionKindLabel(kind?: InjectionSemanticKind): string | null {
   if (!kind) return null;
@@ -207,36 +203,63 @@ export function ContextInspector({ data, selected, title, current: currentTokens
   const tree = useRef<HTMLDivElement>(null);
   const heading = useId();
   useModalFocus(root);
-  const [viewMode, setViewMode] = useState<ViewMode>("category");
   const [query, setQuery] = useState("");
-  const [choice, setChoice] = useState<{ key: InspectorBucketKey; id: string }>();
+  const [choice, setChoice] = useState<{ section: string; id: string }>();
   const [reading, setReading] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => new Set(data.buckets.filter(b => history(b.key) && b.key !== selected).map(b => b.key)));
+  const [collapsed, setCollapsed] = useState(() => new Set<string>([
+    ...data.buckets.filter(b => history(b.key) && b.key !== selected).map(b => b.key),
+    "send_order",
+  ]));
   const filter = query.trim().toLowerCase();
   const matches = useMemo(() => (s: ContextSegment) => !filter || [segmentLabel(s), scopeLabel(s), rowScopeTag(s), s.document?.description,
     s.server?.eager_tool_names?.join(" "), s.server?.lazy_tool_names?.join(" "), segmentPreview(s).text]
     .some(value => value?.toLowerCase().includes(filter)), [filter]);
-  const groups = useMemo(() => data.buckets.map(b => {
-    const top = history(b.key) ? data.top.filter(s => s.bucket === b.key && matches(s)) : [];
-    const segments = b.segments.filter(s => !top.includes(s) && matches(s));
-    return { ...b, top, segments, rows: [...top, ...segments] };
-  }), [data, matches]);
-  const orderRows = useMemo(() => data.sendOrder.filter(matches), [data.sendOrder, matches]);
-  const current = groups.find(b => b.key === selected);
-  const active = viewMode === "order"
-    ? (choice && orderRows.find(s => s.id === choice.id)) || orderRows[0]
-    : (choice?.key === selected && current?.rows.find(s => s.id === choice.id)) || current?.rows[0]
-      || (filter ? groups.find(b => b.rows.length)?.rows[0] : undefined);
+  const sections = useMemo(() => {
+    const bucketSections = data.buckets.map(b => {
+      const top = history(b.key) ? data.top.filter(s => s.bucket === b.key && matches(s)) : [];
+      const segments = b.segments.filter(s => !top.includes(s) && matches(s));
+      const count = (b.key === "skills" || b.key === "tools_and_mcp") ? [...top, ...segments].filter(s => s.document || s.server).length : 0;
+      const tok = b.unavailable ? "—" : formatTokens(b.tokens);
+      return {
+        key: b.key as string,
+        bucketKey: b.key,
+        isOrder: false,
+        label: inspectorLabel(b.key),
+        color: inspectorColor(b.key),
+        meta: count > 0 ? `${count} · ${tok}` : tok,
+        top,
+        segments,
+        rows: [...top, ...segments],
+      };
+    });
+    const orderRows = data.sendOrder.filter(matches);
+    const orderSection = {
+      key: "send_order",
+      bucketKey: undefined as InspectorBucketKey | undefined,
+      isOrder: true,
+      label: t("chat-sessioninsights.inspector_view_order"),
+      color: "var(--ink-3)",
+      meta: t("chat-sessioninsights.inspector_order_count", { count: orderRows.length }),
+      top: [] as ContextSegment[],
+      segments: orderRows,
+      rows: orderRows,
+    };
+    return [...bucketSections, orderSection];
+  }, [data, matches]);
+  const current = sections.find(s => s.key === selected);
+  const chosenSection = choice ? sections.find(s => s.key === choice.section) : undefined;
+  const active = (chosenSection && chosenSection.rows.find(s => s.id === choice!.id))
+    || current?.rows[0]
+    || (filter ? sections.find(s => !s.isOrder && s.rows.length)?.rows[0] : undefined);
   const { context, tokens } = insights;
   const hit = tokens && formatHitRate(tokens.cacheHitRate);
 
   useEffect(() => {
-    if (viewMode !== "category" || filter || choice) return;
+    if (filter || choice) return;
     tree.current?.querySelector(`[data-inspector-group="${selected}"]`)?.scrollIntoView?.({ block: "start" });
-  }, [selected, loading, filter, choice, viewMode]);
+  }, [selected, loading, filter, choice]);
 
   const select = (key: InspectorBucketKey) => {
-    setViewMode("category");
     setQuery("");
     setChoice(undefined);
     setReading(false);
@@ -244,16 +267,19 @@ export function ContextInspector({ data, selected, title, current: currentTokens
     onSelect(key);
     tree.current?.querySelector(`[data-inspector-group="${key}"]`)?.scrollIntoView?.({ block: "start" });
   };
-  const row = (s: ContextSegment, key: InspectorBucketKey, showOrderMarker = false) => {
+  const row = (s: ContextSegment, sectionKey: string, fallbackKey: InspectorBucketKey, orderIndex?: number) => {
     const subtitle = segmentExcerpt(s);
     const scopeTag = rowScopeTag(s);
-    const bucketKey = s.bucket ?? key;
+    const bucketKey = s.bucket ?? fallbackKey;
     return <button type="button" data-inspector-segment={s.kind} key={s.id} aria-pressed={active === s}
-      onClick={() => { setChoice({ key: bucketKey, id: s.id }); onSelect(bucketKey); setReading(true); }}
+      onClick={() => { setChoice({ section: sectionKey, id: s.id }); onSelect(bucketKey); setReading(true); }}
       className={cx("flex min-h-9 w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-label",
         active === s ? "bg-hover-2 text-ink" : "text-ink-2 hover:bg-hover")}>
-      {showOrderMarker && (
-        <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: inspectorColor(bucketKey) }} />
+      {orderIndex !== undefined && (
+        <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-submeta tabular-nums text-ink-3">
+          <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: inspectorColor(bucketKey) }} />
+          <span className="w-4 text-right">{orderIndex}</span>
+        </span>
       )}
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
@@ -280,39 +306,9 @@ export function ContextInspector({ data, selected, title, current: currentTokens
         <h2 id={heading} className="text-meta font-semibold">{t("chat-sessioninsights.inspector_title")}</h2>
         <span className="min-w-0 flex-1 truncate text-label text-ink-3">{title}</span>
         {model && <span className="max-w-40 truncate rounded-chip bg-inset px-2 py-0.5 text-submeta text-ink-2">{model}</span>}
-        <SegmentedTrack
-          role="radiogroup"
-          label={t("chat-sessioninsights.inspector_view_mode")}
-          className="inline-flex shrink-0 rounded-lg p-0.5 text-submeta"
-          thumbClassName="rounded-md bg-surface shadow-xs"
-          data-inspector-view-toggle
-        >
-          {VIEW_MODES.map((mode, idx) => {
-            const selectedMode = viewMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                role="radio"
-                aria-checked={selectedMode}
-                data-selected={selectedMode}
-                data-inspector-view={mode}
-                tabIndex={selectedMode ? 0 : -1}
-                onClick={() => { setViewMode(mode); setReading(false); }}
-                onKeyDown={e => onSegmentKey(e, idx, VIEW_MODES.length, j => { setViewMode(VIEW_MODES[j]); setReading(false); })}
-                className={cx(
-                  "relative z-[1] min-h-7 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition-colors",
-                  selectedMode ? "text-ink" : "text-ink-3 hover:text-ink",
-                )}
-              >
-                {t(mode === "category" ? "chat-sessioninsights.inspector_view_category" : "chat-sessioninsights.inspector_view_order")}
-              </button>
-            );
-          })}
-        </SegmentedTrack>
         <input type="search" value={query} onChange={e => { setQuery(e.target.value); setReading(false); }}
           aria-label={t("chat-sessioninsights.inspector_search")} placeholder={t("chat-sessioninsights.inspector_search")}
-          className="min-h-8 min-w-0 flex-auto rounded-lg border border-line bg-inset px-2.5 text-label @min-[56rem]:max-w-56" />
+          className="min-h-8 min-w-0 flex-auto rounded-lg border border-line bg-inset px-2.5 text-label @min-[56rem]:max-w-64" />
         {compact}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-submeta tabular-nums text-ink-3">
@@ -328,51 +324,43 @@ export function ContextInspector({ data, selected, title, current: currentTokens
     <div className="flex min-h-0 flex-1">
       <div ref={tree} data-inspector-tree className={cx("w-full overflow-y-auto overscroll-contain p-3 @min-[44rem]:block @min-[44rem]:w-[34%] @min-[44rem]:min-w-72 @min-[44rem]:max-w-sm @min-[44rem]:border-r @min-[44rem]:border-line", reading && "hidden")}>
         {loading && <p role="status" className="px-2 py-1 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_loading")}</p>}
-        {viewMode === "order" ? (
-          <div data-inspector-order-list className="space-y-0.5">
-            {orderRows.map(s => row(s, s.bucket ?? selected, true))}
-            {!loading && !orderRows.length && (
-              <p className="p-3 text-label text-ink-3">{t(filter ? "chat-sessioninsights.inspector_no_results" : "chat-sessioninsights.inspector_empty")}</p>
-            )}
-          </div>
-        ) : (
-          <>
-            {groups.map(b => {
-              if (filter && !b.rows.length) return null;
-              const open = !collapsed.has(b.key) || Boolean(filter);
-              return <section key={b.key} data-inspector-group={b.key} className="mb-1.5">
-                <button type="button" aria-expanded={open} disabled={Boolean(filter)} onClick={() => {
-                  if (!open) select(b.key);
-                  else setCollapsed(old => new Set(old).add(b.key));
-                }} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-label font-semibold hover:bg-hover">
-                  <Icon name="chevron" size={12} className={cx("shrink-0 text-ink-3", !open && "-rotate-90")} />
-                  <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: inspectorColor(b.key) }} />
-                  <span className="min-w-0 flex-1 truncate">{inspectorLabel(b.key)}</span>
-                  {(() => {
-                    const count = (b.key === "skills" || b.key === "tools_and_mcp") ? b.rows.filter(s => s.document || s.server).length : 0;
-                    const tok = b.unavailable ? "—" : formatTokens(b.tokens);
-                    return <span className="shrink-0 text-submeta font-normal tabular-nums text-ink-3">
-                      {count > 0 ? `${count} · ${tok}` : tok}
-                    </span>;
-                  })()}
-                </button>
-                {open && <div className="pl-3">
-                  {b.top.length > 0 && <div data-inspector-top>
-                    <p className="px-2.5 py-1 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_top")}</p>
-                    {b.top.map(s => row(s, b.key))}
-                  </div>}
-                  {b.segments.map((s, index) => <div key={s.id}>
-                    {s.document && s.document.scope !== b.segments[index - 1]?.document?.scope &&
-                      <p className="px-2.5 py-1 text-submeta font-medium text-ink-3">{scopeLabel(s)}</p>}
-                    {row(s, b.key)}
-                  </div>)}
-                  {!loading && !b.rows.length && <p className="px-2.5 pb-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_empty")}</p>}
-                </div>}
-              </section>;
-            })}
-            {filter && !active && <p className="p-3 text-label text-ink-3">{t("chat-sessioninsights.inspector_no_results")}</p>}
-          </>
-        )}
+        {sections.map(b => {
+          if (filter && !b.rows.length) return null;
+          const open = !collapsed.has(b.key) || (Boolean(filter) && !b.isOrder);
+          return <section
+            key={b.key}
+            data-inspector-group={b.bucketKey}
+            data-inspector-order-group={b.isOrder ? "" : undefined}
+            className={cx("mb-1.5", b.isOrder && "mt-2 border-t border-line pt-2")}
+          >
+            <button type="button" aria-expanded={open} disabled={Boolean(filter) && !b.isOrder} onClick={() => {
+              if (!open) {
+                if (b.bucketKey) select(b.bucketKey);
+                else setCollapsed(old => { const next = new Set(old); next.delete(b.key); return next; });
+              } else {
+                setCollapsed(old => new Set(old).add(b.key));
+              }
+            }} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-label font-semibold hover:bg-hover">
+              <Icon name="chevron" size={12} className={cx("shrink-0 text-ink-3", !open && "-rotate-90")} />
+              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: b.color }} />
+              <span className="min-w-0 flex-1 truncate">{b.label}</span>
+              <span className="shrink-0 text-submeta font-normal tabular-nums text-ink-3">{b.meta}</span>
+            </button>
+            {open && <div className="pl-3" data-inspector-order-list={b.isOrder ? "" : undefined}>
+              {b.top.length > 0 && <div data-inspector-top>
+                <p className="px-2.5 py-1 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_top")}</p>
+                {b.top.map(s => row(s, b.key, b.bucketKey ?? selected))}
+              </div>}
+              {b.segments.map((s, index) => <div key={`${b.key}-${s.id}`}>
+                {!b.isOrder && s.document && s.document.scope !== b.segments[index - 1]?.document?.scope &&
+                  <p className="px-2.5 py-1 text-submeta font-medium text-ink-3">{scopeLabel(s)}</p>}
+                {row(s, b.key, b.bucketKey ?? selected, b.isOrder ? index + 1 : undefined)}
+              </div>)}
+              {!loading && !b.rows.length && <p className="px-2.5 pb-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_empty")}</p>}
+            </div>}
+          </section>;
+        })}
+        {filter && !active && <p className="p-3 text-label text-ink-3">{t("chat-sessioninsights.inspector_no_results")}</p>}
         {data.limited && <p className="p-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_limited")}</p>}
         <p className="p-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_scope")}</p>
       </div>

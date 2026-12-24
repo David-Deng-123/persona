@@ -858,13 +858,15 @@ describe("context inspector review regressions", () => {
     expect(jsonPre?.textContent).toContain('"query": "inspector"');
     expect(jsonPre?.textContent).toContain('\n  "limit": 5');
 
-    // Switch to Send order view: chronological flat list without top-5 hoisting.
-    const orderTab = inspector.querySelector<HTMLButtonElement>('[data-inspector-view="order"]')!;
-    await act(async () => orderTab.click());
-    expect(orderTab.getAttribute("aria-checked")).toBe("true");
-    const orderList = inspector.querySelector("[data-inspector-order-list]")!;
+    // Send order collapsible section starts collapsed (no extra top-bar toggle) and expands in exact chronological send order without top-5 hoisting.
+    const orderGroup = inspector.querySelector<HTMLElement>("[data-inspector-order-group]")!;
+    const orderToggle = orderGroup.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(orderToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => orderToggle.click());
+    expect(orderToggle.getAttribute("aria-expanded")).toBe("true");
+    const orderList = orderGroup.querySelector("[data-inspector-order-list]")!;
     expect(orderList).not.toBeNull();
-    expect(inspector.querySelector("[data-inspector-top]")).toBeNull();
+    expect(orderList.querySelector("[data-inspector-top]")).toBeNull();
     const orderTexts = [...orderList.querySelectorAll<HTMLButtonElement>("[data-inspector-segment]")].map(b => b.textContent ?? "");
     const ruleIdx = orderTexts.findIndex(text => text.includes("AGENTS.md"));
     const mcpIdx = orderTexts.findIndex(text => text.includes("persona"));
@@ -874,5 +876,9 @@ describe("context inspector review regressions", () => {
     expect(ruleIdx).toBeLessThan(mcpIdx);
     expect(mcpIdx).toBeLessThan(handoffIdx);
     expect(handoffIdx).toBeLessThan(questionIdx);
+    // Clicking an entry inside Send order opens it in the right-hand Reader.
+    const handoffOrderBtn = [...orderList.querySelectorAll<HTMLButtonElement>("[data-inspector-segment]")][handoffIdx];
+    await act(async () => handoffOrderBtn.click());
+    expect(inspector.querySelector("[data-inspector-payload]")?.textContent).toContain("Continuing on Codex.");
   });
 });
