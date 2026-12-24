@@ -306,8 +306,9 @@ func TestTraceHTTPFiltersAndLegacyReply(t *testing.T) {
 	ring := causaltrace.NewRing(4)
 	for _, status := range []int{503, 200} {
 		_, slot := causaltrace.BeginRequest(context.Background())
-		slot.MarkClientObserved("GET /api/v1/ready")
-		hubhealth.FinishHTTPRequestSpan(ring, slot.Snapshot(), "hub", "/api/v1/ready", status, time.Now().Add(-2*time.Second))
+		start := time.Now().Add(-2 * time.Second)
+		snap := hubhealth.RequestSnapshot(slot, "GET /api/v1/ready", status, start, func() bool { return true })
+		hubhealth.FinishHTTPRequestSpan(ring, snap, "hub", "/api/v1/ready", status, start)
 	}
 	if got := ring.Recent(4); len(got) != 2 {
 		t.Fatal("lost failed or slow probe")
@@ -332,6 +333,20 @@ func TestTraceHTTPFiltersAndLegacyReply(t *testing.T) {
 		hubhealth.ServeTraceQuery(rec, httptest.NewRequest("GET", "/api/v1/hub/traces?"+bad, nil), "hub", ring, nil)
 		if rec.Code != 400 {
 			t.Errorf("%s: %d", bad, rec.Code)
+		}
+	}
+}
+
+func TestTraceProbeOutsideAppAuth(t *testing.T) {
+	for _, tc := range []struct {
+		private bool
+		status  int
+		want    bool
+	}{{true, 503, true}, {false, 503, false}, {true, 200, false}} {
+		_, slot := causaltrace.BeginRequest(context.Background())
+		snap := hubhealth.RequestSnapshot(slot, "GET /api/v1/ready", tc.status, time.Now(), func() bool { return tc.private })
+		if snap.ClientObserved() != tc.want {
+			t.Errorf("probe %+v observed %t", tc, snap.ClientObserved())
 		}
 	}
 }

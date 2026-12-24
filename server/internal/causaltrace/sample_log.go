@@ -18,6 +18,11 @@ type sampleLog struct {
 	done    chan struct{}
 }
 
+// StartSampleLog enables persistence for a serving hub or manager process.
+func StartSampleLog(home string, process Process) func() {
+	return Default().EnableSampleLog(filepath.Join(home, "logs", "trace-samples.jsonl"), process)
+}
+
 // EnableSampleLog attaches a best-effort writer for exceptional spans. The
 // returned function detaches it and drains pending writes at shutdown.
 // A built-in manager can share the hub's home. Each reports its own samples.

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/hub"
 	"github.com/nwverse/persona/server/internal/hubedge"
@@ -105,6 +106,9 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 	if clitext.IsHelpArg(sub) || sub == "help" { // asked for: the usage on stdout and exit 0, as `persona-hub hub -h`
 		fmt.Println(helpText())
 		return nil
+	}
+	if sub == "run" || sub == "slot" {
+		defer causaltrace.StartSampleLog(identity.HomeDir(), causaltrace.ProcessHub)()
 	}
 	switch sub {
 	case "run":

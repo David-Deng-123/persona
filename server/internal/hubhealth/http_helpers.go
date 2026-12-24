@@ -56,6 +56,15 @@ func singleHeader(h http.Header, name string) string {
 	return strings.TrimSpace(vals[0])
 }
 
+// RequestSnapshot also observes abnormal private probes outside the authenticated
+// API. Use only matched templates and server-generated IDs for these requests.
+func RequestSnapshot(slot *causaltrace.RequestSlot, pattern string, status int, start time.Time, private func() bool) causaltrace.RequestSnapshot {
+	if causaltrace.IsHeartbeatRoute(pattern) && (status >= 500 || time.Since(start) >= time.Second) && private() {
+		slot.MarkClientObserved(pattern)
+	}
+	return slot.Snapshot()
+}
+
 func skipHTTPTracePath(path string) bool {
 	return path == "/healthz" || strings.HasPrefix(path, "/api/v1/hub/traces")
 }

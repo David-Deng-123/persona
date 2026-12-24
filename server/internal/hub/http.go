@@ -473,12 +473,7 @@ func logRequests(h *Hub, next http.Handler) http.Handler {
 		r = r.WithContext(i18n.With(rctx, lang))
 		sw := &statusWriter{ResponseWriter: w, status: 200, lang: lang}
 		next.ServeHTTP(sw, r)
-		// Health routes bypass app authentication. Only observe local probes on
-		// matched templates, with the server-generated IDs from BeginRequest.
-		if causaltrace.IsHeartbeatRoute(r.Pattern) && (sw.status >= 500 || time.Since(start) >= time.Second) && h.sourceOf(r) != sourcePublic {
-			slot.MarkClientObserved(r.Pattern)
-		}
-		snap := slot.Snapshot()
+		snap := hubhealth.RequestSnapshot(slot, r.Pattern, sw.status, start, func() bool { return h.sourceOf(r) != sourcePublic })
 		if !longLived(r) {
 			hubhealth.FinishHTTPRequestSpan(nil, snap, h.hubID(), loggedPath(r.URL.Path), sw.status, start)
 		}

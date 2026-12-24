@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/buswire"
 )
 
 const (
@@ -161,11 +163,7 @@ func (r *Ring) QueryWithCoverage(id string, limit int) ([]Span, bool, *time.Time
 }
 
 // QueryFilter narrows trace queries before applying the result limit.
-type QueryFilter struct {
-	ErrorsOnly    bool
-	MinDurationMS int64
-	IncludeHealth bool
-}
+type QueryFilter buswire.TraceQueryFilter
 
 // Matches also lets callers filter replies from peers that ignore new fields.
 func (f QueryFilter) Matches(id, component, method, status string, durationMS int64) bool {
