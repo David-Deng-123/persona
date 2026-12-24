@@ -86,10 +86,14 @@ export function chatAgents(todos: readonly Todo[], sessions: State["sessions"]):
   });
 }
 
-/** The SubjectPicker's two sections: the open Workers and the capped finished history. Cancelled Agents are dropped
- *  unless they are the explicitly shown subject (so an opened cancelled panel keeps its title and check); the shown
- *  finished Agent is kept even when it falls outside the recent cap. */
-export function pickerChatAgents(agents: readonly ChatAgent[], shownKey?: string): { active: ChatAgent[]; history: ChatAgent[] } {
+/** One row of the SubjectPicker menu: the Agent plus whether a separator heads the finished-history section. */
+export type PickerChatRow = { agent: ChatAgent; historyStart: boolean };
+
+/** The SubjectPicker's ordered rows: the open Workers first, then the capped finished history. Cancelled Agents are
+ *  dropped unless they are the explicitly shown subject (so an opened cancelled panel keeps its title and check);
+ *  the shown finished Agent is kept even when it falls outside the recent cap. `historyStart` marks the first
+ *  finished row so the view can draw a divider without adding a separate menu item. */
+export function pickerChatAgents(agents: readonly ChatAgent[], shownKey?: string): { active: ChatAgent[]; history: ChatAgent[]; rows: PickerChatRow[] } {
   const active: ChatAgent[] = [];
   const done: ChatAgent[] = [];
   for (const a of agents) {
@@ -103,11 +107,14 @@ export function pickerChatAgents(agents: readonly ChatAgent[], shownKey?: string
   if (shownKey) {
     const shown = agents.find((a) => a.key === shownKey);
     if (shown && !kept.has(shown.key)) {
-      if (shown.closed === "done") history.push(shown);
-      else if (shown.closed === "cancelled") history.push(shown);
+      if (shown.closed === "done" || shown.closed === "cancelled") history.push(shown);
     }
   }
-  return { active, history };
+  const rows: PickerChatRow[] = [
+    ...active.map((agent) => ({ agent, historyStart: false })),
+    ...history.map((agent, i) => ({ agent, historyStart: i === 0 && active.length > 0 })),
+  ];
+  return { active, history, rows };
 }
 
 type SubjectReader = (page: { mid: string; sid: string; persona?: true }) => WorkspaceSubject | undefined;

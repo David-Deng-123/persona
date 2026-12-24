@@ -208,22 +208,19 @@ export function SubjectPicker({ agents, shown, onPick }: { agents: readonly Chat
   const machines = useStore((s) => s.machines);
   const where = (mid: string) => machines.find((m) => m.id === mid)?.name || mid;
   const groups = useMemo(() => pickerChatAgents(agents, shown?.key), [agents, shown?.key]);
-  const item = (a: ChatAgent): MenuItem => ({
-    key: a.key, label: a.label,
-    // A closed to-do's session may be archived and absent; the to-do state still marks it Done. A cancelled task
-    // carries its own tag, so a stale session phase must not paint it as still working.
-    state: a.closed === "done" ? "done" : a.closed === "cancelled" ? undefined : a.state,
-    tag: a.closed === "cancelled" ? t("sidepanel.agent_cancelled") : undefined,
-    dim: a.closed === "cancelled",
-    hint: where(a.mid), radio: true, checked: a === shown, onSelect: () => onPick(a),
+  const items: MenuItem[] = groups.rows.map((row) => {
+    const a = row.agent;
+    return {
+      key: a.key, label: a.label,
+      // A closed to-do's session may be archived and absent; the to-do state still marks it Done. A cancelled task
+      // carries its own tag, so a stale session phase must not paint it as still working.
+      state: a.closed === "done" ? "done" : a.closed === "cancelled" ? undefined : a.state,
+      tag: a.closed === "cancelled" ? t("sidepanel.agent_cancelled") : undefined,
+      dim: a.closed === "cancelled",
+      divider: row.historyStart,
+      hint: where(a.mid), radio: true, checked: a === shown, onSelect: () => onPick(a),
+    };
   });
-  const items: MenuItem[] = [
-    ...groups.active.map(item),
-    ...(groups.history.length ? [
-      { key: "agent-history-heading", label: t("sidepanel.agent_history"), heading: true, divider: groups.active.length > 0, onSelect: () => {} },
-      ...groups.history.map(item),
-    ] : []),
-  ];
   const shownState = shown?.closed === "done" ? "done" : shown?.closed === "cancelled" ? undefined : shown?.state;
   return (
     <div className="min-w-0 flex-1">
