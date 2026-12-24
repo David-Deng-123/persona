@@ -8725,7 +8725,10 @@ struct Composer: View, Equatable {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if !inCall {
-                if !files.items.isEmpty { FileAttachmentsBar(files: files) }
+                if !files.items.isEmpty {
+                    // Keep the upload strip's raised cancel control clear of the newest message.
+                    FileAttachmentsBar(files: files).padding(.top, Theme.Space.s)
+                }
                 if !videos.items.isEmpty { VideoAttachmentsBar(videos: videos) }
                 if !images.isEmpty {
                     ComposerImages.editable(held) // a tap marks it up before sending
