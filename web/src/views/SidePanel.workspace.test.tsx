@@ -571,10 +571,13 @@ it("groups the SubjectPicker: open Agents first, capped Done history with a divi
     expect(labels()).not.toContainEqual(expect.stringContaining("Cancelled worker"));
     expect(labels().some((l) => l.includes("Done 6"))).toBe(true);
     expect(labels().some((l) => l.includes("Done 0"))).toBe(false);
-    // the history heading and the divider separate it from the open section
-    expect([...document.querySelectorAll("[data-menu] *")].some((el) => el.textContent === t("sidepanel.agent_history") && el.children.length === 0)).toBe(true);
-    expect(document.querySelectorAll('[role="separator"]').length).toBeGreaterThan(0);
-    // finished rows carry the Done state mark even though their sessions are archived/absent
+    // a divider separates the open section from the first finished row
+    const menu = rows()[0].closest('[role="menu"]')!;
+    const separator = menu.querySelector('[role="separator"]');
+    expect(separator).not.toBeNull();
+    const firstDoneRow = rows().find((r) => r.textContent?.includes("Done 6"))!;
+    expect(separator!.compareDocumentPosition(firstDoneRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(separator!.compareDocumentPosition(rows()[0]) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();    // finished rows carry the Done state mark even though their sessions are archived/absent
     const doneRow = rows().find((r) => r.textContent?.includes("Done 6"))!;
     expect(doneRow.querySelector("[data-state-pill]")?.textContent).toContain(t("lib-state-labels.done"));
   } finally {
