@@ -57,13 +57,12 @@ func singleHeader(h http.Header, name string) string {
 }
 
 func skipHTTPTracePath(path string) bool {
-	return path == "/api/v1/health" || path == "/api/v1/ready" || path == "/api/v1/health/deep" ||
-		path == "/healthz" || strings.HasPrefix(path, "/api/v1/hub/traces")
+	return path == "/healthz" || strings.HasPrefix(path, "/api/v1/hub/traces")
 }
 
 // FinishHTTPRequestSpan records one bounded Hub HTTP ingress span into ring (nil uses causaltrace.Default()).
 // Only authenticated requests with a matched route template are recorded (preventing unauthenticated ring eviction
-// DoS and raw path leaks), and high-frequency health/trace diagnostic routes are skipped.
+// DoS and raw path leaks), and legacy healthz and trace queries are skipped.
 func FinishHTTPRequestSpan(ring *causaltrace.Ring, snap causaltrace.RequestSnapshot, hubID, safePath string, status int, start time.Time) {
 	if !snap.ClientObserved() || skipHTTPTracePath(safePath) {
 		return

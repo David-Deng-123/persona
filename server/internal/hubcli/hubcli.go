@@ -55,7 +55,7 @@ const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.js
                            inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
   personad hub node revoke <machine-id> [--reason <text>] [--json] | unrevoke <machine-id> [--json] | revoked [--json]
                            immediately revoke or unrevoke a compromised node (old credentials stay permanently revoked)
-  personad hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
+  personad hub trace [<id> | --recent] [--errors] [--slow duration] [--include-health] [--nodes] [--limit N] [--json]
                            inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   personad hub provenance list|history|rollback|staged|approve|reject ...
                            inspect artifact provenance versions, review staged automated overwrites, and roll back snapshots

@@ -37,6 +37,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -265,6 +266,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	stderr := o.Errors
 	version := build.Version
 	hub, token, deploy, home := o.Hub, o.Token, o.Deploy, o.Dir
+	defer causaltrace.Default().EnableSampleLog(filepath.Join(home, "logs", "trace-samples.jsonl"))()
 	logf := o.Logf
 	poolLimits, err := dbpools.LoadManagerLimits()
 	if err != nil {

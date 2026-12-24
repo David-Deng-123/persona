@@ -301,3 +301,37 @@ func TestTraceRequestLeavesAnUntracedRequestUnsampled(t *testing.T) {
 		t.Fatalf("request changed %v, traceparent flags %d (ok %v), trace %q", out != in, flags, ok, slot.Snapshot().TraceID())
 	}
 }
+
+func TestTraceHTTPFiltersAndLegacyReply(t *testing.T) {
+	ring := causaltrace.NewRing(4)
+	for _, status := range []int{503, 200} {
+		_, slot := causaltrace.BeginRequest(context.Background())
+		slot.MarkClientObserved("GET /api/v1/ready")
+		hubhealth.FinishHTTPRequestSpan(ring, slot.Snapshot(), "hub", "/api/v1/ready", status, time.Now().Add(-2*time.Second))
+	}
+	if got := ring.Recent(4); len(got) != 2 {
+		t.Fatal("lost failed or slow probe")
+	}
+	target := hubhealth.NewTraceManagerTarget("mgr", func(_ context.Context, q assistantwire.TraceQuery) (assistantwire.TraceQueryResult, error) {
+		if q.Status != "error" || q.MinDurationMS != 500 || !q.IncludeHealth || !q.IncludeNodes {
+			t.Errorf("forwarded %+v", q)
+		}
+		return assistantwire.TraceQueryResult{Spans: []assistantwire.TraceSpan{{Status: "ok", DurationMS: 800}, {Status: "error", DurationMS: 499}, {Status: "error", DurationMS: 500}}}, nil
+	})
+	for _, health := range []string{"true", "1"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/v1/hub/traces?nodes=1&status=error&min_duration_ms=500&include_health="+health, nil)
+		hubhealth.ServeTraceQuery(rec, req, "hub", ring, []hubhealth.TraceManagerTarget{target})
+		var res assistantwire.TraceQueryResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || len(res.Spans) != 2 || res.Spans[0].Method != "GET /api/v1/ready" || res.Spans[1].DurationMS != 500 {
+			t.Fatalf("response %s", rec.Body)
+		}
+	}
+	for _, bad := range []string{"status=ok", "status=", "min_duration_ms=-1", "min_duration_ms=2s", "include_health=yes", "include_health=0", "status=error&status=bad"} {
+		rec := httptest.NewRecorder()
+		hubhealth.ServeTraceQuery(rec, httptest.NewRequest("GET", "/api/v1/hub/traces?"+bad, nil), "hub", ring, nil)
+		if rec.Code != 400 {
+			t.Errorf("%s: %d", bad, rec.Code)
+		}
+	}
+}
