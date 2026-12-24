@@ -476,7 +476,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	}
 	modelArg := n.claudeModelArg(launcher, execution.Model)
 	managed, managedHere := n.managedLauncher(launcher)
-	if resume == "" && !visitor && (execution.ModelAliases != nil || managedHere && !anthropicEndpoint(managedBaseURL(managed))) {
+	// A local launcher's program maps model aliases itself.
+	if resume == "" && !visitor && !managed.Local && (execution.ModelAliases != nil || managedHere && !anthropicEndpoint(managedBaseURL(managed))) {
 		var aliases proto.ModelAliases
 		if execution.ModelAliases != nil {
 			aliases = *execution.ModelAliases
@@ -779,7 +780,7 @@ func (n *Node) retypeStart(ctx context.Context, pane string, typed *typedStart) 
 	if err := n.settleShell(ctx, pane); err != nil {
 		return err
 	}
-	if shown, err := n.readPane(ctx, pane, "visible", 60); err == nil && shellContinuation.MatchString(lastLine(shown)) {
+	if shown, err := n.readPane(ctx, pane, "visible", 60); err == nil && nodekit.ShellContinuation(lastLine(shown)) {
 		_ = n.sendKeys(ctx, pane, "ctrl+c")
 		if err := n.settleShell(ctx, pane); err != nil {
 			return err
