@@ -61,7 +61,7 @@ func skipHTTPTracePath(path string) bool {
 }
 
 // FinishHTTPRequestSpan records one bounded Hub HTTP ingress span into ring (nil uses causaltrace.Default()).
-// Only authenticated requests with a matched route template are recorded (preventing unauthenticated ring eviction
+// Only observed app requests and private probes with a matched template are recorded (preventing public ring eviction
 // DoS and raw path leaks), and legacy healthz and trace queries are skipped.
 func FinishHTTPRequestSpan(ring *causaltrace.Ring, snap causaltrace.RequestSnapshot, hubID, safePath string, status int, start time.Time) {
 	if !snap.ClientObserved() || skipHTTPTracePath(safePath) {

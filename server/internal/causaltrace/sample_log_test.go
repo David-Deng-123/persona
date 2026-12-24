@@ -65,7 +65,7 @@ func TestRingRecentSamplesBeforeLimit(t *testing.T) {
 func TestSampleLogRestartRotationAndRetention(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logs", "trace-samples.jsonl")
 	r := causaltrace.NewRing(1)
-	stop := r.EnableSampleLog(path)
+	stop := r.EnableSampleLog(path, causaltrace.ProcessHub)
 	now := time.Now().UTC()
 	failed := traceSample(1, now, "bus", "failed", 1, causaltrace.StatusError)
 	r.Record(failed)
@@ -79,7 +79,7 @@ func TestSampleLogRestartRotationAndRetention(t *testing.T) {
 	if err := os.Truncate(path, 2<<20); err != nil {
 		t.Fatal(err)
 	}
-	stop = r.EnableSampleLog(path)
+	stop = r.EnableSampleLog(path, causaltrace.ProcessHub)
 	r.Record(traceSample(4, now.Add(time.Second), "bus", "slow", 5000, causaltrace.StatusOK))
 	stop()
 	for _, f := range []string{path, path + ".1"} {
@@ -87,8 +87,13 @@ func TestSampleLogRestartRotationAndRetention(t *testing.T) {
 			t.Fatalf("file %v %v", info, err)
 		}
 	}
+	manager := causaltrace.NewRing(1)
+	defer manager.EnableSampleLog(path, causaltrace.ProcessManager)()
+	if got, _ := manager.Query("", 2); len(got) != 0 {
+		t.Fatal("manager reported hub samples")
+	}
 	fresh := causaltrace.NewRing(1)
-	defer fresh.EnableSampleLog(path)()
+	defer fresh.EnableSampleLog(path, causaltrace.ProcessHub)()
 	got, cut, earliest, _ := fresh.QueryFiltered("", 2, causaltrace.QueryFilter{})
 	if cut || len(got) != 2 || got[0].Method() != "slow" || got[1].Method() != "failed" || earliest == nil || !earliest.Equal(now) {
 		t.Fatalf("restart %v earliest %v", got, earliest)
@@ -103,7 +108,7 @@ func TestSampleLogConcurrentAndUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	for _, path := range []string{filepath.Join(dir, "samples"), dir} {
 		r := causaltrace.NewRing(2)
-		stop := r.EnableSampleLog(path)
+		stop := r.EnableSampleLog(path, causaltrace.ProcessHub)
 		var wg sync.WaitGroup
 		for i := range 8 {
 			wg.Go(func() {

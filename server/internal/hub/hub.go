@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/causaltrace"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -342,7 +342,7 @@ func Run(ctx context.Context, b update.Build) error {
 // edge started it (nil: it listens itself).
 func runConfigured(ctx context.Context, b update.Build, cfg *Config, updating bool, slot *hubedge.Slot, controlled *update.Pending) error {
 	budget := newShutdownBudget(cfg)
-	defer causaltrace.Default().EnableSampleLog(filepath.Join(identity.HomeDir(), "logs", "trace-samples.jsonl"))()
+	defer causaltrace.Default().EnableSampleLog(filepath.Join(identity.HomeDir(), "logs", "trace-samples.jsonl"), causaltrace.ProcessHub)()
 	defer budget.close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

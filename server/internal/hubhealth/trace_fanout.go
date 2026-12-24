@@ -46,11 +46,12 @@ func ServeTraceQuery(w http.ResponseWriter, r *http.Request, hubID string, ring 
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": "bad_request", "error": "invalid trace_id or lineage_id"})
 		return
 	}
+	params := r.URL.Query()
 	limit := causaltrace.DefaultRecentLimit
 	if id != "" {
 		limit = causaltrace.DefaultQueryLimit
 	}
-	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+	if rawLimit := strings.TrimSpace(params.Get("limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
 		if err != nil || n <= 0 {
 			w.WriteHeader(http.StatusBadRequest)
@@ -59,9 +60,8 @@ func ServeTraceQuery(w http.ResponseWriter, r *http.Request, hubID string, ring 
 		}
 		limit = min(n, causaltrace.MaxQueryLimit)
 	}
-	nodesRaw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("nodes")))
+	nodesRaw := strings.ToLower(strings.TrimSpace(params.Get("nodes")))
 	includeNodes := nodesRaw == "1" || nodesRaw == "true" || nodesRaw == "yes"
-	params := r.URL.Query()
 	status, health := params.Get("status"), params.Get("include_health")
 	var duration int64
 	var err error
@@ -76,10 +76,12 @@ func ServeTraceQuery(w http.ResponseWriter, r *http.Request, hubID string, ring 
 		return
 	}
 	res := FanoutTraceQuery(r.Context(), hubID, ring, targets, assistantwire.TraceQuery{
-		Status: status, MinDurationMS: duration, IncludeHealth: health != "",
-		ID:           assistantwire.TraceQueryID(id),
-		Limit:        limit,
-		IncludeNodes: includeNodes,
+		Status:        status,
+		MinDurationMS: duration,
+		IncludeHealth: health != "",
+		ID:            assistantwire.TraceQueryID(id),
+		Limit:         limit,
+		IncludeNodes:  includeNodes,
 	})
 	_ = json.NewEncoder(w).Encode(res)
 }

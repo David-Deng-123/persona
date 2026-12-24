@@ -100,7 +100,12 @@ func IsHeartbeatSpan(s Span) bool {
 
 func isHeartbeat(component, method string) bool {
 	return component == "bus" && method == "assistant.health_deep" ||
-		component == "http" && (method == "GET /api/v1/health" || method == "GET /api/v1/health/deep" || method == "GET /api/v1/ready")
+		component == "http" && IsHeartbeatRoute(method)
+}
+
+// IsHeartbeatRoute matches only the fixed HTTP probe patterns on the public mux.
+func IsHeartbeatRoute(method string) bool {
+	return method == "GET /api/v1/health" || method == "GET /api/v1/health/deep" || method == "GET /api/v1/ready"
 }
 
 func exceptional(s Span) bool { return s.stat == StatusError || s.durationMS >= 5000 }

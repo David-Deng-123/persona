@@ -266,7 +266,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	stderr := o.Errors
 	version := build.Version
 	hub, token, deploy, home := o.Hub, o.Token, o.Deploy, o.Dir
-	defer causaltrace.Default().EnableSampleLog(filepath.Join(home, "logs", "trace-samples.jsonl"))()
+	defer causaltrace.Default().EnableSampleLog(filepath.Join(home, "logs", "trace-samples.jsonl"), causaltrace.ProcessManager)()
 	logf := o.Logf
 	poolLimits, err := dbpools.LoadManagerLimits()
 	if err != nil {

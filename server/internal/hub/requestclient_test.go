@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/causaltrace"
 )
 
 func TestRequestClientParsing(t *testing.T) {
@@ -79,5 +81,26 @@ func TestRequestClientLegacyLogs(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/missing", nil))
 	if strings.Contains(logs.String(), "client=") {
 		t.Fatalf("legacy log changed: %s", logs.String())
+	}
+}
+
+func TestTracePrivateProbeOutsideAppAuth(t *testing.T) {
+	h := &Hub{logger: log.New(&bytes.Buffer{}, "", 0), cfg: defaultConfig()}
+	var id string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/ready", func(w http.ResponseWriter, r *http.Request) {
+		id = causaltrace.SlotOf(r.Context()).Snapshot().TraceID()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	for _, tc := range []struct {
+		addr string
+		want int
+	}{{"127.0.0.1:1234", 1}, {"192.0.2.1:1234", 0}} {
+		req := httptest.NewRequest("GET", "/api/v1/ready", nil)
+		req.RemoteAddr = tc.addr
+		logRequests(h, jsonRouteErrors(mux)).ServeHTTP(httptest.NewRecorder(), req)
+		if got, _ := causaltrace.Default().Query(id, 1); len(got) != tc.want {
+			t.Errorf("probe from %s: %v", tc.addr, got)
+		}
 	}
 }

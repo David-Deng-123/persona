@@ -12,15 +12,17 @@ import (
 const sampleLogBytes = 2 << 20
 
 type sampleLog struct {
-	path  string
-	queue chan Span
-	done  chan struct{}
+	path    string
+	process Process
+	queue   chan Span
+	done    chan struct{}
 }
 
 // EnableSampleLog attaches a best-effort writer for exceptional spans. The
 // returned function detaches it and drains pending writes at shutdown.
-func (r *Ring) EnableSampleLog(path string) func() {
-	l := &sampleLog{path: path, queue: make(chan Span, sampleCapacity), done: make(chan struct{})}
+// A built-in manager can share the hub's home. Each reports its own samples.
+func (r *Ring) EnableSampleLog(path string, process Process) func() {
+	l := &sampleLog{path: path, process: process, queue: make(chan Span, sampleCapacity), done: make(chan struct{})}
 	r.mu.Lock()
 	r.log = l
 	r.mu.Unlock()
@@ -118,7 +120,7 @@ func (l *sampleLog) read(visit func(Span)) {
 		scan := bufio.NewScanner(io.LimitReader(f, sampleLogBytes))
 		for scan.Scan() {
 			var rec sampleRecord
-			if json.Unmarshal(scan.Bytes(), &rec) != nil || rec.Started.Before(cutoff) || !ValidTraceID(rec.TraceID) || !validSpanID(rec.SpanID) {
+			if json.Unmarshal(scan.Bytes(), &rec) != nil || rec.Process != l.process.String() || rec.Started.Before(cutoff) || !ValidTraceID(rec.TraceID) || !validSpanID(rec.SpanID) {
 				continue
 			}
 			var links []Link
@@ -129,7 +131,7 @@ func (l *sampleLog) read(visit func(Span)) {
 			for _, v := range rec.Tags {
 				tags = append(tags, Tag{v.Key, v.Value})
 			}
-			s := NewSpan(rec.TraceID, rec.SpanID, rec.Parent, rec.Lineage, links, Process{rec.Process}, rec.Instance, rec.Component, rec.Method, rec.Started, rec.Duration, SpanStatus{rec.Status}, rec.ErrorCode, tags)
+			s := NewSpan(rec.TraceID, rec.SpanID, rec.Parent, rec.Lineage, links, l.process, rec.Instance, rec.Component, rec.Method, rec.Started, rec.Duration, SpanStatus{rec.Status}, rec.ErrorCode, tags)
 			if exceptional(s) {
 				visit(s)
 			}
