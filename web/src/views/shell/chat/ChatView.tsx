@@ -12,7 +12,7 @@ import { taskInConversation } from "../../../lib/task-cards";
 import { byTime } from "../../../lib/times";
 import { decisionLaterKey } from "../../../lib/assistant-entries";
 import { usePromptCacheExpired } from "../../../lib/prompt-cache";
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError, errorText, isEdgeAuthError, sessionPath } from "../../../lib/api";
 import type { TextAnchor } from "../../../lib/comments";
@@ -374,7 +374,14 @@ const READER_SCROLL_MS = 1_000;
 
 /** Transcript rows in normal flex flow: short conversations, and the fallback shown for the frame the virtualizer chunk
  *  is loading. */
-function TranscriptRowsFlow({ rows }: { rows: readonly VirtualTranscriptRow[] }) {
+function TranscriptRowsFlow({ rows, scrollEl, preview, virtualRef }: {
+  rows: readonly VirtualTranscriptRow[];
+  scrollEl: HTMLElement | null;
+  preview: { heights: Map<string, number> };
+  virtualRef: RefObject<VirtualTranscriptController | null>;
+}) {
+  // Suspense can replace the preview without rendering ActiveChatView again.
+  useFlowRowHeights(scrollEl, preview.heights, virtualRef);
   return (
     <>
       {rows.map((row) => (
@@ -2410,6 +2417,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (!scroller.current) return;
       compensate(segmentChanges(entries, heights.current));
     })), [compensate]);
+  // A flow section can disappear without another ChatView render when the virtualizer
+  // replaces its loading preview. Let React release the observation with the section.
+  const watchSegment = useCallback((section: HTMLElement | null) => {
+    if (!section || section.closest("[data-virtual-row]")) return;
+    const ro = sizes();
+    const h = section.getBoundingClientRect().height;
+    if (h > 0) heights.current.set(section, h);
+    ro.observe(section);
+    return () => ro.unobserve(section);
+  }, [sizes]);
   useEffect(() => {
     const view = scroller.current;
     const el = view?.firstElementChild;
@@ -4201,8 +4218,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // can use that feedback without adding an empty row to the transcript.
   const dockTurnClock = Boolean(chromePlacements.showRunningStatusBar && session && dockBarShown && runningWorking && !backgroundOnly && !wait && !subtasks && !command);
   const ctx = useMemo<ChatContextValue>(
-    () => ({ tasks, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, collaborationRoles, manager: skillManager, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded }),
-    [tasks, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, collaborationRoles, skillManager, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded],
+    () => ({ watchSegment, tasks, subagents: assistant ? NO_SUBAGENTS : (subagents ?? NO_SUBAGENTS), scope: `${mid}/${sid}:`, jumpToCall: jump, workflowCalls: wfCalls, lineStyle, collaborationRoles, manager: skillManager, harness, opening: openingId && openingOrigin ? { id: openingId, origin: openingOrigin, opened_by: openingBy, manager: openingManager } : undefined, closeoutSegment: closeoutSegment?.id, children: places, embedded }),
+    [watchSegment, tasks, subagents, assistant, mid, sid, jump, wfCalls, lineStyle, collaborationRoles, skillManager, harness, openingId, openingOrigin, openingBy, openingManager, closeoutSegment, places, embedded],
   );
   // ── "Search in chat" (ChatSearch.tsx, Android ChatSearchState): where the reader was when it opened, going to a hit (the
   // rows that hold it open, search-reveal.ts), lit for HIT_MS, and "Back to where you were" ──
@@ -4769,37 +4786,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const sc = scroller.current;
     if (sc) setScrollTop(sc, top);
   }, [setScrollTop]);
-  // Short transcripts draw in normal flow and never fetch the virtualizer chunk; watch each mounted exchange's own
-  // box so delayed content (opened folds, pictures, attachments) still moves the view by the change above its top
-  // before paint, as VirtualTranscriptRows does for windowed rows. Windowed rows are not watched here (no double
-  // compensation).
-  const flowWatched = useRef(new Map<HTMLElement, () => void>());
   // Hand only the last bounded preview to the window. Its module owns the persistent fold-aware cache.
   const preview = useMemo(() => ({ sessionKey, widthBucket, heights: new Map<string, number>() }), [sessionKey, widthBucket]);
-  useFlowRowHeights(scrollEl, preview.heights, virtualRef);
-  useLayoutEffect(() => {
-    const sc = scrollEl;
-    if (!sc || virtualRef.current) return;
-    const ro = sizes();
-    for (const section of sc.querySelectorAll<HTMLElement>("section[data-segment]")) {
-      if (section.closest("[data-virtual-row]") || flowWatched.current.has(section)) continue;
-      const h = section.getBoundingClientRect().height;
-      if (h > 0) heights.current.set(section, h);
-      ro.observe(section);
-      flowWatched.current.set(section, () => ro.unobserve(section));
-    }
-    for (const [section, stop] of flowWatched.current) {
-      if (!section.isConnected) {
-        stop();
-        flowWatched.current.delete(section);
-      }
-    }
-  });
-  useLayoutEffect(() => {
-    if (!virtualRef.current) return;
-    for (const stop of flowWatched.current.values()) stop();
-    flowWatched.current.clear();
-  });
   // as cindy's: gone once every step is done or a later message of the user's started another turn
   const planPill = plan && planOut && !plan.superseded && !planClosed && plan.done < plan.total ? (
     <Suspense key={plan.id} fallback={null}>
@@ -5730,8 +5718,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   manualBoundaryRowIndexRef.current = manualBoundaryRowKey
                     ? transcriptRows.findIndex((row) => row.key === manualBoundaryRowKey)
                     : -1;
+                  const flow = { scrollEl, preview, virtualRef };
                   return transcriptRows.length >= VIRTUAL_TRANSCRIPT_MIN_ROWS ? (
-                    <Suspense fallback={<ChatContext.Provider value={{ ...ctx, preparingWindow: true }}><TranscriptRowsFlow rows={transcriptRows.slice(-VIRTUAL_TRANSCRIPT_MIN_ROWS)} /></ChatContext.Provider>}>
+                    <Suspense fallback={<ChatContext.Provider value={{ ...ctx, preparingWindow: true }}><TranscriptRowsFlow {...flow} rows={transcriptRows.slice(-VIRTUAL_TRANSCRIPT_MIN_ROWS)} /></ChatContext.Provider>}>
                       <VirtualTranscriptRows
                         rows={transcriptRows}
                         scroller={scrollEl}
@@ -5746,7 +5735,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                       />
                     </Suspense>
                   ) : (
-                    <TranscriptRowsFlow rows={transcriptRows} />
+                    <TranscriptRowsFlow {...flow} rows={transcriptRows} />
                   );
                 })()}
               </SessionAwaitingProvider>
