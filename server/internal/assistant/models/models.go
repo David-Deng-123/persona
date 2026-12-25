@@ -219,6 +219,8 @@ type SettingsView struct {
 	collaborationRoles bool
 	// mainCompactWindow is the resolved global assistant.main_compact_window when supplied by the host.
 	mainCompactWindow *int
+	// compactTracked reports whether (machine, sid) inherits the global assistant.main_compact_window.
+	compactTracked func(machine, sid string) bool
 }
 
 // NewSettingsView is the settings the models read: the assistant's own computer, the main conversation and the
@@ -237,6 +239,21 @@ func (v SettingsView) WithMainCompactWindow(w int) SettingsView {
 // MainCompactWindow returns the global assistant.main_compact_window in effect (defaulting to maincompact.DefaultWindow).
 func (v SettingsView) MainCompactWindow() int {
 	return maincompact.GlobalWindow(v.mainCompactWindow)
+}
+
+// WithCompactTracked returns a copy of v carrying a predicate reporting whether (machine, sid)
+// inherits the global assistant.main_compact_window setting (main, leader, pinned, or public space).
+func (v SettingsView) WithCompactTracked(tracked func(machine, sid string) bool) SettingsView {
+	v.compactTracked = tracked
+	return v
+}
+
+// CompactTracked reports whether (machine, sid) inherits the global assistant.main_compact_window.
+func (v SettingsView) CompactTracked(machine, sid string) bool {
+	if v.compactTracked != nil {
+		return v.compactTracked(machine, sid)
+	}
+	return sid != "" && v.main != "" && v.main == sid && (machine == "" || v.mainRouteMachine == "" || v.mainRouteMachine == machine)
 }
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.

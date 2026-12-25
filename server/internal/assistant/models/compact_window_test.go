@@ -56,25 +56,27 @@ func TestCompactWindowRoutesAndAuthValidation(t *testing.T) {
 		proto.Session{SessionID: "agent", Launcher: "claude"},
 	)
 
-	// GET on managed Claude returns inherit (null), global 400000, supported=true.
+	// GET on managed Claude (main) returns inherit (null), global 400000, inherits_global=true, supported=true.
 	code, out := compactWindowRequest(t, s, "answer", http.MethodGet, "/api/v1/assistant/conversations/main/compact-window?machine_id=server", "")
-	if code != http.StatusOK || out["override"] != nil || out["global"] != float64(400_000) || out["supported"] != true || out["launcher"] != "gw" || out["model"] != "m1" {
+	if code != http.StatusOK || out["override"] != nil || out["global"] != float64(400_000) || out["inherits_global"] != true || out["supported"] != true || out["launcher"] != "gw" || out["model"] != "m1" {
 		t.Fatalf("GET main: %d %+v", code, out)
 	}
 
-	// GET on managed Codex returns supported=true; AGY and unmanaged Codex return supported=false.
+	// GET on managed Codex (ordinary chat) returns supported=true and inherits_global=false;
+	// AGY and unmanaged Codex return supported=false.
 	for _, tc := range []struct {
-		sid       string
-		supported bool
+		sid            string
+		supported      bool
+		inheritsGlobal bool
 	}{
-		{"codex-chat", true},
-		{"native-claude", true},
-		{"agy-chat", false},
-		{"unmanaged-codex", false},
+		{"codex-chat", true, false},
+		{"native-claude", true, false},
+		{"agy-chat", false, false},
+		{"unmanaged-codex", false, false},
 	} {
 		code, out := compactWindowRequest(t, s, "full", http.MethodGet, "/api/v1/assistant/conversations/"+tc.sid+"/compact-window?machine_id=server", "")
-		if code != http.StatusOK || out["supported"] != tc.supported {
-			t.Fatalf("GET %s: code=%d supported=%v want %v (%+v)", tc.sid, code, out["supported"], tc.supported, out)
+		if code != http.StatusOK || out["supported"] != tc.supported || out["inherits_global"] != tc.inheritsGlobal {
+			t.Fatalf("GET %s: code=%d supported=%v inherits_global=%v want supported=%v inherits_global=%v (%+v)", tc.sid, code, out["supported"], out["inherits_global"], tc.supported, tc.inheritsGlobal, out)
 		}
 	}
 
@@ -279,6 +281,68 @@ func TestCompactWindowSegmentSwitchAndHandoffInheritance(t *testing.T) {
 	}
 	if w2, ok2 := stored["main-2"].WindowFor("codex-gw", "gpt"); !ok2 || w2 != 600_000 {
 		t.Fatalf("persisted store entry for main-2 codex-gw:gpt = %d (%v), want 600000", w2, ok2)
+	}
+}
+
+func TestCompactWindowCanonicalModelLookupWithFoldedEffort(t *testing.T) {
+	ctx := context.Background()
+	s, f := pickFixtureM8(t)
+	// Configure a managed Codex channel that folds effort into the wire model ID (gpt-5-low / gpt-5-high -> canonical gpt-5).
+	putLaunchers(t, s, StoredLauncher{
+		ManagedLauncher: proto.ManagedLauncher{
+			Name:    "codex-fold",
+			Agent:   "codex",
+			BaseURL: "https://gw.example.com",
+			Models:  []proto.ProviderModel{{ID: "gpt-5-low"}, {ID: "gpt-5-high"}},
+		},
+	})
+	f.setSessions("server", proto.Session{SessionID: "main", Assistant: true, Launcher: "codex-fold", Model: "gpt-5-high"})
+
+	// Save override under canonical model "gpt-5" (as PUT /compact-window does from the persisted pick).
+	if err := s.SetCompactWindowOverride(ctx, "main", "server", "codex-fold", "gpt-5", ptrInt(600_000)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct send where WithBindingTurn/WithExecTurn rewrote p["model"] to the folded wire ID "gpt-5-high"
+	// while p["exec"] carries canonical Spec.Model "gpt-5".
+	pFoldedExec := map[string]any{
+		"launcher": "codex-fold",
+		"model":    "gpt-5-high",
+		"exec": proto.ExecTurn{
+			Spec:      proto.ExecutionSpec{Runtime: "codex", Channel: "codex-fold", Model: "gpt-5", Effort: "high"},
+			WireModel: "gpt-5-high",
+		},
+	}
+	s.PutMainCompactWindow(ctx, 400_000, "server", "main", pFoldedExec, true)
+	if pFoldedExec["main_compact_window"] != 600_000 {
+		t.Fatalf("folded exec turn lookup = %v, want 600000", pFoldedExec["main_compact_window"])
+	}
+
+	// Queued send where p["exec"] crossed JSON as map[string]any.
+	pQueuedExec := map[string]any{
+		"launcher": "codex-fold",
+		"model":    "gpt-5-high",
+		"exec":     map[string]any{"spec": map[string]any{"model": "gpt-5", "effort": "high"}, "wire_model": "gpt-5-high"},
+	}
+	s.PutMainCompactWindow(ctx, 400_000, "server", "main", pQueuedExec, true)
+	if pQueuedExec["main_compact_window"] != 600_000 {
+		t.Fatalf("queued JSON exec lookup = %v, want 600000", pQueuedExec["main_compact_window"])
+	}
+
+	// Relay/autocompact path without p["exec"] (folded wire ID on p["model"] or session row) still canonicalizes to "gpt-5".
+	pWireOnly := map[string]any{"launcher": "codex-fold", "model": "gpt-5-high"}
+	s.PutMainCompactWindow(ctx, 400_000, "server", "main", pWireOnly, true)
+	if pWireOnly["main_compact_window"] != 600_000 {
+		t.Fatalf("wire-only folded model lookup = %v, want 600000", pWireOnly["main_compact_window"])
+	}
+	if w, ok := s.ResolvedCompactWindow(ctx, "server", "main"); !ok || w != 600_000 {
+		t.Fatalf("ResolvedCompactWindow on folded row = (%d, %v), want (600000, true)", w, ok)
+	}
+
+	// GET route with folded model query or folded session row returns canonical model "gpt-5" and its 600K override.
+	code, out := compactWindowRequest(t, s, "full", http.MethodGet, "/api/v1/assistant/conversations/main/compact-window?machine_id=server&launcher=codex-fold&model=gpt-5-high", "")
+	if code != http.StatusOK || out["model"] != "gpt-5" || out["override"] != float64(600_000) {
+		t.Fatalf("GET folded model query: %d %+v", code, out)
 	}
 }
 

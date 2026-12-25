@@ -27,12 +27,13 @@ type compactWindowBook struct {
 }
 
 type compactWindowResponse struct {
-	OK        bool   `json:"ok,omitempty"`
-	Override  *int   `json:"override"`
-	Global    int    `json:"global"`
-	Supported bool   `json:"supported"`
-	Launcher  string `json:"launcher,omitempty"`
-	Model     string `json:"model,omitempty"`
+	OK             bool   `json:"ok,omitempty"`
+	Override       *int   `json:"override"`
+	Global         int    `json:"global"`
+	InheritsGlobal bool   `json:"inherits_global"`
+	Supported      bool   `json:"supported"`
+	Launcher       string `json:"launcher,omitempty"`
+	Model          string `json:"model,omitempty"`
 }
 
 func (c *Component) compactWindowsLocked(ctx context.Context) bool {
@@ -137,11 +138,12 @@ func (c *Component) InheritCompactWindowOverrides(ctx context.Context, fromSID, 
 // activeCompactTarget resolves the effective (launcher, model) for conversation sid on machine,
 // preferring explicit params when supplied and otherwise reading the conversation's active pick
 // (including logical switched segments), session row, managed launcher default, or main default.
+// Folded effort wire IDs (such as model_suffix channels) are canonicalized to their base model ID.
 func (c *Component) activeCompactTarget(ctx context.Context, machine, sid, paramLauncher, paramModel string) (string, string) {
 	launcher := strings.TrimSpace(paramLauncher)
 	model := strings.TrimSpace(paramModel)
 	if launcher != "" && model != "" {
-		return launcher, model
+		return launcher, c.canonicalCompactModel(ctx, launcher, model)
 	}
 	var (
 		pick    ModelPick
@@ -198,7 +200,46 @@ func (c *Component) activeCompactTarget(ctx context.Context, machine, sid, param
 			}
 		}
 	}
-	return launcher, model
+	return launcher, c.canonicalCompactModel(ctx, launcher, model)
+}
+
+func (c *Component) canonicalCompactModel(ctx context.Context, launcher, model string) string {
+	launcher = strings.TrimSpace(launcher)
+	model = strings.TrimSpace(model)
+	if launcher == "" || model == "" {
+		return model
+	}
+	d := c.execDeclStored(ctx)
+	spec, ok := d.specOfLauncher(launcher, model, "")
+	if !ok {
+		return model
+	}
+	v := d.Judge(spec, "")
+	if canonical := strings.TrimSpace(v.Spec.Model); canonical != "" {
+		return canonical
+	}
+	if strings.EqualFold(model, "default") {
+		return ""
+	}
+	return model
+}
+
+func execCanonicalModel(p map[string]any) string {
+	switch turn := p["exec"].(type) {
+	case proto.ExecTurn:
+		return strings.TrimSpace(turn.Spec.Model)
+	case *proto.ExecTurn:
+		if turn != nil {
+			return strings.TrimSpace(turn.Spec.Model)
+		}
+	case map[string]any:
+		if spec, ok := turn["spec"].(map[string]any); ok {
+			if m, ok := spec["model"].(string); ok {
+				return strings.TrimSpace(m)
+			}
+		}
+	}
+	return ""
 }
 
 // SupportsCompactWindowCap reports whether launcher on machine supports per-send main_compact_window
@@ -229,6 +270,20 @@ func (c *Component) SupportsCompactWindowCap(ctx context.Context, machine, sid, 
 	return c.LauncherAgent(WithUnhidden(ctx, launcher), execMachine, launcher) == "claude"
 }
 
+// ResolvedCompactWindow returns the explicit per-conversation compact-window override for
+// (machine, sid)'s active (launcher, model), or (0, false) when the conversation inherits
+// the global setting.
+func (c *Component) ResolvedCompactWindow(ctx context.Context, machine, sid string) (int, bool) {
+	if sid == "" {
+		return 0, false
+	}
+	launcher, model := c.activeCompactTarget(ctx, machine, sid, "", "")
+	if ov := c.CompactWindowOverride(ctx, sid, launcher, model); ov != nil {
+		return *ov, true
+	}
+	return 0, false
+}
+
 // PutMainCompactWindow is the single Hub resolution path for p["main_compact_window"].
 // It resolves any per-conversation override for the active (launcher, model) first, then falls back
 // to global for tracked conversations (main, leaders, public spaces), and always overwrites or
@@ -237,7 +292,10 @@ func (c *Component) PutMainCompactWindow(ctx context.Context, global int, machin
 	var override *int
 	if sid != "" {
 		pLauncher, _ := p["launcher"].(string)
-		pModel, _ := p["model"].(string)
+		pModel := execCanonicalModel(p)
+		if pModel == "" {
+			pModel, _ = p["model"].(string)
+		}
 		launcher, model := c.activeCompactTarget(ctx, machine, sid, pLauncher, pModel)
 		override = c.CompactWindowOverride(ctx, sid, launcher, model)
 	}
@@ -269,12 +327,14 @@ func (c *Component) compactWindowRoutes() {
 			return
 		}
 		launcher, model := c.activeCompactTarget(ctx, machine, id, qLauncher, qModel)
+		cfg := c.host.Settings(ctx)
 		apierr.WriteJSON(w, compactWindowResponse{
-			Override:  c.CompactWindowOverride(ctx, id, launcher, model),
-			Global:    c.host.Settings(ctx).MainCompactWindow(),
-			Supported: c.SupportsCompactWindowCap(ctx, machine, id, launcher),
-			Launcher:  launcher,
-			Model:     model,
+			Override:       c.CompactWindowOverride(ctx, id, launcher, model),
+			Global:         cfg.MainCompactWindow(),
+			InheritsGlobal: cfg.CompactTracked(machine, id),
+			Supported:      c.SupportsCompactWindowCap(ctx, machine, id, launcher),
+			Launcher:       launcher,
+			Model:          model,
 		})
 	})
 
@@ -334,13 +394,15 @@ func (c *Component) compactWindowRoutes() {
 			}
 			return
 		}
+		cfg := c.host.Settings(ctx)
 		apierr.WriteJSON(w, compactWindowResponse{
-			OK:        true,
-			Override:  c.CompactWindowOverride(ctx, id, launcher, model),
-			Global:    c.host.Settings(ctx).MainCompactWindow(),
-			Supported: supported,
-			Launcher:  launcher,
-			Model:     model,
+			OK:             true,
+			Override:       c.CompactWindowOverride(ctx, id, launcher, model),
+			Global:         cfg.MainCompactWindow(),
+			InheritsGlobal: cfg.CompactTracked(machine, id),
+			Supported:      supported,
+			Launcher:       launcher,
+			Model:          model,
 		})
 	})
 
@@ -381,13 +443,15 @@ func (c *Component) compactWindowRoutes() {
 			}
 			return
 		}
+		cfg := c.host.Settings(ctx)
 		apierr.WriteJSON(w, compactWindowResponse{
-			OK:        true,
-			Override:  nil,
-			Global:    c.host.Settings(ctx).MainCompactWindow(),
-			Supported: c.SupportsCompactWindowCap(ctx, machine, id, launcher),
-			Launcher:  launcher,
-			Model:     model,
+			OK:             true,
+			Override:       nil,
+			Global:         cfg.MainCompactWindow(),
+			InheritsGlobal: cfg.CompactTracked(machine, id),
+			Supported:      c.SupportsCompactWindowCap(ctx, machine, id, launcher),
+			Launcher:       launcher,
+			Model:          model,
 		})
 	})
 }

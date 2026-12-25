@@ -49,17 +49,31 @@ const TIER_TEXT: Record<ContextTier, string> = { ok: "text-ink", warn: "text-ora
 interface CompactWindowState {
   override: number | null;
   global: number;
+  inherits_global?: boolean;
   supported: boolean;
   launcher?: string;
   model?: string;
 }
 
-const COMPACT_WINDOW_PRESETS: readonly { key: string; value: number | null }[] = [
+interface CompactWindowPreset {
+  key: string;
+  value: number | null;
+  isDefault?: boolean;
+}
+
+const TRACKED_COMPACT_WINDOW_PRESETS: readonly CompactWindowPreset[] = [
   { key: "global", value: null },
   { key: "200000", value: 200_000 },
   { key: "400000", value: 400_000 },
   { key: "600000", value: 600_000 },
   { key: "0", value: 0 },
+];
+
+const ORDINARY_COMPACT_WINDOW_PRESETS: readonly CompactWindowPreset[] = [
+  { key: "200000", value: 200_000 },
+  { key: "400000", value: 400_000 },
+  { key: "600000", value: 600_000 },
+  { key: "0", value: null, isDefault: true },
 ];
 
 function isCompactWindowState(v: unknown): v is CompactWindowState {
@@ -779,6 +793,8 @@ export function SessionInsightsPopover({
             : "grid-cols-2",
       );
 
+  const inheritsGlobal = Boolean(compactWindow?.inherits_global);
+  const compactWindowPresets = inheritsGlobal ? TRACKED_COMPACT_WINDOW_PRESETS : ORDINARY_COMPACT_WINDOW_PRESETS;
   const showApplyGlobal = Boolean(
     showCompactWindow &&
     compactWindow &&
@@ -790,7 +806,8 @@ export function SessionInsightsPopover({
     showCompactWindow &&
     compactWindow &&
     compactWindow.override !== null &&
-    !COMPACT_WINDOW_PRESETS.some((p) => p.value === compactWindow.override),
+    !compactWindowPresets.some((p) => p.value === compactWindow.override) &&
+    (inheritsGlobal || compactWindow.override !== 0),
   );
   const compactWindowControl = showCompactWindow && compactWindow ? (
     <section
@@ -821,14 +838,16 @@ export function SessionInsightsPopover({
       </div>
       {compactWindowPlacement.override && (
         <div className="flex flex-wrap items-center gap-1 tabular-nums" role="group" aria-label={t("chat-sessioninsights.compact_window_label")} data-compact-window-presets>
-          {COMPACT_WINDOW_PRESETS.map((preset) => {
-            const active = compactWindow.override === preset.value;
-            const label = preset.value === null
-              ? t("chat-sessioninsights.compact_window_global")
-              : preset.value === 0
-                ? t("chat-sessioninsights.compact_window_launcher_default")
+          {compactWindowPresets.map((preset) => {
+            const active = preset.isDefault
+              ? compactWindow.override === null || compactWindow.override === 0
+              : compactWindow.override === preset.value;
+            const label = preset.isDefault || preset.value === 0
+              ? t("chat-sessioninsights.compact_window_launcher_default")
+              : preset.value === null
+                ? t("chat-sessioninsights.compact_window_global")
                 : formatTokens(preset.value);
-            const title = preset.value === null
+            const title = preset.value === null && !preset.isDefault
               ? t("chat-sessioninsights.compact_window_global_title", { value: compactWindowValueLabel(compactWindow.global) })
               : undefined;
             return compactWindowPlacement.override ? (
@@ -838,7 +857,7 @@ export function SessionInsightsPopover({
                 aria-pressed={active}
                 title={title}
                 disabled={compactWindowSaving}
-                onClick={() => void selectCompactWindow(preset.value)}
+                onClick={() => { if (!active) void selectCompactWindow(preset.value); }}
                 data-ui-placement={COMPACT_WINDOW_OVERRIDE}
                 data-compact-window-option={preset.key}
                 className={cx(

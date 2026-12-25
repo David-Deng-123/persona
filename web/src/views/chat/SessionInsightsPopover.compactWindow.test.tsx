@@ -132,13 +132,13 @@ describe("SessionInsightsPopover compact-window controls", () => {
   it("updates only the conversation endpoint on chip click and reveals 'Use for all chats' only when differing from global", async () => {
     mocks.api.mockImplementation(async (url: string, opts?: { method?: string; json?: Record<string, unknown> }) => {
       if (url.includes("/compact-window") && (!opts?.method || opts.method === "GET")) {
-        return { override: null, global: 400_000, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+        return { override: null, global: 400_000, inherits_global: true, supported: true, launcher: "gw", model: "claude-opus-4-6" };
       }
       if (url.includes("/compact-window") && opts?.method === "PUT") {
-        return { ok: true, override: opts.json?.override ?? null, global: 400_000, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+        return { ok: true, override: opts.json?.override ?? null, global: 400_000, inherits_global: true, supported: true, launcher: "gw", model: "claude-opus-4-6" };
       }
       if (url.includes("/compact-window") && opts?.method === "DELETE") {
-        return { ok: true, override: null, global: 400_000, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+        return { ok: true, override: null, global: 400_000, inherits_global: true, supported: true, launcher: "gw", model: "claude-opus-4-6" };
       }
       if (url === "/api/v1/assistant" && opts?.method === "PUT") {
         return { main_compact_window: opts.json?.main_compact_window };
@@ -217,10 +217,60 @@ describe("SessionInsightsPopover compact-window controls", () => {
     expect(btnGlobal.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("shows Launcher default as active (without a Global chip) on ordinary non-tracked assistant chats", async () => {
+    mocks.api.mockImplementation(async (url: string, opts?: { method?: string; json?: Record<string, unknown> }) => {
+      if (url.includes("/compact-window") && (!opts?.method || opts.method === "GET")) {
+        return { override: null, global: 400_000, inherits_global: false, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+      }
+      if (url.includes("/compact-window") && opts?.method === "PUT") {
+        return { ok: true, override: opts.json?.override ?? null, global: 400_000, inherits_global: false, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+      }
+      if (url.includes("/compact-window") && opts?.method === "DELETE") {
+        return { ok: true, override: null, global: 400_000, inherits_global: false, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+      }
+      return {};
+    });
+
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={assistantSession} assistant onClose={() => {}} />);
+    await flush();
+
+    const section = document.querySelector<HTMLElement>("[data-insights-compact-window]");
+    expect(section).not.toBeNull();
+    expect(section?.querySelector('[data-compact-window-option="global"]')).toBeNull();
+    const btnLauncher = section!.querySelector<HTMLButtonElement>('[data-compact-window-option="0"]')!;
+    expect(btnLauncher.getAttribute("aria-pressed")).toBe("true");
+    expect(section?.querySelector("[data-compact-window-apply-global]")).toBeNull();
+
+    // Selecting 600K stores an explicit override on this ordinary chat.
+    const btn600 = section!.querySelector<HTMLButtonElement>('[data-compact-window-option="600000"]')!;
+    await act(async () => {
+      btn600.click();
+    });
+    await flush();
+    expect(mocks.api).toHaveBeenCalledWith(
+      "/api/v1/assistant/conversations/s-chat/compact-window",
+      { method: "PUT", json: { machine_id: "m1", override: 600_000 } },
+    );
+    expect(btn600.getAttribute("aria-pressed")).toBe("true");
+    expect(section?.querySelector("[data-compact-window-apply-global]")).not.toBeNull();
+
+    // Clicking Launcher default clears the override via DELETE back to ordinary launcher-default behavior.
+    await act(async () => {
+      btnLauncher.click();
+    });
+    await flush();
+    expect(mocks.api).toHaveBeenCalledWith(
+      "/api/v1/assistant/conversations/s-chat/compact-window?machine_id=m1",
+      { method: "DELETE" },
+    );
+    expect(btnLauncher.getAttribute("aria-pressed")).toBe("true");
+    expect(section?.querySelector("[data-compact-window-apply-global]")).toBeNull();
+  });
+
   it("handles permission errors on 'Use for all chats' via toast without mutating global state", async () => {
     mocks.api.mockImplementation(async (url: string, opts?: { method?: string }) => {
       if (url.includes("/compact-window") && (!opts?.method || opts.method === "GET")) {
-        return { override: 200_000, global: 400_000, supported: true, launcher: "gw", model: "claude-opus-4-6" };
+        return { override: 200_000, global: 400_000, inherits_global: true, supported: true, launcher: "gw", model: "claude-opus-4-6" };
       }
       if (url === "/api/v1/assistant" && opts?.method === "PUT") {
         throw new Error("forbidden");
