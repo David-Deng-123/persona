@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projecttodo"
 	placementusage "github.com/nwverse/persona/server/internal/assistant/uiplacements/usage"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
@@ -1511,7 +1512,8 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			s.noteOwnerInstruction(ctx, p.SessionRef, p.Text, p.Source, p.ClientMsgID.String(), p.At)
 			s.noteOwnerAgentInput(p.SessionRef, p.Text, p.Source, p.ClientMsgID.String(), p.At)
 		}
-		s.UserSpokeMessage(autonomy.MarkIndirectCtx(ctx, p.Indirect || !p.CountsAsPersonInput()), p.SessionRef, p.Text, p.ClientMsgID.String(), p.CountsAsPersonInput())
+		spokeCtx := autonomy.MarkIndirectCtx(taskapp.OwnerSpokeContext(ctx, p.Sender), p.Indirect || !p.CountsAsPersonInput())
+		s.UserSpokeMessage(spokeCtx, p.SessionRef, p.Text, p.ClientMsgID.String(), p.CountsAsPersonInput())
 	case assistantwire.EventInputQueued: // the hub's report of a send the node answered queued, as the node's own (autonomy/taint)
 		s.InputQueued(ev.params)
 	case assistantwire.EventUserStopped:
