@@ -7992,7 +7992,7 @@ struct Composer: View, Equatable {
     private var glowsWhileReplying: Bool { glowEnabled && shellChat && status == .working }
     /// After /clear the pane runs a new session: the page follows it.
     var onCleared: ((SessionKey) -> Void)? = nil
-    /// Continue in a New Chat opened another Agent (`PromptCacheNote`, #18249): the page follows it.
+    /// Auto-resume or another composer action sent into a different target session: the page follows it.
     var onOpenSession: ((SessionKey) -> Void)? = nil
     /// The box got or lost the keyboard.
     var onFocus: ((Bool) -> Void)? = nil
@@ -8762,22 +8762,6 @@ struct Composer: View, Equatable {
             if allowAdvisory(.ultracodeLost), let s = session, showsUltracodeLost {
                 UltracodeLostNote(key: key, session: s)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            // An idle Agent whose prompt cache has most likely expired, with a large context (#18249): what the next
-            // message costs, and the cheaper ways on. Never the assistant's conversations (their cache is kept warm).
-            // Governed by `core/conversation.chrome` -> `core/conversation.prompt-cache-notice` (default hidden;
-            // shown only when explicitly pinned).
-            if let s = session, let cache = s.promptCache, s.assistant != true, !status.isActive, s.canSend,
-               s.archived != true, s.isSubagent != true,
-               PromptCacheNote.isAllowed(by: model.link(key.group)?.chromeShellPlacements.chrome) {
-                PromptCacheNote(key: key, cache: cache, modelID: s.model,
-                                compact: { model.sendNow(key, text: "/compact") },
-                                opened: { next in onOpenSession?(next) },
-                                catalog: { ids in
-                                    guard let api = model.api(key.group) else { throw CancellationError() }
-                                    return try await api.catalogPrices(ids)
-                                })
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // After an upstream refusal the session runs on a fallback model (#4489): which, and the way back.
             if showsAgyQuota, let s = session {

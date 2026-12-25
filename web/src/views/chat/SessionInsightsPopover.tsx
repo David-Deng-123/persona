@@ -14,11 +14,13 @@ import { useSessionInsightsLab } from "../../lib/session-insights-lab";
 import {
   buildSessionInsights,
   compactActionSupport,
+  dominantContextConsumer,
   formatHitRate,
   formatLatencyMs,
   unattributedContextTokens,
   type CompactDisabledReason,
   type ContextBreakdownKey,
+  type DominantContextConsumer,
   type SessionContextBreakdown,
 } from "../../lib/session-insights";
 import { hubHas, useStore } from "../../lib/store";
@@ -96,9 +98,11 @@ export interface SessionInsightsPopoverProps {
   anchor: RefObject<HTMLElement | null>;
   session: Session;
   items?: readonly Item[];
+  hasUnloadedHistory?: boolean;
   assistant?: boolean;
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
   compactBlocked?: boolean;
+  compactBusy?: boolean;
   onClose: () => void;
   onJumpToItem?: (id: string) => void;
   /** Optional overrides for tests. */
@@ -126,15 +130,23 @@ const COMPACT_DISABLED_REASON_KEYS: Record<CompactDisabledReason, string> = {
 };
 
 function topConsumerOptimizationHint(
-  key: OverviewKey,
-  compact: { supported: boolean; disabled: boolean },
+  consumer: DominantContextConsumer<OverviewKey>,
+  opts: { supported: boolean; disabled: boolean; assistant: boolean },
 ): string {
+  if (consumer.kind === "unattributed") {
+    return t("chat-sessioninsights.breakdown_hint_unattributed");
+  }
+  const { key } = consumer;
   if (key === "conversation" || key === "tool_outputs" || key === "turns_and_outputs") {
-    if (compact.supported && !compact.disabled) return t("chat-sessioninsights.breakdown_hint_compact_ready");
-    if (compact.supported) return t("chat-sessioninsights.breakdown_hint_compact_wait");
+    if (opts.supported && !opts.disabled) return t("chat-sessioninsights.breakdown_hint_compact_ready");
+    if (opts.supported) return t("chat-sessioninsights.breakdown_hint_compact_wait");
     return t("chat-sessioninsights.breakdown_hint_compact_unavailable");
   }
-  if (key === "tools_and_mcp") return t("chat-sessioninsights.breakdown_hint_inspect_tools");
+  if (key === "tools_and_mcp") {
+    return t(opts.assistant
+      ? "chat-sessioninsights.breakdown_hint_inspect_tools_assistant"
+      : "chat-sessioninsights.breakdown_hint_inspect_tools");
+  }
   if (key === "injections") return t("chat-sessioninsights.breakdown_hint_inspect_injections");
   return t("chat-sessioninsights.breakdown_hint_inspect_system");
 }
@@ -207,30 +219,40 @@ function StackedBreakdownBar({ breakdown, onSelect, lab, current = 0 }: {
   );
 }
 
-function BreakdownList({ breakdown, onSelect, lab, unattributedTokens = 0, compactSupported = false, compactDisabled = false }: {
+function BreakdownList({
+  breakdown,
+  onSelect,
+  lab,
+  unattributedTokens = 0,
+  compactSupported = false,
+  compactDisabled = false,
+  assistant = false,
+}: {
   breakdown: OverviewBreakdown;
   onSelect: (key: OverviewKey) => void;
   lab?: boolean;
   unattributedTokens?: number;
   compactSupported?: boolean;
   compactDisabled?: boolean;
+  assistant?: boolean;
 }) {
   const estimated = breakdown.source === "estimated";
-  const topConsumer = breakdown.partial ? null : breakdown.topConsumer;
+  const dominant = dominantContextConsumer(breakdown, unattributedTokens);
+  const isUnattributedTop = dominant?.kind === "unattributed";
   const formatCatTokens = (n: number) =>
     estimated ? t("chat-sessioninsights.breakdown_estimated_tokens", { tokens: formatTokens(n) }) : formatTokens(n);
   const unattributedShare = unattributedTokens > 0 && breakdown.totalTokens > 0
     ? (unattributedTokens / breakdown.totalTokens) * 100
     : null;
-  const optimizationHint = topConsumer && breakdown.totalTokens > 0
-    ? topConsumerOptimizationHint(topConsumer.key, { supported: compactSupported, disabled: compactDisabled })
+  const optimizationHint = dominant && breakdown.totalTokens > 0
+    ? topConsumerOptimizationHint(dominant, { supported: compactSupported, disabled: compactDisabled, assistant })
     : null;
 
   const rows = (
     <>
       {breakdown.segments.map((seg) => {
         const unavailable = Boolean(seg.unavailable);
-        const isTop = !unavailable && topConsumer?.key === seg.key;
+        const isTop = !unavailable && dominant?.kind === "category" && dominant.key === seg.key;
         const dot = (
           <span
             aria-hidden
@@ -299,7 +321,9 @@ function BreakdownList({ breakdown, onSelect, lab, unattributedTokens = 0, compa
           {lab ? (
             <>
               <span aria-hidden className="size-2 shrink-0 rounded-full bg-ink-3" />
-              <span className="min-w-0 flex-1 truncate text-ink-3">{t("chat-sessioninsights.breakdown_unattributed")}</span>
+              <span className={cx("min-w-0 flex-1 truncate", isUnattributedTop ? "font-medium text-ink" : "text-ink-3")}>
+                {t("chat-sessioninsights.breakdown_unattributed")}
+              </span>
               <span className="shrink-0 font-medium text-ink-2">{formatTokens(unattributedTokens)}</span>
               {unattributedShare !== null && (
                 <span className="w-9 shrink-0 text-right text-ink-3">{formatShare(unattributedShare)}</span>
@@ -310,7 +334,9 @@ function BreakdownList({ breakdown, onSelect, lab, unattributedTokens = 0, compa
             <>
               <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ink-3">
                 <span aria-hidden className="size-2 shrink-0 rounded-full bg-ink-3" />
-                <span className="truncate">{t("chat-sessioninsights.breakdown_unattributed")}</span>
+                <span className={cx("truncate", isUnattributedTop && "font-medium text-ink")}>
+                  {t("chat-sessioninsights.breakdown_unattributed")}
+                </span>
               </span>
               <span className="shrink-0 text-ink-2">
                 <span className="font-medium">{formatTokens(unattributedTokens)}</span>
@@ -392,9 +418,13 @@ function BreakdownList({ breakdown, onSelect, lab, unattributedTokens = 0, compa
     </>
   );
 
-  const topConsumerRow = topConsumer && breakdown.totalTokens > 0 && (
+  const dominantKey = dominant ? (dominant.kind === "unattributed" ? "unattributed" : dominant.key) : null;
+  const dominantLabel = dominant
+    ? (dominant.kind === "unattributed" ? t("chat-sessioninsights.breakdown_unattributed") : overviewLabel(dominant.key))
+    : null;
+  const topConsumerRow = dominant && dominantKey && dominantLabel && breakdown.totalTokens > 0 && (
     <div
-      data-breakdown-top-consumer={topConsumer.key}
+      data-breakdown-top-consumer={dominantKey}
       className={cx(
         "flex flex-col gap-1 border-t border-line text-submeta",
         lab ? "mt-1 px-2 pt-2 text-ink-3" : "mt-1.5 pt-1.5 text-ink-2",
@@ -403,19 +433,19 @@ function BreakdownList({ breakdown, onSelect, lab, unattributedTokens = 0, compa
       <div className="flex items-center gap-1.5">
         <span
           aria-hidden
-          className="size-2 shrink-0 rounded-full"
-          style={{ backgroundColor: inspectorColor(topConsumer.key) }}
+          className={cx("size-2 shrink-0 rounded-full", dominant.kind === "unattributed" && "bg-ink-3")}
+          style={dominant.kind === "category" ? { backgroundColor: inspectorColor(dominant.key) } : undefined}
         />
         <span className={cx("min-w-0", lab && "truncate")}>
           {t("chat-sessioninsights.breakdown_top_consumer", {
-            category: overviewLabel(topConsumer.key),
-            percent: Math.round(topConsumer.usedShare),
+            category: dominantLabel,
+            percent: Math.round(dominant.usedShare),
           })}
         </span>
       </div>
       {optimizationHint && (
         <p
-          data-breakdown-optimization-hint={topConsumer.key}
+          data-breakdown-optimization-hint={dominantKey}
           className="pl-3.5 text-submeta leading-relaxed text-ink-3"
         >
           {optimizationHint}
@@ -464,15 +494,18 @@ export function SessionInsightsPopover({
   anchor,
   session,
   items = EMPTY_ITEMS,
+  hasUnloadedHistory = false,
   assistant,
   onCompact,
   compactBlocked,
+  compactBusy,
   onClose,
   onJumpToItem,
   rateHistory,
   breakdown,
   ttftMs,
 }: SessionInsightsPopoverProps) {
+  const isAssistant = Boolean(assistant ?? session.assistant);
   const lab = useSessionInsightsLab();
   const cardRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -482,7 +515,6 @@ export function SessionInsightsPopover({
   const [response, setResponse] = useState<{ path: string; detail?: ContextDetail }>();
   const detail = response?.path === path ? response.detail : undefined;
   const expanded = selected !== null;
-  const isAssistant = Boolean(assistant ?? session.assistant);
   const compactWindowBase = isAssistant && session.session_id
     ? `/api/v1/assistant/conversations/${encodeURIComponent(session.session_id)}/compact-window`
     : "";
@@ -547,10 +579,11 @@ export function SessionInsightsPopover({
       assistant,
       hubSupportsAssistantCompact,
       hasSendCompact: Boolean(onCompact),
+      busy: compactBusy,
       blocked: compactBlocked,
       routed,
     }),
-    [session, assistant, hubSupportsAssistantCompact, onCompact, compactBlocked, routed],
+    [session, assistant, hubSupportsAssistantCompact, onCompact, compactBusy, compactBlocked, routed],
   );
 
   const openCategory = (key: OverviewKey) => setSelected(inspectorKey(key, split));
@@ -679,7 +712,7 @@ export function SessionInsightsPopover({
   };
 
   const hitText = tokens ? formatHitRate(tokens.cacheHitRate) : null;
-  const compactBusy = compact.running || compactingNow;
+  const compactRunning = compact.running || compactingNow;
   const hasContextSection = Boolean(current || normalizedBreakdown);
   const hasBody = Boolean(hasContextSection || showCompactWindow || tokens || performance);
   const turnRates = performance?.rateSource === "turn";
@@ -696,7 +729,7 @@ export function SessionInsightsPopover({
       }
     : { left: 0, top: 0, width: POPOVER_WIDTH, maxHeight: POPOVER_MAX_HEIGHT, visibility: "hidden" };
 
-  const compactLabel = compactBusy ? t("chat-sessioninsights.compacting") : t("chat-sessioninsights.compact_action");
+  const compactLabel = compactRunning ? t("chat-sessioninsights.compacting") : t("chat-sessioninsights.compact_action");
   const compactTitle = compactDisabledReasonText ?? (compact.mode === "agent" ? `${compactLabel} (/compact)` : compactLabel);
   const compactButton = compact.supported ? (
     <button
@@ -994,6 +1027,7 @@ export function SessionInsightsPopover({
                     unattributedTokens={showStackedBar ? unattributedTokens : 0}
                     compactSupported={compact.supported}
                     compactDisabled={compactDisabled}
+                    assistant={isAssistant}
                     lab
                   />
                 )}
@@ -1039,6 +1073,7 @@ export function SessionInsightsPopover({
                     unattributedTokens={showStackedBar ? unattributedTokens : 0}
                     compactSupported={compact.supported}
                     compactDisabled={compactDisabled}
+                    assistant={isAssistant}
                   />
                 )}
               </section>
@@ -1061,7 +1096,7 @@ export function SessionInsightsPopover({
                     </span>
                   </span>
                   <span className="text-submeta font-normal text-ink-3" data-insights-tokens-scope>
-                    {t("chat-sessioninsights.tokens_scope_hint")}
+                    {t(hasUnloadedHistory ? "chat-sessioninsights.tokens_scope_hint_partial" : "chat-sessioninsights.tokens_scope_hint")}
                   </span>
                 </span>
               }>
