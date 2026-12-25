@@ -3,13 +3,27 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import {
+  uIPlacementID,
+  uIPlacementManagerID,
+  uIPlacementRegionID,
+  uIPlacementRevision,
+  uIPlacementScope,
+} from "../../lib/ui-placements-wire";
 import type { Session } from "../../lib/types";
+import {
+  COMPACT_WINDOW_APPLY_GLOBAL,
+  COMPACT_WINDOW_OVERRIDE,
+  COMPACT_WINDOW_REGION,
+} from "./compact-window-placements";
 import { SessionInsightsPopover } from "./SessionInsightsPopover";
 
 const mocks = vi.hoisted(() => ({
   features: [] as string[],
   api: vi.fn(),
   toast: vi.fn(),
+  placements: undefined as PublicPlacements | undefined,
 }));
 
 vi.mock("../../lib/store", async (importOriginal) => {
@@ -20,6 +34,11 @@ vi.mock("../../lib/store", async (importOriginal) => {
   };
 });
 
+vi.mock("../../lib/ui-placements-client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ui-placements-client")>(),
+  usePublicUIPlacements: () => mocks.placements,
+}));
+
 vi.mock("../../lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/api")>(),
   api: (...args: unknown[]) => mocks.api(...args),
@@ -29,6 +48,29 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../ui/atoms")>(),
   toast: (...args: unknown[]) => mocks.toast(...args),
 }));
+
+function enabledCompactWindowPlacements(applyGlobal = true): PublicPlacements {
+  const bucket = {
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(COMPACT_WINDOW_REGION),
+    entries: [
+      { id: uIPlacementID(COMPACT_WINDOW_OVERRIDE), binding: { hosts: ["web"] }, visibility: "pinned" as const },
+      { id: uIPlacementID(COMPACT_WINDOW_APPLY_GLOBAL), binding: { hosts: ["web"] }, visibility: applyGlobal ? ("pinned" as const) : ("hidden" as const) },
+    ],
+  };
+  return {
+    layout: {
+      owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("assistant") },
+      revision: uIPlacementRevision("r1"),
+      baseline: [bucket],
+      overrides: [],
+    },
+    recommendation: {
+      digest: "test",
+      baseline: [bucket],
+    },
+  };
+}
 
 const assistantSession: Session = {
   machine_id: "m1",
@@ -55,6 +97,7 @@ beforeEach(() => {
   mocks.features = [];
   mocks.api.mockReset().mockResolvedValue({});
   mocks.toast.mockReset();
+  mocks.placements = enabledCompactWindowPlacements(true);
 });
 
 afterEach(async () => {
@@ -78,6 +121,14 @@ async function flush() {
 }
 
 describe("SessionInsightsPopover compact-window controls", () => {
+  it("stays hidden by default when the UI placement is absent or hidden", async () => {
+    mocks.placements = undefined;
+    await mount(<SessionInsightsPopover anchor={{ current: host }} session={assistantSession} assistant onClose={() => {}} />);
+    await flush();
+    expect(document.querySelector("[data-insights-compact-window]")).toBeNull();
+    expect(mocks.api).not.toHaveBeenCalledWith(expect.stringContaining("/compact-window"), expect.anything());
+  });
+
   it("updates only the conversation endpoint on chip click and reveals 'Use for all chats' only when differing from global", async () => {
     mocks.api.mockImplementation(async (url: string, opts?: { method?: string; json?: Record<string, unknown> }) => {
       if (url.includes("/compact-window") && (!opts?.method || opts.method === "GET")) {

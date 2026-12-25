@@ -22,12 +22,15 @@ import {
   type SessionContextBreakdown,
 } from "../../lib/session-insights";
 import { hubHas, useStore } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import type { UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import { formatRate, type RateHistory } from "../../lib/token-rate";
 import { formatTokens } from "../../lib/tokens";
 import type { ContextBreakdown, Item, Session } from "../../lib/types";
 import { workDuration } from "../../lib/work-groups";
 import { cx, EASE, toast } from "../../ui/atoms";
 import { buildContextInspector, type ContextDetail, type InspectorBucketKey, type InspectorBreakdown } from "../../lib/context-inspector";
+import { COMPACT_WINDOW_APPLY_GLOBAL, COMPACT_WINDOW_OVERRIDE, projectCompactWindow } from "./compact-window-placements";
 import { ContextInspector, formatShare, inspectorColor, inspectorLabel } from "./ContextInspector";
 import { modelLabel } from "../../lib/session-models";
 import { ContextUsageBar } from "../../ui/ContextUsageBar";
@@ -474,8 +477,16 @@ export function SessionInsightsPopover({
   const compactWindowKey = `${compactWindowPath}\n${session.launcher ?? ""}\n${session.model ?? ""}\n${session.model_pick?.launcher ?? ""}\n${session.model_pick?.model ?? ""}`;
   const [compactWindowResp, setCompactWindowResp] = useState<{ key: string; state?: CompactWindowState }>();
   const [compactWindowSaving, setCompactWindowSaving] = useState(false);
+  const [compactingNow, setCompactingNow] = useState(false);
+  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const compactWindowFormFactor: UIPlacementFormFactor = (place?.width ?? POPOVER_WIDTH) < NARROW_WIDTH ? "compact" : "regular";
+  const compactWindowPlacement = useMemo(
+    () => projectCompactWindow(publicPlacements, compactWindowFormFactor),
+    [publicPlacements, compactWindowFormFactor],
+  );
   const compactWindow = compactWindowResp?.key === compactWindowKey ? compactWindowResp.state : undefined;
-  const showCompactWindow = Boolean(isAssistant && compactWindow?.supported);
+  const showCompactWindow = Boolean(isAssistant && compactWindowPlacement.override && compactWindow?.supported);
   useEffect(() => {
     const controller = new AbortController();
     void api<ContextDetail>(path, { signal: controller.signal }).then(
@@ -485,7 +496,7 @@ export function SessionInsightsPopover({
     return () => controller.abort();
   }, [path]);
   useEffect(() => {
-    if (!compactWindowPath) return;
+    if (!compactWindowPath || !compactWindowPlacement.override) return;
     const controller = new AbortController();
     void api<unknown>(compactWindowPath, { signal: controller.signal }).then(
       (res) => {
@@ -500,9 +511,7 @@ export function SessionInsightsPopover({
       },
     );
     return () => controller.abort();
-  }, [compactWindowPath, compactWindowKey]);
-  const [compactingNow, setCompactingNow] = useState(false);
-  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
+  }, [compactWindowPath, compactWindowKey, compactWindowPlacement.override]);
 
   const hubSupportsAssistantCompact = useStore((s) => hubHas(s.features, COMPACT_FEATURE));
   const routed = useFeed((s) => Boolean(s.routes[session.session_id]));
@@ -797,11 +806,12 @@ export function SessionInsightsPopover({
             </span>
           )}
         </span>
-        {showApplyGlobal && (
+        {compactWindowPlacement.applyGlobal && showApplyGlobal && (
           <button
             type="button"
             disabled={compactWindowSaving}
             onClick={() => void applyCompactWindowGlobal()}
+            data-ui-placement={COMPACT_WINDOW_APPLY_GLOBAL}
             data-compact-window-apply-global
             className="shrink-0 rounded-chip px-1.5 py-0.5 text-submeta font-medium text-accent transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -809,38 +819,41 @@ export function SessionInsightsPopover({
           </button>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-1 tabular-nums" role="group" aria-label={t("chat-sessioninsights.compact_window_label")} data-compact-window-presets>
-        {COMPACT_WINDOW_PRESETS.map((preset) => {
-          const active = compactWindow.override === preset.value;
-          const label = preset.value === null
-            ? t("chat-sessioninsights.compact_window_global")
-            : preset.value === 0
-              ? t("chat-sessioninsights.compact_window_launcher_default")
-              : formatTokens(preset.value);
-          const title = preset.value === null
-            ? t("chat-sessioninsights.compact_window_global_title", { value: compactWindowValueLabel(compactWindow.global) })
-            : undefined;
-          return (
-            <button
-              key={preset.key}
-              type="button"
-              aria-pressed={active}
-              title={title}
-              disabled={compactWindowSaving}
-              onClick={() => void selectCompactWindow(preset.value)}
-              data-compact-window-option={preset.key}
-              className={cx(
-                "rounded-chip border px-2 py-0.5 text-submeta transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                active
-                  ? "border-line-strong bg-surface font-medium text-ink"
-                  : "border-line bg-inset text-ink-3 hover:bg-hover hover:text-ink",
-              )}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
+      {compactWindowPlacement.override && (
+        <div className="flex flex-wrap items-center gap-1 tabular-nums" role="group" aria-label={t("chat-sessioninsights.compact_window_label")} data-compact-window-presets>
+          {COMPACT_WINDOW_PRESETS.map((preset) => {
+            const active = compactWindow.override === preset.value;
+            const label = preset.value === null
+              ? t("chat-sessioninsights.compact_window_global")
+              : preset.value === 0
+                ? t("chat-sessioninsights.compact_window_launcher_default")
+                : formatTokens(preset.value);
+            const title = preset.value === null
+              ? t("chat-sessioninsights.compact_window_global_title", { value: compactWindowValueLabel(compactWindow.global) })
+              : undefined;
+            return compactWindowPlacement.override ? (
+              <button
+                key={preset.key}
+                type="button"
+                aria-pressed={active}
+                title={title}
+                disabled={compactWindowSaving}
+                onClick={() => void selectCompactWindow(preset.value)}
+                data-ui-placement={COMPACT_WINDOW_OVERRIDE}
+                data-compact-window-option={preset.key}
+                className={cx(
+                  "rounded-chip border px-2 py-0.5 text-submeta transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  active
+                    ? "border-line-strong bg-surface font-medium text-ink"
+                    : "border-line bg-inset text-ink-3 hover:bg-hover hover:text-ink",
+                )}
+              >
+                {label}
+              </button>
+            ) : null;
+          })}
+        </div>
+      )}
       <p className="text-submeta leading-relaxed text-ink-3" data-compact-window-hint>
         {t("chat-sessioninsights.compact_window_hint")}
       </p>
