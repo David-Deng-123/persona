@@ -1,7 +1,7 @@
 import AVFoundation
 
 extension VideoPrep {
-    static var compressionError: APIError {
+    nonisolated static var compressionError: APIError {
         APIError(status: 0, message: String(localized: "This video can't be compressed"))
     }
 
