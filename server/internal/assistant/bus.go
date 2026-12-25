@@ -1345,6 +1345,14 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				defer func() { raw, _ := reply.(json.RawMessage); finish(raw, requestErr) }()
 			}
 			if p.Method == assistantwire.DeviceSessionRewind && pre.Value(logicalhistory.RewindInnerKey{}) == nil {
+				var of struct {
+					Session string `json:"session_id"`
+				}
+				_ = json.Unmarshal(p.Params, &of)
+				if s.refused(pre, machine, of.Session) { // the owner's edited message goes in before what waited,
+					s.userSpoke(of.Session) // also when the node lists the rewound conversation before it answers
+					defer s.userSpoke(of.Session)
+				}
 				out, err := s.logicalHistory().Rewind(pre, machine, p)
 				return out, entryDeadline(pre, err)
 			}

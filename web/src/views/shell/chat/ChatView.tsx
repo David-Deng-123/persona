@@ -202,7 +202,7 @@ import { openExpanded } from "../../chat/expanded";
 import { containsInput } from "../../../lib/user-input-entry";
 import type { IndexedJump } from "../../chat/ChatNavRail";
 import { useChatScrollbar } from "../../chat/useChatScrollbar";
-import { ChatLineView, closedRecap, closeRecap, dismissedError, dismissError, ErrorBanner, errorKey, OpenRecapLine } from "../../chat/Lines";
+import { ChatLineView, closedRecap, closeRecap, dismissedError, dismissError, ErrorBanner, errorKey, OpenRecapLine, RefusalUpdatesPausedLine } from "../../chat/Lines";
 import { ItemsLoadErrorHint, ItemsLoadErrorNotice } from "../../chat/ItemsLoadErrorNotice";
 import { DeliveryStatusRow } from "../../chat/DeliveryStatusRow";
 import { useTranscript } from "../../chat/useTranscript";
@@ -5992,7 +5992,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               canPick={!readOnlySession && !archivedHere && !session.guest} onDismiss={dismissBanner}
             />
           </Suspense>
-        ) : bannerError && (
+        ) : bannerError ? (
           <ErrorBanner
             key={errorKey(bannerError)}
             line={bannerError}
@@ -6008,8 +6008,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             compactingToResend={compactingToResend || (isAssistant && compacting)}
             refused={{ itemId: bannerError.item.id, items: live.items, open: openRewindAt }}
             onDismiss={dismissBanner}
+            pausedUpdates={session?.assistant && session.updates_paused && !detached && !viewingHistory
+              ? { session, canEdit: !readOnlySession && !archivedHere && !session.guest, offline: Boolean(offline) }
+              : null}
           />
-        )}
+        ) : session?.assistant && session.updates_paused && !detached && !viewingHistory ? (
+          <Suspense fallback={null}>
+            <RefusalUpdatesPausedLine
+              session={session}
+              canEdit={!readOnlySession && !archivedHere && !session.guest}
+              offline={Boolean(offline)}
+            />
+          </Suspense>
+        ) : null}
         {/* a logical conversation's input that has not gone in (#17431), or a kept message waiting on running background
             tasks: never an idle chat that swallowed a message */}
         {!detached && !viewingHistory && keptUndelivered.some((m) => m.reason || (m.state === "waiting" && !m.computer && m.blocker === "background_tasks")) && (
