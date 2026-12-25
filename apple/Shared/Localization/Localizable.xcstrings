@@ -46246,6 +46246,28 @@
         }
       }
     },
+    "Conversation Banners": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation Banners"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話バナー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话提示条"
+          }
+        }
+      }
+    },
     "Conversation Layout": {
       "extractionState": "manual",
       "localizations": {
@@ -73963,6 +73985,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能恢复会话"
+          }
+        }
+      }
+    },
+    "Couldn't send the message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't send the message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージを送信できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息未能发送"
           }
         }
       }
@@ -247838,6 +247883,29 @@
         }
       }
     },
+    "The session resumed, but isn't ready to take messages yet. Try sending again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The session resumed, but isn't ready to take messages yet. Try sending again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セッションは再開されましたが、まだメッセージを受け取れる状態ではありません。もう一度送信してみてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已恢复，但暂时还不能接收消息，请再试一次。"
+          }
+        }
+      }
+    },
     "The settings below take effect only after you allow Persona to send notifications in Settings.": {
       "localizations": {
         "en": {
@@ -336370,6 +336438,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "覆盖所有已置顶对话与进行中的方向。每条说明仅作用于对应对话及它新发起的任务。"
+          }
+        }
+      }
+    },
+    "Prompt Cache Expiry Notice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt Cache Expiry Notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロンプトキャッシュ期限切れ通知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存过期提示"
           }
         }
       }
