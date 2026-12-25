@@ -1,6 +1,7 @@
 package maincompact
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -62,10 +63,47 @@ func ModelKey(launcher, model string) string {
 }
 
 // ConversationOverrides holds per-model compact-window overrides for one conversation.
+// Its fields stay unexported to satisfy the application-layer domain rule while serializing
+// to the canonical JSON representation in assistant.compact_window_overrides.
 type ConversationOverrides struct {
+	machineID string
+	models    map[string]int
+	at        time.Time
+}
+
+type conversationOverridesWire struct {
 	MachineID string         `json:"machine_id,omitempty"`
 	Models    map[string]int `json:"models,omitempty"`
 	At        time.Time      `json:"at"`
+}
+
+func (o ConversationOverrides) MarshalJSON() ([]byte, error) {
+	return json.Marshal(conversationOverridesWire{
+		MachineID: o.machineID,
+		Models:    o.models,
+		At:        o.at,
+	})
+}
+
+func (o *ConversationOverrides) UnmarshalJSON(data []byte) error {
+	var w conversationOverridesWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	o.machineID = w.MachineID
+	o.models = w.Models
+	o.at = w.At
+	return nil
+}
+
+// WindowFor returns the stored override for (launcher, model) and whether it exists and is valid.
+func (o ConversationOverrides) WindowFor(launcher, model string) (int, bool) {
+	key := ModelKey(launcher, model)
+	if key == "" {
+		return 0, false
+	}
+	v, ok := o.models[key]
+	return v, ok && ValidWindow(v)
 }
 
 // ResolveWindow computes the authoritative main_compact_window value to send to a node.
@@ -111,7 +149,7 @@ func LookupOverride(book map[string]ConversationOverrides, sid, launcher, model 
 	if !ok {
 		return nil
 	}
-	v, ok := entry.Models[key]
+	v, ok := entry.models[key]
 	if !ok || !ValidWindow(v) {
 		return nil
 	}
@@ -144,36 +182,36 @@ func SetOverride(
 		if !hadConv {
 			return book, false, nil
 		}
-		if _, hadKey := cur.Models[key]; !hadKey {
+		if _, hadKey := cur.models[key]; !hadKey {
 			return book, false, nil
 		}
 		next = cloneBook(book)
 		entry := next[sid]
-		delete(entry.Models, key)
-		if len(entry.Models) == 0 {
+		delete(entry.models, key)
+		if len(entry.models) == 0 {
 			delete(next, sid)
 		} else {
-			entry.At = now
+			entry.at = now
 			next[sid] = entry
 		}
 		return next, true, nil
 	}
 	if hadConv {
-		if prev, ok := cur.Models[key]; ok && prev == *window && (machine == "" || cur.MachineID == machine) {
+		if prev, ok := cur.models[key]; ok && prev == *window && (machine == "" || cur.machineID == machine) {
 			return book, false, nil
 		}
 	}
 	next = cloneBook(book)
 	entry := next[sid]
-	if entry.Models == nil {
-		entry.Models = map[string]int{}
+	if entry.models == nil {
+		entry.models = map[string]int{}
 	}
-	entry.Models[key] = *window
+	entry.models[key] = *window
 	if machine != "" {
-		entry.MachineID = machine
+		entry.machineID = machine
 	}
-	entry.At = now
-	trimConversationModels(entry.Models, key)
+	entry.at = now
+	trimConversationModels(entry.models, key)
 	next[sid] = entry
 	evictOverrides(next, sid, protectID)
 	return next, true, nil
@@ -191,11 +229,11 @@ func InheritOverrides(
 		return book, false
 	}
 	src, ok := book[fromSID]
-	if !ok || len(src.Models) == 0 {
+	if !ok || len(src.models) == 0 {
 		return book, false
 	}
 	valid := map[string]int{}
-	for k, v := range src.Models {
+	for k, v := range src.models {
 		if k != "" && ValidWindow(v) {
 			valid[k] = v
 		}
@@ -205,12 +243,12 @@ func InheritOverrides(
 	}
 	next = cloneBook(book)
 	dst := next[toSID]
-	if dst.Models == nil {
-		dst.Models = map[string]int{}
+	if dst.models == nil {
+		dst.models = map[string]int{}
 	}
 	for k, v := range valid {
-		if _, exists := dst.Models[k]; !exists {
-			dst.Models[k] = v
+		if _, exists := dst.models[k]; !exists {
+			dst.models[k] = v
 			changed = true
 		}
 	}
@@ -218,12 +256,12 @@ func InheritOverrides(
 		return book, false
 	}
 	if toMachine != "" {
-		dst.MachineID = toMachine
-	} else if dst.MachineID == "" {
-		dst.MachineID = src.MachineID
+		dst.machineID = toMachine
+	} else if dst.machineID == "" {
+		dst.machineID = src.machineID
 	}
-	dst.At = now
-	trimConversationModels(dst.Models, "")
+	dst.at = now
+	trimConversationModels(dst.models, "")
 	next[toSID] = dst
 	evictOverrides(next, toSID, protectID)
 	return next, true
@@ -233,9 +271,9 @@ func cloneBook(book map[string]ConversationOverrides) map[string]ConversationOve
 	out := make(map[string]ConversationOverrides, len(book))
 	for k, v := range book {
 		out[k] = ConversationOverrides{
-			MachineID: v.MachineID,
-			Models:    maps.Clone(v.Models),
-			At:        v.At,
+			machineID: v.machineID,
+			models:    maps.Clone(v.models),
+			at:        v.at,
 		}
 	}
 	return out
@@ -264,7 +302,7 @@ func evictOverrides(book map[string]ConversationOverrides, kept, protectID strin
 			if id == kept || id == protectID {
 				continue
 			}
-			if oldest == "" || entry.At.Before(book[oldest].At) || (entry.At.Equal(book[oldest].At) && id < oldest) {
+			if oldest == "" || entry.at.Before(book[oldest].at) || (entry.at.Equal(book[oldest].at) && id < oldest) {
 				oldest = id
 			}
 		}

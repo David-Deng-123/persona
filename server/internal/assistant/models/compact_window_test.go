@@ -274,8 +274,11 @@ func TestCompactWindowSegmentSwitchAndHandoffInheritance(t *testing.T) {
 	if _, err := s.host.Store().Setting(ctx, maincompact.OverridesSettingKey, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored["main-2"].Models["gw:m1"] != 200_000 || stored["main-2"].Models["codex-gw:gpt"] != 600_000 {
-		t.Fatalf("persisted store entry for main-2 = %+v", stored["main-2"])
+	if w1, ok1 := stored["main-2"].WindowFor("gw", "m1"); !ok1 || w1 != 200_000 {
+		t.Fatalf("persisted store entry for main-2 gw:m1 = %d (%v), want 200000", w1, ok1)
+	}
+	if w2, ok2 := stored["main-2"].WindowFor("codex-gw", "gpt"); !ok2 || w2 != 600_000 {
+		t.Fatalf("persisted store entry for main-2 codex-gw:gpt = %d (%v), want 600000", w2, ok2)
 	}
 }
 
