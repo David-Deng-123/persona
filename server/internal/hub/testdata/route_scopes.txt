@@ -84,6 +84,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/assistant/autonomy/grants/{id}
 -                    DELETE /api/v1/assistant/conversations/{id}
 -                    DELETE /api/v1/assistant/conversations/{id}/always/{hash}
+-                    DELETE /api/v1/assistant/conversations/{id}/compact-window
 -                    DELETE /api/v1/assistant/conversations/{id}/model
 -                    DELETE /api/v1/assistant/conversations/{id}/pin
 -                    DELETE /api/v1/assistant/conversations/{id}/undelivered/{msg}
@@ -288,6 +289,7 @@ assistant.ask        GET /api/v1/assistant/capabilities
 -                    GET /api/v1/assistant/conversation-switches/{batch}
 -                    GET /api/v1/assistant/conversations/{id}/always
 spaces               GET /api/v1/assistant/conversations/{id}/categories
+-                    GET /api/v1/assistant/conversations/{id}/compact-window
 -                    GET /api/v1/assistant/conversations/{id}/delete-preview
 assistant.ask        GET /api/v1/assistant/conversations/{id}/feed
 -                    GET /api/v1/assistant/conversations/{id}/model/last-good
@@ -1539,6 +1541,7 @@ todos.write          POST /api/v1/todos/{id}/workspace-naming/preview
 -                    PUT /api/v1/assistant/collaboration-roles
 -                    PUT /api/v1/assistant/conversation-groups
 spaces               PUT /api/v1/assistant/conversations/{id}/categories
+-                    PUT /api/v1/assistant/conversations/{id}/compact-window
 -                    PUT /api/v1/assistant/conversations/{id}/group
 -                    PUT /api/v1/assistant/conversations/{id}/model
 -                    PUT /api/v1/assistant/conversations/{id}/placement

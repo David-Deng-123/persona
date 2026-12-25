@@ -1319,7 +1319,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		id, _ := p["session_id"].(string)
 		cfg := s.settings(ctx)
 		role := s.compactRole(ctx, cfg, device, id)
-		putMainCompactWindow(cfg, p, role != "" || s.supervisionRoleOf(ctx, id).IsLeader())
+		putMainCompactWindow(ctx, s, cfg, device, id, p, role != "" || s.supervisionRoleOf(ctx, id).IsLeader())
 		// The manager alone attests the leader role; overwrite any caller-supplied value so a
 		// non-leader conversation cannot open the node's leader idle-compaction gate.
 		if role == "leader" {
