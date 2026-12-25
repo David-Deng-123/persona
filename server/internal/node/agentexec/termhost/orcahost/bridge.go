@@ -103,6 +103,8 @@ type BridgeLocal interface {
 	KeepBotQuestions([]orcawire.BotQuestion)
 	PublishChats(map[string]string)
 	PublishBotHomes(*BotHomes)
+	// BotsChanged tells the manager that what BotRoster answers changed.
+	BotsChanged()
 	Preview(string) string
 	Images([]proto.Image) ([]string, error)
 	Pictures(paths []string) []proto.Image
@@ -171,6 +173,7 @@ type Bridge struct {
 	openRevs map[string]map[string]int64
 
 	bots orcaBotsState
+	told botsTold // what the manager was told of the bots (roster.go)
 }
 
 // orcaHead is what the bridge knows of one Orca session beyond its worktree.ps row.
@@ -370,6 +373,7 @@ func (b *Bridge) refresh(ctx context.Context) {
 		}
 	}
 	b.prompts(ctx, waiting)
+	b.tellBots(chats, orcaOf)
 	b.botsTick(ctx, chats, orcaOf, closed)
 }
 
@@ -565,9 +569,16 @@ func AgentFields(row *orcawire.SessionRow, agent, provider string) {
 		if provider != "" {
 			row.CodexThread = provider
 		}
-	default:
-		row.AgentLabel = firstOf(orcaAgentNames[agent], agent)
 	}
+	row.AgentLabel = agentLabel(agent)
+}
+
+// agentLabel is a provider's name for one the apps do not know by its id; "" for Claude Code and Codex.
+func agentLabel(agent string) string {
+	if agent == "claude" || agent == "codex" {
+		return ""
+	}
+	return firstOf(orcaAgentNames[agent], agent)
 }
 
 // orcaRow is the runtime.sessions row of a chat open in Orca (docs/integrations/runtimes.md), e its entry in the book.

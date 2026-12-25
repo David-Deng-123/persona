@@ -47,6 +47,8 @@ type orcaBridgeState struct {
 	// instance is the runtime.hello instance of the bridge's current connection ("" between connections): the update
 	// inventory tells the built-in bridge from any other runtime by it (orcaBridgeInstance).
 	instance string
+	// roster answers agentbot.roster, with or without a bridge; it has its own lock.
+	roster orcahost.BotRoster
 }
 
 // orcaBridgeInstance is the hello instance of the built-in Orca bridge's current connection, "" when none runs.
@@ -163,6 +165,7 @@ func (local orcaBridgeLocal) PublishChats(chats map[string]string) { local.runti
 func (local orcaBridgeLocal) PublishBotHomes(homes *orcahost.BotHomes) {
 	local.runtime.setOrcaBotHomes(homes)
 }
+func (local orcaBridgeLocal) BotsChanged()                            { local.runtime.tellOrcaBots() }
 func (orcaBridgeLocal) Preview(text string) string                    { return bridgePreview(text) }
 func (orcaBridgeLocal) Images(images []proto.Image) ([]string, error) { return orca.Images(images) }
 func (orcaBridgeLocal) Pictures(paths []string) []proto.Image         { return orca.Pictures(paths) }
@@ -184,7 +187,17 @@ func (orcaBridgeLocal) StartID(requested string) string {
 func orcaClosedRow(e orcaBookEntry) *orcawire.SessionRow { return orca.ClosedRow(e) }
 
 func (n *Node) handleAgentBot(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if rh := n.runtimeHost; rh != nil && method == "agentbot.roster" {
+		return rh.orca().roster.Read(ctx, orcaClient(), n.orcaChatSessions())
+	}
 	return orcahost.HandleAgentBot(ctx, method, raw, orcaClient)
+}
+
+// tellOrcaBots has the manager read this computer's bots again (agentbot.roster): what it answers changed.
+func (rh *RuntimeHost) tellOrcaBots() {
+	if n := rh.current(); n != nil && n.runtimePeer() != nil {
+		_ = n.runtimePeer().Notify(proto.EventOrcaBotsChanged, map[string]any{})
+	}
 }
 
 type orcaBotHomes = orcahost.BotHomes
