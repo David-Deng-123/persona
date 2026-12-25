@@ -430,6 +430,10 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 		if kept, _ := p["model"].(string); strings.TrimSpace(asked) != "" && kept == strings.TrimSpace(asked) {
 			picked = kept
 		}
+		// Only what a person's own app sent: scripts and Persona's own commands hold the hub's token.
+		if !strict && !indirect && todoID == "" && personSent(r.Context()) {
+			p["recover_owner_input"] = true
+		}
 	} else if l, _ := p["launcher"].(string); l == "" && known && clientop.ResumesWithoutLauncher(s) {
 		h.applyResumeLauncher(r.Context(), expectedOwner, m, sid, p) // the manager's (agents_link.go)
 	}
