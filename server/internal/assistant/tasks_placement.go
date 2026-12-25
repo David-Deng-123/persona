@@ -696,7 +696,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		entryHost := models.TaskEntryHost(m, params, t.inPane != "")
 		entry = s.taskEntryWithHost(ctx, m.ID, fit, entryHost)
 	}
-	entry.Readonly = t.Readonly
+	entry.Readonly, entry.Language = t.Readonly, language
 	contract, committed := s.committedBriefOfTodo(t.TodoID)
 	if !committed && t.Brief != nil {
 		contract = *t.Brief
@@ -709,7 +709,6 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		if len(t.DoneWhen) > 0 {
 			prompt += "\n\n" + prompts.RenderSlimTaskDoneWhen(criteria, language)
 		}
-		entry.Language = language
 		rules = append(rules, prompts.RenderSlimTaskHandoff(prompts.SlimTaskHandoff{
 			TaskHandoff: entry, HasTodo: t.TodoID != "", UnderLeader: t.Parent != "",
 			Continues: promptContinues, Investigation: investigation, PlanFirst: t.planFirst, DeliveryPRHint: !t.Readonly && prompts.DeliveryPRHintAllowed(string(contract.WorkModeNow)),
@@ -728,6 +727,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			rules = append(rules, prompts.RenderTaskWorker(s.autonomousOrchestration(ctx)))
 		}
 	}
+	prompt = taskapp.WithOutOfBounds(prompt, t.OutOfBounds, contract.OutOfBounds, handoff != nil && !freshRerun)
 	// Keep the attachment syntax available even when the task does not explicitly ask for a file (#10511).
 	if slim {
 		rules = append(rules, slimWorkerTaskFiles(t, language))
