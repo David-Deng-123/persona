@@ -133,24 +133,26 @@ type activeSession struct {
 	bot       store.BotConfig
 	meetingNo string
 
-	mu                  sync.Mutex
-	botOpenID           string
-	botAppName          string
-	transcript          []transcriptEntry
-	seenEventIDs        map[string]time.Time
-	seenFingerprints    map[string]fingerprintRecord
-	sentReplies         []sentEchoRecord
-	qaSession           *hub.SessionRef
-	lastSentTranscript  int
-	qaInFlight          bool
-	lastQATriggerAt     time.Time
-	lastSavedLinesCount int
-	lastSavedAt         time.Time
-	loggedFirstActivity bool
-	lastPollErrText     string
-	lastPollErrLogAt    time.Time
-	hasPollError        bool
-	finalized           bool
+	mu                     sync.Mutex
+	persistMu              sync.Mutex // serializes transcript JSONL appends and state.json writes for this session
+	botOpenID              string
+	botAppName             string
+	transcript             []transcriptEntry
+	seenEventIDs           map[string]time.Time
+	seenFingerprints       map[string]fingerprintRecord
+	sentReplies            []sentEchoRecord
+	qaSession              *hub.SessionRef
+	lastSentTranscript     int
+	qaInFlight             bool
+	lastQATriggerAt        time.Time
+	lastSavedLinesCount    int
+	lastSavedAt            time.Time
+	needsInitialStateFlush bool
+	loggedFirstActivity    bool
+	lastPollErrText        string
+	lastPollErrLogAt       time.Time
+	hasPollError           bool
+	finalized              bool
 
 	qaWG sync.WaitGroup
 }
@@ -464,6 +466,13 @@ func (m *Manager) RecoverActiveMeetings(
 		}
 
 		if remaining <= 0 || !hasBot || !bot.Enabled || client == nil {
+			// Guard against disrupting a live session that already owns this record or meeting
+			// (for example, an older expired record sharing a MeetingID with a newer resumed/live session,
+			// or a freshly joined session captured in ListMeetings during async recovery).
+			if m.isRecordOwnedByActiveSession(rec) {
+				continue
+			}
+			leaveMeeting := remaining <= 0 && !m.isMeetingHeldByActiveOrJoining(rec.MeetingID, rec.MeetingNo)
 			reason := "expired"
 			if remaining > 0 {
 				if !hasBot || !bot.Enabled {
@@ -475,35 +484,57 @@ func (m *Manager) RecoverActiveMeetings(
 				}
 			}
 			m.logf("feishu-bots [%s]: converging stale active meeting %s (%s) to ended (%s, lines=%d)", rec.BotID, rec.ID, rec.MeetingID, reason, len(entries))
-			m.convergeStaleRecord(rec, bot, hasBot, client, entries)
+			m.convergeStaleRecord(rec, bot, hasBot, client, entries, leaveMeeting)
 			continue
 		}
 
-		// Register in active maps with single-bot and single-meeting mutual exclusion.
-		// Because ListMeetings returns newest first, any older duplicate active record is converged to ended.
+		// Register in active maps with single-bot and single-meeting mutual exclusion
+		// (checking both active and in-flight joining reservations so recovery never
+		// races a concurrent JoinByInvite/JoinByNumber). Because ListMeetings returns
+		// newest first, any older duplicate active record is converged to ended, while
+		// a session that is ALREADY running for this exact record.ID is simply skipped.
 		sctx, cancel := context.WithCancel(ctx)
 		sess := &activeSession{
-			record:              rec,
-			ctx:                 sctx,
-			cancel:              cancel,
-			client:              client,
-			bot:                 bot,
-			meetingNo:           rec.MeetingNo,
-			transcript:          entries,
-			seenEventIDs:        map[string]time.Time{},
-			seenFingerprints:    map[string]fingerprintRecord{},
-			lastSavedLinesCount: rec.LinesCount,
-			lastSavedAt:         now,
-			loggedFirstActivity: len(entries) > 0,
-			hasPollError:        strings.HasPrefix(rec.Error, "poll: "),
+			record:                 rec,
+			ctx:                    sctx,
+			cancel:                 cancel,
+			client:                 client,
+			bot:                    bot,
+			meetingNo:              rec.MeetingNo,
+			transcript:             entries,
+			seenEventIDs:           map[string]time.Time{},
+			seenFingerprints:       map[string]fingerprintRecord{},
+			lastSavedLinesCount:    rec.LinesCount,
+			lastSavedAt:            now,
+			needsInitialStateFlush: true,
+			loggedFirstActivity:    len(entries) > 0,
+			hasPollError:           strings.HasPrefix(rec.Error, "poll: "),
 		}
 		seedDedupFromPersisted(sess, persisted)
 
 		m.mu.Lock()
-		conflict := m.activeByBot[bot.ID] != nil ||
-			m.activeByMeeting[rec.MeetingID] != nil ||
-			(rec.MeetingNo != "" && m.activeByMeeting[rec.MeetingNo] != nil)
-		if !conflict {
+		activeBotSess := m.activeByBot[bot.ID]
+		activeMtIDSess := m.activeByMeeting[rec.MeetingID]
+		var activeMtNoSess *activeSession
+		if rec.MeetingNo != "" {
+			activeMtNoSess = m.activeByMeeting[rec.MeetingNo]
+		}
+		sameRecordRunning := (activeBotSess != nil && activeBotSess.record.ID == rec.ID) ||
+			(activeMtIDSess != nil && activeMtIDSess.record.ID == rec.ID) ||
+			(activeMtNoSess != nil && activeMtNoSess.record.ID == rec.ID)
+
+		_, botJoining := m.joiningByBot[bot.ID]
+		_, mtIDJoining := m.joiningByMeeting[rec.MeetingID]
+		mtNoJoining := false
+		if rec.MeetingNo != "" {
+			_, mtNoJoining = m.joiningByMeeting[rec.MeetingNo]
+		}
+		conflict := !sameRecordRunning && (activeBotSess != nil ||
+			botJoining ||
+			activeMtIDSess != nil ||
+			mtIDJoining ||
+			(rec.MeetingNo != "" && (activeMtNoSess != nil || mtNoJoining)))
+		if !sameRecordRunning && !conflict {
 			if id, ok := m.botIdentities[bot.ID]; ok {
 				sess.botOpenID = id.openID
 				sess.botAppName = id.appName
@@ -516,10 +547,15 @@ func (m *Manager) RecoverActiveMeetings(
 		}
 		m.mu.Unlock()
 
+		if sameRecordRunning {
+			cancel()
+			continue
+		}
+
 		if conflict {
 			cancel()
 			m.logf("feishu-bots [%s]: converging duplicate active meeting %s (%s) to ended", rec.BotID, rec.ID, rec.MeetingID)
-			m.convergeStaleRecord(rec, bot, hasBot, client, entries)
+			m.convergeStaleRecord(rec, bot, hasBot, client, entries, false)
 			continue
 		}
 
@@ -554,7 +590,62 @@ func seedDedupFromPersisted(sess *activeSession, persisted []store.TranscriptEnt
 	}
 }
 
-func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConfig, hasBot bool, client *feishu.Client, entries []transcriptEntry) {
+func (m *Manager) isRecordOwnedByActiveSession(rec store.MeetingRecord) bool {
+	if rec.ID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.activeByBot[rec.BotID]; s != nil && s.record.ID == rec.ID {
+		return true
+	}
+	if rec.MeetingID != "" {
+		if s := m.activeByMeeting[rec.MeetingID]; s != nil && s.record.ID == rec.ID {
+			return true
+		}
+	}
+	if rec.MeetingNo != "" {
+		if s := m.activeByMeeting[rec.MeetingNo]; s != nil && s.record.ID == rec.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) isMeetingHeldByActiveOrJoining(meetingID, meetingNo string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if meetingID != "" {
+		if m.activeByMeeting[meetingID] != nil {
+			return true
+		}
+		if _, joining := m.joiningByMeeting[meetingID]; joining {
+			return true
+		}
+	}
+	if meetingNo != "" {
+		if m.activeByMeeting[meetingNo] != nil {
+			return true
+		}
+		if _, joining := m.joiningByMeeting[meetingNo]; joining {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConfig, hasBot bool, client *feishu.Client, entries []transcriptEntry, leaveMeeting bool) {
+	if m.isRecordOwnedByActiveSession(rec) {
+		return
+	}
+	if leaveMeeting && client != nil && strings.TrimSpace(rec.MeetingID) != "" && !m.isMeetingHeldByActiveOrJoining(rec.MeetingID, rec.MeetingNo) {
+		lctx, lcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if lerr := client.BotLeaveMeeting(lctx, rec.MeetingID); lerr != nil && !isMeetingEndedError(lerr) {
+			m.logf("feishu-bots [%s]: leave expired meeting %s failed: %v", rec.BotID, rec.MeetingID, lerr)
+		}
+		lcancel()
+	}
+
 	lines := formatTranscriptLines(entries)
 	rec.Status = "ended"
 	if rec.EndedAt.IsZero() {
@@ -576,6 +667,11 @@ func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConf
 				rec.Error = ""
 			}
 		}
+	}
+	// Revalidate ownership right before persisting so an async concurrent join for this record
+	// can never be overwritten with status "ended".
+	if m.isRecordOwnedByActiveSession(rec) {
+		return
 	}
 	if err := m.store.SaveMeeting(rec); err != nil {
 		m.logf("feishu-bots [%s]: save converged meeting %s failed: %v", rec.BotID, rec.ID, err)
@@ -1052,8 +1148,11 @@ func (m *Manager) handlePollError(sess *activeSession, err error) {
 	var (
 		shouldLog  bool
 		shouldSave bool
-		recCopy    store.MeetingRecord
 	)
+	sess.persistMu.Lock()
+	defer sess.persistMu.Unlock()
+
+	var recCopy store.MeetingRecord
 	sess.mu.Lock()
 	if !sess.finalized {
 		if sess.lastPollErrLogAt.IsZero() || sess.lastPollErrText != formatted || now.Sub(sess.lastPollErrLogAt) >= logWindow {
@@ -1083,6 +1182,9 @@ func (m *Manager) handlePollError(sess *activeSession, err error) {
 }
 
 func (m *Manager) handlePollSuccess(sess *activeSession, nextPageToken string) {
+	sess.persistMu.Lock()
+	defer sess.persistMu.Unlock()
+
 	var (
 		shouldSave bool
 		recCopy    store.MeetingRecord
@@ -1137,21 +1239,28 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 		source = "poll"
 	}
 
+	// Serialize transcript append + state persistence in arrival order so concurrent push
+	// handlers never reorder JSONL lines or overwrite newer state / finalized status.
+	sess.persistMu.Lock()
+
 	sess.mu.Lock()
 	if sess.finalized {
 		sess.mu.Unlock()
+		sess.persistMu.Unlock()
 		return false
 	}
 
 	// Shared push + poll deduplication.
 	if sess.isDuplicateLocked(ev, rawText, now) {
 		sess.mu.Unlock()
+		sess.persistMu.Unlock()
 		return false
 	}
 
 	// Strict multi-layer self-echo suppression.
 	if sess.isSelfEchoLocked(ev, rawText, now) {
 		sess.mu.Unlock()
+		sess.persistMu.Unlock()
 		return false
 	}
 
@@ -1163,7 +1272,8 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 		At:      evAt.UTC(),
 	}
 	sess.transcript = append(sess.transcript, entry)
-	linesCount := len(sess.transcript)
+	// Keep LinesCount monotonically non-decreasing across restarts/compactions.
+	linesCount := max(sess.record.LinesCount+1, len(sess.transcript))
 	sess.record.LinesCount = linesCount
 	sess.record.LastActivityAt = now.UTC()
 
@@ -1185,9 +1295,11 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 	shouldPersistState := false
 	var recCopy store.MeetingRecord
 	if linesCount == 1 ||
+		sess.needsInitialStateFlush ||
 		linesCount-sess.lastSavedLinesCount >= everyN ||
 		sess.lastSavedAt.IsZero() ||
 		now.Sub(sess.lastSavedAt) >= persistWindow {
+		sess.needsInitialStateFlush = false
 		sess.lastSavedLinesCount = linesCount
 		sess.lastSavedAt = now
 		recCopy = sess.record
@@ -1200,6 +1312,7 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 	// Wake-only check: strictly opt-in, never unsolicited.
 	var (
 		launchQA    bool
+		skipLogMsg  string
 		existingRef *hub.SessionRef
 		window      []transcriptEntry
 		snapshotIdx int
@@ -1208,63 +1321,50 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 	if sess.bot.Meeting.QAEnabled && m.hub != nil && m.hub.Ready() {
 		q, triggered := matchWakeTrigger(sess.bot, sess.botOpenID, sess.botAppName, ev, rawText)
 		if triggered {
-			if sess.qaInFlight {
-				sess.mu.Unlock()
-				m.logf("feishu-bots [%s]: meeting %s Q&A skipped (turn already in flight)", botID, meetingID)
-				m.persistActivity(botID, meetingID, recordID, source, logFirst, store.TranscriptEntry{
-					Speaker: speaker,
-					Text:    rawText,
-					IsChat:  ev.IsChat,
-					At:      evAt.UTC(),
-					EventID: strings.TrimSpace(ev.EventID),
-				}, shouldPersistState, recCopy)
-				return false
-			}
 			cooldown := time.Duration(sess.bot.Meeting.EffectiveQACooldown()) * time.Second
-			if cooldown > 0 && !sess.lastQATriggerAt.IsZero() && now.Sub(sess.lastQATriggerAt) < cooldown {
-				sess.mu.Unlock()
-				m.logf("feishu-bots [%s]: meeting %s Q&A skipped (cooldown active)", botID, meetingID)
-				m.persistActivity(botID, meetingID, recordID, source, logFirst, store.TranscriptEntry{
-					Speaker: speaker,
-					Text:    rawText,
-					IsChat:  ev.IsChat,
-					At:      evAt.UTC(),
-					EventID: strings.TrimSpace(ev.EventID),
-				}, shouldPersistState, recCopy)
-				return false
-			}
-			sess.qaInFlight = true
-			sess.lastQATriggerAt = now
-			if sess.qaSession != nil {
-				cp := *sess.qaSession
-				existingRef = &cp
-			}
-			snapshotIdx = len(sess.transcript)
-			if existingRef == nil {
-				start := max(0, snapshotIdx-maxInitialTranscriptLines)
-				window = append([]transcriptEntry(nil), sess.transcript[start:snapshotIdx]...)
-			} else {
-				start := sess.lastSentTranscript
-				if start < 0 || start > snapshotIdx {
-					start = snapshotIdx
+			switch {
+			case sess.qaInFlight:
+				skipLogMsg = fmt.Sprintf("feishu-bots [%s]: meeting %s Q&A skipped (turn already in flight)", botID, meetingID)
+			case cooldown > 0 && !sess.lastQATriggerAt.IsZero() && now.Sub(sess.lastQATriggerAt) < cooldown:
+				skipLogMsg = fmt.Sprintf("feishu-bots [%s]: meeting %s Q&A skipped (cooldown active)", botID, meetingID)
+			default:
+				sess.qaInFlight = true
+				sess.lastQATriggerAt = now
+				if sess.qaSession != nil {
+					cp := *sess.qaSession
+					existingRef = &cp
 				}
-				window = append([]transcriptEntry(nil), sess.transcript[start:snapshotIdx]...)
+				snapshotIdx = len(sess.transcript)
+				if existingRef == nil {
+					start := max(0, snapshotIdx-maxInitialTranscriptLines)
+					window = append([]transcriptEntry(nil), sess.transcript[start:snapshotIdx]...)
+				} else {
+					start := sess.lastSentTranscript
+					if start < 0 || start > snapshotIdx {
+						start = snapshotIdx
+					}
+					window = append([]transcriptEntry(nil), sess.transcript[start:snapshotIdx]...)
+				}
+				question = q
+				launchQA = true
+				sess.qaWG.Add(1)
 			}
-			question = q
-			launchQA = true
-			sess.qaWG.Add(1)
 		}
 	}
 	sess.mu.Unlock()
 
-	m.persistActivity(botID, meetingID, recordID, source, logFirst, store.TranscriptEntry{
+	m.persistActivityLocked(botID, meetingID, recordID, source, logFirst, store.TranscriptEntry{
 		Speaker: speaker,
 		Text:    rawText,
 		IsChat:  ev.IsChat,
 		At:      evAt.UTC(),
 		EventID: strings.TrimSpace(ev.EventID),
 	}, shouldPersistState, recCopy)
+	sess.persistMu.Unlock()
 
+	if skipLogMsg != "" {
+		m.logf("%s", skipLogMsg)
+	}
 	if launchQA {
 		go func() {
 			defer sess.qaWG.Done()
@@ -1274,7 +1374,7 @@ func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityE
 	return false
 }
 
-func (m *Manager) persistActivity(
+func (m *Manager) persistActivityLocked(
 	botID, meetingID, recordID, source string,
 	logFirst bool,
 	entry store.TranscriptEntry,
@@ -1481,11 +1581,17 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 
 	if err != nil {
 		m.logf("feishu-bots [%s]: meeting %s Q&A failed: %v", sess.bot.ID, sess.record.MeetingID, err)
+		sess.persistMu.Lock()
 		sess.mu.Lock()
-		sess.record.Error = "qa: " + err.Error()
-		recCopy := sess.record
-		sess.mu.Unlock()
-		_ = m.store.SaveMeeting(recCopy)
+		if !sess.finalized {
+			sess.record.Error = truncateError("qa: " + err.Error())
+			recCopy := sess.record
+			sess.mu.Unlock()
+			_ = m.store.SaveMeeting(recCopy)
+		} else {
+			sess.mu.Unlock()
+		}
+		sess.persistMu.Unlock()
 		return
 	}
 
@@ -1499,15 +1605,22 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 	uuid := "qa-" + sess.record.ID + "-" + store.NewID("r")
 	if err := sess.client.BotMeetingMessage(ctx, sess.record.MeetingID, reply, uuid); err != nil {
 		m.logf("feishu-bots [%s]: meeting %s reply send failed: %v", sess.bot.ID, sess.record.MeetingID, err)
+		sess.persistMu.Lock()
 		sess.mu.Lock()
-		sess.record.Error = "reply: " + err.Error()
-		recCopy := sess.record
-		sess.mu.Unlock()
-		_ = m.store.SaveMeeting(recCopy)
+		if !sess.finalized {
+			sess.record.Error = truncateError("reply: " + err.Error())
+			recCopy := sess.record
+			sess.mu.Unlock()
+			_ = m.store.SaveMeeting(recCopy)
+		} else {
+			sess.mu.Unlock()
+		}
+		sess.persistMu.Unlock()
 		return
 	}
+	sess.persistMu.Lock()
 	sess.mu.Lock()
-	if sess.record.Error != "" {
+	if !sess.finalized && sess.record.Error != "" {
 		sess.record.Error = ""
 		recCopy := sess.record
 		sess.mu.Unlock()
@@ -1515,6 +1628,7 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 	} else {
 		sess.mu.Unlock()
 	}
+	sess.persistMu.Unlock()
 	answered = true
 }
 
@@ -1559,15 +1673,20 @@ func isUnsupportedPermissionModeError(err error) bool {
 }
 
 func (m *Manager) finalize(sess *activeSession) {
+	// Acquire persistMu first so any in-flight ingestActivity / handlePoll* / Q&A
+	// state save completes before we mark finalized and snapshot the final record.
+	sess.persistMu.Lock()
 	sess.mu.Lock()
 	if sess.finalized {
 		sess.mu.Unlock()
+		sess.persistMu.Unlock()
 		return
 	}
 	sess.finalized = true
 	lines := formatTranscriptLines(sess.transcript)
 	rec := sess.record
 	sess.mu.Unlock()
+	sess.persistMu.Unlock()
 
 	if sess.client != nil && strings.TrimSpace(rec.MeetingID) != "" {
 		lctx, lcancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1597,7 +1716,10 @@ func (m *Manager) finalize(sess *activeSession) {
 	}
 
 	if m.store != nil {
-		if err := m.store.SaveMeeting(rec); err != nil {
+		sess.persistMu.Lock()
+		err := m.store.SaveMeeting(rec)
+		sess.persistMu.Unlock()
+		if err != nil {
 			m.logf("feishu-bots [%s]: save finalized meeting %s failed: %v", sess.bot.ID, rec.ID, err)
 		}
 	}
