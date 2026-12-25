@@ -9,16 +9,10 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// Replacing the main conversation (#4866, docs/assistant/assistant.md "New main chat"): the open tasks of the put-away
-// main (POST /api/v1/assistant/main/new) or a settings replacement move to the new main; supervisor and origin move
-// together (task_leader.go), so provenance, done-judge, supervision and review checks count the new main as the hander
-// and receipts, reviews and reports land in its feed. The ledger stays as-is (criteria, reviews, round, parking, waits
-// on the owner); a review-waiting task is signalled again. Only a legacy background notice may finish in the old
-// background conversation; no new background route is created (#5732). A task a leader supervises keeps its leader;
-// closed tasks and the owner's own to-dos are not touched.
+// Replacing the main conversation (#4866, docs/assistant/assistant.md "New main chat"): the put-away main's open tasks move with supervisor/origin (task_leader.go) to the new main, so provenance, review and receipts count the new main as hander; the ledger stays as-is and only a legacy background notice may finish in the old chat (#5732).
+// Leader-supervised tasks keep their leader; closed tasks and owner to-dos are untouched.
 
-// handOverMainTasks moves the open tasks of conversation from, a main conversation that was replaced, to conversation
-// to, the main one now; it answers how many moved. Nothing moves when from is a leader now (it supervises its tasks).
+// handOverMainTasks moves the open tasks of conversation from to conversation to; nothing moves when from is a leader now (it supervises its tasks).
 func (s *Service) handOverMainTasks(ctx context.Context, from, to string) int {
 	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
 		return 0
@@ -58,11 +52,13 @@ func (s *Service) isInboxSession(ctx context.Context, session string) bool {
 	return !known || o != nil && o.Origin == OriginInbox
 }
 
-// handOverMainAlways copies "Always allow" grants and compact-window overrides from a replaced main once (#16158);
-// never from a leader/Inbox conversation, and not from the periodic sweep so revocations on the new main stick.
-// startMainLocked calls it before the first send with a preassigned id, then again for the real id (#41213).
+func (s *Service) mainAlwaysCopyAllowed(ctx context.Context, from, to string) bool {
+	return from != "" && to != "" && from != to && !s.isLeaderRef(from) && !s.supervisionRoleOf(ctx, from).IsLeader() && !s.isInboxSession(ctx, from)
+}
+
+// handOverMainAlways copies "Always allow" grants and compact-window overrides from a replaced main once (#16158); never from a leader/Inbox conversation, and not from the periodic sweep so revocations stick.
 func (s *Service) handOverMainAlways(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() || s.isInboxSession(ctx, from) {
+	if !s.mainAlwaysCopyAllowed(ctx, from, to) {
 		return 0
 	}
 	_ = s.models().InheritCompactWindowOverrides(ctx, from, to)

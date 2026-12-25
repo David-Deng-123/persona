@@ -1171,15 +1171,16 @@ func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Ses
 			return proto.Session{}, err
 		}
 	}
-	// Inherit the old main's compact-window overrides before its first send; handOverMainAlways repeats it once the
-	// real id is known (no-op when the node uses the preassigned id) (#41213).
+	// Pre-inherit overrides before the first send; Always grants stay post-start. External main picks already reserve p.NewSessionID in prepareExternalMain; only an empty id is minted (#41213).
 	from := handoff.From
 	if from == "" && len(before.Former) > 0 {
 		from = before.Former[0].SessionID
 	}
 	if from != "" {
 		p.NewSessionID = cmp.Or(p.NewSessionID, newGuestSessionID())
-		s.handOverMainAlways(context.WithoutCancel(ctx), from, p.NewSessionID)
+		if s.mainAlwaysCopyAllowed(context.WithoutCancel(ctx), from, p.NewSessionID) {
+			_ = s.models().InheritCompactWindowOverrides(context.WithoutCancel(ctx), from, p.NewSessionID)
+		}
 	}
 	sess, err := s.startConversationOn(ctx, p, true)
 	if err != nil {
