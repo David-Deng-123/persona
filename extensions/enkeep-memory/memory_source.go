@@ -404,8 +404,8 @@ func (a *app) invalidateLocalMemoryCachesCore() {
 	a.memCache.aliasValid = false
 	a.memCache.aliases = nil
 	a.memCache.aliasFP = ""
-	a.memCacheMu.Unlock()
 	a.recallDerived.Store(nil)
+	a.memCacheMu.Unlock()
 	if a.c != nil && a.c.St != nil {
 		a.c.St.LiveDelta().ClearOverlayCache()
 	}
@@ -1587,11 +1587,19 @@ func (a *app) recallCatalogDataForState(st *store.State) *memsrc.RecallCatalogDa
 	if a == nil {
 		return nil
 	}
+	memGen := a.memCacheGeneration()
+	var snapSeq uint64
+	if a.c != nil && a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil {
+			snapSeq = snap.Seq
+		}
+	}
+	deltaGen := a.liveDeltaGen()
 	idx := a.recallIndex.Load()
 	if idx == nil {
 		idx = BuildRecallIndexFromState(st, a.sharedRejectedLineages(), memsrc.DefaultRecallIndexOptions())
 		if idx != nil {
-			a.recallIndex.Store(idx)
+			a.storeRecallIndex(idx, snapSeq, deltaGen, memGen)
 		}
 	}
 	if idx == nil {
