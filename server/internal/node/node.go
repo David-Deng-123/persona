@@ -1068,8 +1068,11 @@ func (n *Node) startState(ctx context.Context, adopted []*assistantProc) {
 	if n.spool != nil {
 		n.replayed = make(chan struct{})
 		go func() {
-			if n.replaySpool(ctx, n.spool) { // notifications the manager did not take: again on this connection
+			n.replaySpool(ctx, n.spool)
+			select {
+			case <-n.stateReady: // what the manager did not take, or the last connection kept late
 				n.replay().RetryNotifications(ctx, n.spool)
+			case <-ctx.Done():
 			}
 		}()
 	}
@@ -2176,7 +2179,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// Source evidence is opt-in on the very first handshake. An empty
 			// feature list cannot be upgraded by a subsequent info probe.
 			n.sourceSend.CompareAndSwap(nil, new(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions)))
-			resident.ApplyManagerFeatures(q.ManagerFeatures, &n.managerInfoOnce, &n.managerToolVisibility, &n.managerNetTunnel, &n.managerRouteLeases, &n.managerListPatch, &n.managerGoalWait)
+			resident.ApplyManagerFeatures(q.ManagerFeatures, &n.managerInfoOnce, &n.managerToolVisibility, &n.managerNetTunnel, &n.managerRouteLeases, &n.managerListPatch, &n.managerGoalWait, n.hookOut.FirstTry())
 			n.resident.ManagerEpochs().NoteHandshake(&n.mgrEpoch, q.ManagerScope, q.ManagerEpoch, rpc.CallerEpoch(ctx))
 			n.resident.HandoverHold().ObserveHandshake(ctx, &n.mgrEpoch, n.peer, q.ManagerEpoch, rpc.CallerEpoch(ctx), q.Probation)
 			if q.RouteEpochPrefix != "" {
