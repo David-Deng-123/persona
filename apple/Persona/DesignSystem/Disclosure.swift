@@ -78,6 +78,7 @@ struct DisclosureSection<Label: View, Content: View>: View {
     /// Inside a conversation (3.10.1's one exception): the chevron in the row's quiet gray, not the accent.
     private var quiet = false
     private var identifier: String?
+    private var inline: (kind: DisclosureKind, tint: Color?)?
 
     /// Open while `isExpanded` is true.
     init(isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content,
@@ -100,14 +101,19 @@ struct DisclosureSection<Label: View, Content: View>: View {
         Button {
             withAnimation(Theme.Motion.standard) { isExpanded.wrappedValue.toggle() }
         } label: {
-            HStack(spacing: Theme.Space.s) {
-                label()
-                Spacer(minLength: Theme.Space.s)
-                DisclosureChevron(open: isExpanded.wrappedValue)
-                    .font(Theme.Font.labelHeavy)
-                    .foregroundStyle(quiet ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.accent))
+            if let inline {
+                DisclosureLabel(kind: inline.kind, open: isExpanded.wrappedValue, tint: inline.tint)
+                    .contentShape(Rectangle().inset(by: -Theme.Space.m))
+            } else {
+                HStack(spacing: Theme.Space.s) {
+                    label()
+                    Spacer(minLength: Theme.Space.s)
+                    DisclosureChevron(open: isExpanded.wrappedValue)
+                        .font(Theme.Font.labelHeavy)
+                        .foregroundStyle(quiet ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.accent))
+                }
+                .contentShape(.rect)
             }
-            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityValue(isExpanded.wrappedValue ? String(localized: "Expanded")
@@ -129,6 +135,14 @@ struct DisclosureSection<Label: View, Content: View>: View {
         var copy = self
         copy.quiet = true
         return copy
+    }
+}
+
+extension DisclosureSection where Label == EmptyView {
+    /// An inline fold uses the shared words and leading chevron instead of a named row.
+    init(kind: DisclosureKind, tint: Color? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.init(content: content) { EmptyView() }
+        inline = (kind, tint)
     }
 }
 

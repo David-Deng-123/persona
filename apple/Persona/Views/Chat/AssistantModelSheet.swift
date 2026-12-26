@@ -2032,17 +2032,13 @@ struct AssistantModelSheet: View {
         let message: String
         let original: String?
         let identifier: String
-        @State private var open = false
 
         var body: some View {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 Text(message).font(Theme.Font.secondary).foregroundStyle(Color.secondary)
                     .accessibilityIdentifier(identifier)
                 if let original, !original.isEmpty {
-                    DisclosureButton(kind: .raw, open: open, identifier: identifier + ".original", tint: .secondary) {
-                        withAnimation(Theme.Motion.standard) { open.toggle() }
-                    }
-                    if open {
+                    DisclosureSection(kind: .raw, tint: .secondary) {
                         Text(verbatim: original).font(Theme.Font.code).lineHeight(.code)
                             .foregroundStyle(Color.secondary).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -2050,6 +2046,7 @@ struct AssistantModelSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control))
                     }
+                    .headerIdentifier(identifier + ".original")
                 }
             }
         }
