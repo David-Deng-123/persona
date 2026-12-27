@@ -253,6 +253,9 @@ type TodoSupervisionGuard struct {
 	// ledger and edge back together so a parked review can never survive without its carrier edge.
 	CoveredByTarget string
 	CoveredByScope  *CoveredByScopeGuard
+	// ClearStartFailure transitions an open start_failed to-do out of start_failed (clearing legacy done_at and
+	// start_error) when a supervisor explicitly parks or escalates it via task_review.
+	ClearStartFailure bool
 }
 
 func (e todoStateEdit) checkSupervision(prior *time.Time) error {
@@ -308,7 +311,9 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 		}
 		var change TodoStateRecord
 		answer := r.StateGuard.AnswerAskID
-		if !edit.completed() && edit.record.ExecutionState != "start_failed" {
+		clearingStartFailure := r.StateGuard.ClearStartFailure && !edit.completed() &&
+			(edit.record.ExecutionState == "start_failed" || edit.row.Legacy.StartError != "")
+		if !edit.completed() && (edit.record.ExecutionState != "start_failed" || clearingStartFailure) {
 			change, err = d.todoState.SupervisionChange(edit.row, r)
 			if err != nil {
 				return err
@@ -328,7 +333,12 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 				answer = ""
 			}
 		}
-		if err := edit.write(ctx, tx, change, answer, TodoStateProjection{Todo: edit.row.Legacy, Supervision: &r}); err != nil {
+		legacy := edit.row.Legacy
+		if clearingStartFailure {
+			current.ClearStartFailure(r.UpdatedAt)
+			legacy = legacyTodo(current)
+		}
+		if err := edit.write(ctx, tx, change, answer, TodoStateProjection{Todo: legacy, Supervision: &r}); err != nil {
 			return err
 		}
 		if err := putTodoRolePipelineTx(ctx, tx, r.TodoID, r.StateGuard.Pipeline); err != nil {

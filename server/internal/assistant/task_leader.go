@@ -861,7 +861,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if a.Findings != nil {
 		return "", errors.New("record findings_review with verdict findings before changing task state")
 	}
-	if t.DoneAt != nil && !t.followUpStartFailed() && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser) {
+	if a.Verdict == reviewRework && t.DoneAt != nil && !t.followUpStartFailed() || a.Verdict == reviewNeedsUser && t.closedForGood() {
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new worker for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	var stillStopped func() bool
@@ -1034,7 +1034,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		}
 		v.Reviews = append(v.Reviews, r)
 		return true
-	}, closing)
+	}, closing, db.TodoSupervisionGuard{ClearStartFailure: t.failedStart() && verdict == reviewNeedsUser})
 	if err != nil {
 		return "", s.taskCloseToolError(ctx, err, taskCloseGuideLeader)
 	}
@@ -1069,7 +1069,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	b.mu.Lock()
 	b.init()
 	var keys []string
-	for _, k := range []string{sigReview, sigIdle, sigUnjudged, sigOutageRecovery, sigNeedsYou, sigStalled, sigNoProgress, sigTimedOut, sigOrphaned, sigRecovered, sigEstimateDue} {
+	for _, k := range []string{sigReview, sigIdle, sigUnjudged, sigOutageRecovery, sigNeedsYou, sigStalled, sigNoProgress, sigTimedOut, sigOrphaned, sigRecovered, sigEstimateDue, sigFailed, sigStuck, sigStuckEscalated} {
 		key := t.ID + "|" + k
 		delete(b.pending, key) // reviewed: what waited is answered
 		keys = append(keys, key)

@@ -821,7 +821,7 @@ func (s *Service) updateSupervisionGuardedAt(ctx context.Context, id string, now
 			s.notifyInboxTaskProgress(progressEv)
 		}
 	}()
-	if guard != nil || len(guards) > 0 && guards[0].DirectionID != nil {
+	if guard != nil || len(guards) > 0 && (guards[0].DirectionID != nil || guards[0].ClearStartFailure) {
 		// Match editTodo's write boundary: todos.writing -> supervise.writeMu.
 		s.todos.writing.Lock()
 		defer s.todos.writing.Unlock()
@@ -858,19 +858,17 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 	if guard != nil && !guard(t) {
 		return *v, false, taskapp.TerminalEvent{}, nil
 	}
-	var run *db.TodoExternalRunReview
-	var coveredByTarget string
-	var coveredByScope *db.CoveredByScopeGuard
+	var sg db.TodoSupervisionGuard
 	if len(guards) > 0 {
-		run, coveredByTarget, coveredByScope = guards[0].ExternalRun, guards[0].CoveredByTarget, guards[0].CoveredByScope
+		sg = guards[0]
 	}
 	pgLedger := s.supervisionDB() != nil && s.todoDB() != nil
-	if run != nil && s.todoDB() != nil && s.supervisionDB() == nil {
+	if sg.ExternalRun != nil && s.todoDB() != nil && s.supervisionDB() == nil {
 		return Supervision{}, false, taskapp.TerminalEvent{}, errors.New("to-do supervision store unavailable")
 	}
 	var direction *string
-	if len(guards) > 0 && (!guards[0].DirectionIfEmpty || t.DirectionID == "") {
-		direction = guards[0].DirectionID
+	if !sg.DirectionIfEmpty || t.DirectionID == "" {
+		direction = sg.DirectionID
 	}
 	priorAt := v.UpdatedAt
 	before := v.State
@@ -933,9 +931,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 		// ReviewTodo also commits the ledger when the task was already closed.
 	} else if st := s.supervisionDB(); st != nil && s.todoDB() != nil {
 		row := v.row(id)
-		if len(guards) > 0 {
-			row.StateGuard = guards[0]
-		}
+		row.StateGuard = sg
 		row.StateGuard.PriorAt, row.StateGuard.DirectionID = &priorAt, direction
 		if err := records.SaveReviews(ctx, st, row, &v.Reviews); err != nil {
 			if errors.Is(err, db.ErrTodoSupervisionChanged) {
@@ -945,32 +941,39 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 		}
 	}
 	s.todos.mu.Lock()
+	clearedFailedStart := false
 	if cur := s.todos.todos[id]; cur != nil {
-		if coveredByTarget != "" {
+		if sg.CoveredByTarget != "" {
 			if !pgLedger {
-				target := s.todos.todos[coveredByTarget] // validate under the same write lock as the edge commit
-				if target == nil || target.DoneAt != nil || target.Cancelled() || target.StartError != "" || (coveredByScope != nil && coveredByScope.Fingerprint != "" && coveredByScope.Fingerprint != coveredByScopeFingerprint(*target)) || (coveredByScope != nil && coveredByScope.RequireActiveAgent && !todoHasActiveAgent(*target)) {
+				target := s.todos.todos[sg.CoveredByTarget] // validate under the same write lock as the edge commit
+				if target == nil || target.DoneAt != nil || target.Cancelled() || target.StartError != "" || (sg.CoveredByScope != nil && sg.CoveredByScope.Fingerprint != "" && sg.CoveredByScope.Fingerprint != coveredByScopeFingerprint(*target)) || (sg.CoveredByScope != nil && sg.CoveredByScope.RequireActiveAgent && !todoHasActiveAgent(*target)) {
 					s.todos.unlockMutated()
 					return Supervision{}, false, taskapp.TerminalEvent{}, db.ErrTodoCoveredByChanged
 				}
 			}
-			cur.CoveredBy = coveredByTarget
+			cur.CoveredBy = sg.CoveredByTarget
+		}
+		if clearedFailedStart = sg.ClearStartFailure && cur.failedStart(); clearedFailedStart {
+			s.todos.applyStartFailureLocked(cur, nil, "", now.UTC(), 0)
 		}
 		next := v.clone()
 		if cur.Supervision != nil { // the progress is noteProgress's: a report that came meanwhile stays
 			next.Progress = ownCopy(cur.Supervision.Progress)
 		}
-		if direction != nil && (!guards[0].DirectionIfEmpty || cur.DirectionID == "") {
+		if direction != nil && (!sg.DirectionIfEmpty || cur.DirectionID == "") {
 			cur.DirectionID, cur.directionStored = *direction, true
 		}
 		cur.Supervision = next
-		if run != nil {
-			cur.ExternalRun = cloneExternalRun(&run.Next)
+		if sg.ExternalRun != nil {
+			cur.ExternalRun = cloneExternalRun(&sg.ExternalRun.Next)
 			cur.UpdatedAt = now.UTC()
 		}
 	}
 	s.todos.unlockMutated(id)
 	s.todosChanged(ctx)
+	if clearedFailedStart {
+		s.republishTodoPlan(ctx, t)
+	}
 	after := t // a review or an owner wait opened a round (a judgment closes its own)
 	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
 		s.tasks.turns.judging.Go(s.runCtx(), "", func(ctx context.Context) { s.markRound(ctx, id, time.Time{}) })

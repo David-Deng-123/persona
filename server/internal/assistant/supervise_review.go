@@ -461,7 +461,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
-	if t.DoneAt != nil && !t.followUpStartFailed() && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser || parkRequested) {
+	if a.Verdict == reviewRework && t.DoneAt != nil && !t.followUpStartFailed() || (a.Verdict == reviewNeedsUser || parkRequested) && t.closedForGood() {
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new task for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	deferredScopeAdvisory := ""
@@ -979,6 +979,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 						return false
 					}
 				}
+				if park.Evidence != nil {
+					park.Evidence.SupervisorInitiated = verdict == reviewParked
+				}
 				if cur.DoneAt != nil && !cur.followUpStartFailed() {
 					return true
 				}
@@ -1000,9 +1003,6 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					if findingErr != nil {
 						return false
 					}
-				}
-				if park.Evidence != nil {
-					park.Evidence.SupervisorInitiated = verdict == reviewParked
 				}
 				if !(verdict == reviewCancelled && (currentInvestigationCancelAllowed(cur) || staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone))) {
 					findingErr = s.investigationTransitionErrorWithProbe(ctx, cur, cur.Supervision, park.Evidence, staleCheckedAgents, staleWorkersGone)
@@ -1027,6 +1027,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		reviewEvidence = delivery.withUncheckedPRs(reviewEvidence, time.Now().UTC())
 		if closing == nil {
 			s.tasks.completionMu.Lock()
+		}
+		sg := db.TodoSupervisionGuard{Run: run, Delivery: pendingGuard}
+		if closing == nil {
+			sg.Pipeline, sg.ClearStartFailure = pipelineWrite, t.failedStart() && (verdict == reviewParked || verdict == reviewNeedsUser)
+			if coverReg.targetID != "" { // atomic covered_by edge + scope/agent guard
+				sg.CoveredByTarget, sg.CoveredByScope = coverReg.targetID, &db.CoveredByScopeGuard{Fingerprint: coverReg.fingerprint, RequireActiveAgent: true}
+			}
 		}
 		// The round view is re-read inside the write closure below, which runs under
 		// completionMu: a turn start snapshotting before the lock cannot be judged stale
@@ -1204,19 +1211,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				}
 			}
 			return true
-		}, closing, func() db.TodoSupervisionGuard {
-			g := db.TodoSupervisionGuard{Run: run, Delivery: pendingGuard}
-			if closing == nil {
-				g.Pipeline = pipelineWrite
-				if coverReg.targetID != "" {
-					// Write the edge and re-check the target in the SAME ledger transaction, so a parked
-					// review and its carrier edge commit or roll back together.
-					g.CoveredByTarget = coverReg.targetID
-					g.CoveredByScope = &db.CoveredByScopeGuard{Fingerprint: coverReg.fingerprint, RequireActiveAgent: true}
-				}
-			}
-			return g
-		}())
+		}, closing, sg)
 		if closing == nil {
 			s.tasks.completionMu.Unlock()
 		}
@@ -1306,9 +1301,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if parks > 0 {
 		return "", taskapp.ReparkError(t.ID, parks)
 	}
-	if coverReg.targetID != "" && closing == nil {
-		// The non-closing ledger write already committed the covered_by edge atomically with its scope/agent
-		// guard (see the TodoSupervisionGuard below); only refresh the in-memory view here.
+	if closing == nil && (coverReg.targetID != "" || t.failedStart()) {
 		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
 		}
@@ -1343,7 +1336,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	b.mu.Lock()
 	b.init()
 	var keys []string
-	for _, k := range []string{sigAcceptanceRecheck, sigReview, sigReviewNudge, sigIdle, sigUnjudged, sigOutageRecovery, sigNeedsYou, sigStalled, sigNoProgress, sigAllStopped, sigTimedOut, sigOrphaned, sigRecovered, sigOverdue, sigEstimateDue, sigRecheck, sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigParkedDue, sigCardlessWait} {
+	for _, k := range []string{sigAcceptanceRecheck, sigReview, sigReviewNudge, sigIdle, sigUnjudged, sigOutageRecovery, sigNeedsYou, sigStalled, sigNoProgress, sigAllStopped, sigTimedOut, sigOrphaned, sigRecovered, sigOverdue, sigEstimateDue, sigRecheck, sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigParkedDue, sigCardlessWait, sigFailed, sigStuck, sigStuckEscalated} {
 		key := t.ID + "|" + k
 		delete(b.pending, key) // reviewed: what waited is answered
 		keys = append(keys, key)
