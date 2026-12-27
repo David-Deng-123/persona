@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -106,11 +105,7 @@ func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, 
 			if p.HooksReviewError != nil {
 				return "", p.HooksReviewError
 			}
-			msg := i18n.T(i18n.Default, "node-codex-start.hooks_review")
-			if p.StallError != nil {
-				return "", p.StallError(msg)
-			}
-			return "", fmt.Errorf("%s", msg)
+			return "", HooksReviewRefusal(ctx)
 		}
 		if keys := TrustKeys(text); keys != nil {
 			_ = p.SendKeys(ctx, pane, keys...)

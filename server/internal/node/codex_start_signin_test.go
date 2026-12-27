@@ -3,75 +3,72 @@
 package node
 
 import (
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 )
 
-// Codex's sign-in screen, which it shows in place of its input box when it has no login on the computer: the layout
-// with the device-code choice, and an older one that offered an API key instead.
-const (
-	codexSignIn = "  Welcome to Codex, OpenAI's command-line coding agent\n\n" +
-		"  Sign in with ChatGPT to use Codex as part of your paid plan\n  or connect an API key for usage-based billing\n\n" +
-		"› 1. Sign in with ChatGPT\n     Usage included with paid plans\n" +
-		"  2. Sign in with Device Code\n     Sign in from another device with a one-time code\n" +
-		"  3. Sign in another way\n\n  Press enter to continue\n"
-	codexSignInOlder = "  Sign in with ChatGPT to use Codex as part of your paid plan\n\n" +
-		"> 1. Sign in with ChatGPT\n     Usage included with paid plans\n" +
-		"  2. Provide your own API key\n     Pay for what you use\n\n  Press Enter to continue\n"
-)
-
-// A start that meets Codex's sign-in screen ends at once, with or without a first message: no wait outlasts it. Its
-// refusal is coded codex_not_logged_in (the launcher's sign-in, never agent_start_stalled), carries the screen, answers
-// nothing on it, and closes the new tab as any failed start does.
-func TestCodexStartOnSignInScreenFailsAtOnce(t *testing.T) {
-	for name, tc := range map[string]struct{ screen, prompt string }{
-		"with a message":           {codexSignIn, "do the task"},
-		"older layout":             {codexSignInOlder, "do the task"},
-		"without a message":        {codexSignIn, ""},
-		"older layout, no message": {codexSignInOlder, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			n, f := stalledCodexNode(t)
-			codexStartWait = time.Minute
-			tallPane(f, 51) // drawn from the top of a tall pane, as Codex draws its first screens
-			f.setScreen("w1:p2", tc.screen)
+func codexStartScreenHarness() codexapptest.StartScreenHarness {
+	return codexapptest.StartScreenHarness{
+		Unprepared: func(t *testing.T, wait, delay time.Duration, screen, prompt string, tall, closeFail bool) codexapptest.StartRun {
+			withCodexWaits(t)
+			n, f := (*Node)(nil), (*fakeHerdr)(nil)
+			if delay > 0 {
+				withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
+				n, f, _, _ = codexStartHerdr(t, delay)
+			} else {
+				n, f = stalledCodexNode(t)
+			}
+			old := codexStartWait
+			codexStartWait = wait
+			t.Cleanup(func() { codexStartWait = old })
+			if tall {
+				tallPane(f, 51)
+			}
+			f.setScreen("w1:p2", screen)
+			if closeFail {
+				f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
+			}
 			began := time.Now()
-			_, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "prompt": tc.prompt})
-			if took := time.Since(began); took > 15*time.Second {
-				t.Errorf("took %s: waited on a screen no wait outlasts", took)
+			res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "prompt": prompt})
+			return codexapptest.StartRun{Session: res["session"], Err: err, Took: time.Since(began), Keys: f.trace("pane.send_keys"), Closed: f.trace("tab.close", "pane.close"), Pending: len(n.codexAbandoned)}
+		},
+		Prepared: func(t *testing.T, wait time.Duration, screen string, footerOnlyUnwrap, closeFail, recoverToComposer bool) codexapptest.StartRun {
+			withCodexWaits(t)
+			n, f, cwd, rf, _ := codexStartSettingsFixture(t)
+			old := codexStartWait
+			codexStartWait = wait
+			t.Cleanup(func() { codexStartWait = old })
+			if footerOnlyUnwrap {
+				f.handle("pane.read", func(p map[string]any) any {
+					return codexapptest.FooterOnlyUnwrapRead(str(p["pane_id"]), str(p["source"]), func() string { f.mu.Lock(); defer f.mu.Unlock(); return f.screen[str(p["pane_id"])] })
+				})
 			}
-			if code, _ := refusalOf(t, err); code != proto.CodeCodexNotLoggedIn || !strings.Contains(err.Error(), "codex login") ||
-				!strings.Contains(err.Error(), "Sign in with ChatGPT") {
-				t.Fatalf("refusal %q: %v", code, err)
+			drive := codexapptest.NewPreparedScreenDriver(screen, cxReady, recoverToComposer)
+			f.after(func(c herdrCall) {
+				if next := drive(c.Method, str(c.Params["pane_id"]), str(c.Params["source"]), str(c.Params["text"])); next != "" {
+					f.setScreen("w1:p2", next)
+				}
+			})
+			if closeFail {
+				f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
 			}
-			if keys := f.trace("pane.send_keys"); len(keys) != 0 {
-				t.Errorf("answered the sign-in screen: %v", keys)
-			}
-			if closed := f.trace("tab.close", "pane.close"); len(closed) == 0 {
-				t.Error("left the failed start's tab open")
-			}
-			if len(n.codexAbandoned) != 0 {
-				t.Error("a closed tab remains pending")
-			}
-		})
+			began := time.Now()
+			s, err := n.startCodex(i18n.With(t.Context(), i18n.En), n.defaultHost().(host.Launcher), cwd, "codex", []string{"codex"}, modelExecution{Model: "example", Effort: "low"}, "Review the change.", "w1", "", "")
+			return codexapptest.StartRun{Session: s, Err: err, Took: time.Since(began), Keys: f.trace("pane.send_keys"), Closed: f.trace("tab.close", "pane.close"), Turns: len(rf.sent("turn/start")), Unsubscribed: len(rf.sent("thread/unsubscribe")), Pending: len(n.codexAbandoned)}
+		},
 	}
 }
 
-// A sign-in start whose tab could not be closed is still the launcher's sign-in, not a stalled start: the cleanup's words
-// follow, and the next start must close the tab first, as after any failed cleanup.
+func TestCodexStartOnSignInScreenFailsAtOnce(t *testing.T) {
+	codexapptest.CheckCodexSignInStartup(t, codexStartScreenHarness())
+}
 func TestCodexSignInCleanupFailureKeepsItsCode(t *testing.T) {
-	n, f := stalledCodexNode(t)
-	codexStartWait = time.Minute
-	f.setScreen("w1:p2", codexSignIn)
-	f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
-	_, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "prompt": "do the task"})
-	if code, _ := refusalOf(t, err); code != proto.CodeCodexNotLoggedIn || !strings.Contains(err.Error(), "terminal unavailable") {
-		t.Fatalf("refusal %q: %v", code, err)
-	}
-	if len(n.codexAbandoned) != 1 {
-		t.Fatalf("pending cleanups %d, want 1", len(n.codexAbandoned))
-	}
+	codexapptest.CheckCodexSignInCleanupFailure(t, codexStartScreenHarness())
+}
+func TestCodexStartHooksReview(t *testing.T) {
+	codexapptest.CheckCodexHooksReviewStartup(t, codexStartScreenHarness())
 }

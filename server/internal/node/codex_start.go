@@ -403,15 +403,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		id, err = n.waitCodexThread(ctx, pane, cwd, prompt, began, &exited)
 	}
 	if err != nil {
-		shown, _ := n.readPane(ctx, pane, "recent-unwrapped", 30)
-		if strings.TrimSpace(shown) == "" { // a screen Codex draws from the top of a tall pane: the bottom rows are blank
-			shown, _ = n.readPane(ctx, pane, "visible", screen.DialogLines)
-		} else if isCodexHooksReviewRefusal(err) && !screen.CodexHooksReview(shown) {
-			// A tall pane whose footer sits near the bottom leaves recent-unwrapped non-empty with only the footer.
-			if vis, visErr := n.readPane(ctx, pane, "visible", screen.DialogLines); visErr == nil && strings.TrimSpace(vis) != "" {
-				shown = vis
-			}
-		}
+		shown := codexstart.FailureScreen(ctx, pane, err, n.readPane)
 		// Preserve the self-deleting start script and the pane at the failure before cleanup can close it (#21297).
 		scriptName, scriptContent := typed.preserveScript()
 		var failCode string
@@ -618,7 +610,7 @@ func (n *Node) waitCodexThread(ctx context.Context, pane, cwd, prompt string, be
 			return err == nil && agent != nil && agent.Agent == "codex"
 		},
 		SignInError:      codexNotLoggedIn(),
-		HooksReviewError: codexHooksReview(ctx),
+		HooksReviewError: codexstart.HooksReviewRefusal(ctx),
 		StallError: func(message string) error {
 			return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: message}
 		},
@@ -647,20 +639,6 @@ func codexTrustKeys(text string) []string { return codexstart.TrustKeys(text) }
 // start.
 func codexNotLoggedIn() error {
 	return refusal(proto.CodeCodexNotLoggedIn, i18n.T(i18n.Default, "node-codex-start.not_logged_in"), nil)
-}
-
-const codexHooksReviewReason = "hooks_review"
-
-// codexHooksReview is the refusal of a fresh start paused on Codex's native
-// "Hooks need review" prompt before the composer. Persona never trusts or
-// skips hooks on the user's behalf.
-func codexHooksReview(ctx context.Context) error {
-	return refusal(proto.CodeAgentStartStalled, i18n.T(i18n.From(ctx), "node-codex-start.hooks_review"), map[string]any{"reason": codexHooksReviewReason})
-}
-
-func isCodexHooksReviewRefusal(err error) bool {
-	var coded *rpc.Error
-	return errors.As(err, &coded) && coded.Code == proto.CodeAgentStartStalled && rawMap(coded.Data)["reason"] == codexHooksReviewReason
 }
 
 // codexThreadStart is when a rollout's thread began (its session_meta) and the text of its first user message ("" when

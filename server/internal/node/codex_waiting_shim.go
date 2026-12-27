@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/codexrewrite"
@@ -90,52 +89,26 @@ var codexLoadingRE = codexask.LoadingRE
 // shows the pane working meanwhile.
 func codexBusyStarting(text string) bool { return codexask.BusyStarting(text) }
 
-// waitCodexBox waits for the input box of Codex to be offered, for at most maxWait.
-// The folder trust dialog and an update offer are answered on the way as
-// waitCodexThread does. nil once the box shows with the model known; errCodexBoxLate when codex runs but its box did
-// not come in time; the launcher's failure (codex-start's line) at once.
+// waitCodexBox waits for Codex's input box via codexstart.WaitBox.
 func (n *Node) waitCodexBox(ctx context.Context, pane string, maxWait time.Duration, exit ...*paneStartExit) error {
-	deadline := time.Now().Add(maxWait)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(min(time.Until(deadline), codexStartPoll)):
-		}
-		text, err := n.readPane(ctx, pane, "visible", screen.DialogLines)
-		if err != nil {
-			continue
-		}
-		if err := n.codexStartupFailure(ctx, pane, text, exit); err != nil {
-			return err
-		}
-		if codexstart.SignInScreen(text) { // no input box comes before someone signs in (codex_start.go)
-			return codexNotLoggedIn()
-		}
-		if screen.CodexHooksReview(text) {
-			return codexHooksReview(ctx)
-		}
-		if n.answerCodexStartDialog(ctx, pane, text) {
-			continue
-		}
-		if screen.ReadCodex(text).View == screen.CodexComposer && !codexLoadingRE.MatchString(text) {
-			return nil
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if agent, err := n.paneAgent(ctx, pane); err == nil && agent != nil && agent.Agent == "codex" {
-		return errCodexBoxLate
-	}
-	args := i18n.Args{"seconds": maxWait.Seconds()}
-	code := "codex_no_box"
-	key := "node-codex-start.no_box"
-	if adoptedPane(ctx) != nil { // Run Agent Here (#5504) leaves the user's pane open.
-		code = "codex_no_box_here"
-		key = "node-codex-start.no_box_here"
-	}
-	return refusal(code, i18n.T(i18n.Default, key, args), args)
+	return codexstart.WaitBox(ctx, pane, maxWait, codexstart.BoxWaitPorts{
+		Poll: codexStartPoll,
+		ReadPane: func(ctx context.Context, p string) (string, error) {
+			return n.readPane(ctx, p, "visible", screen.DialogLines)
+		},
+		StartupFailure: func(ctx context.Context, p, text string) error { return n.codexStartupFailure(ctx, p, text, exit) },
+		AnswerDialog:   n.answerCodexStartDialog,
+		Loading:        codexLoadingRE.MatchString,
+		PaneIsCodex: func(ctx context.Context, p string) bool {
+			a, err := n.paneAgent(ctx, p)
+			return err == nil && a != nil && a.Agent == "codex"
+		},
+		Adopted:          adoptedPane(ctx) != nil,
+		LateError:        errCodexBoxLate,
+		SignInError:      codexNotLoggedIn(),
+		HooksReviewError: codexstart.HooksReviewRefusal(ctx),
+		NoBoxError:       refusal,
+	})
 }
 
 // answerCodexStartDialog answers what Codex shows before its input box as the user would for a start they asked for:
