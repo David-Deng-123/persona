@@ -360,7 +360,8 @@ func TestCleanCriterionReportsNormalizationAndErrors(t *testing.T) {
 	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met", Evidence: "ok"}}, nil); err == nil || !strings.Contains(err.Error(), "no done_when") {
 		t.Fatalf("empty done_when err = %v", err)
 	}
-	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 3, State: "met", Evidence: "ok"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "between 1 and 2") {
+	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 3, State: "met", Evidence: "ok"}}, doneWhen); err == nil ||
+		!strings.Contains(err.Error(), "between 1 and 2") || !strings.Contains(err.Error(), "criteria[1]") {
 		t.Fatalf("out-of-range err = %v", err)
 	}
 	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "needs evidence") {
