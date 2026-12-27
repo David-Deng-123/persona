@@ -248,7 +248,8 @@ func TestInitialStartFailedReviewParkedAndNeedsUser(t *testing.T) {
 			t.Fatalf("todo_fail_covered missing from /api/v1/todos")
 		}
 
-		// Verify stuck escalation does not fire once parked, even across a fresh service restart.
+		// Verify stuck_watch runs cleanly after a service restart, prunes the stale failed-start
+		// incident from assistant.stuck_watch, and emits no stuck / stuck_escalated messages.
 		sRestart := newService(assistant.Options{
 			Hub:     hub,
 			Store:   func() assistant.Store { return store },
@@ -259,7 +260,13 @@ func TestInitialStartFailedReviewParkedAndNeedsUser(t *testing.T) {
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); sRestart.Run(runCtx) }()
-		time.Sleep(150 * time.Millisecond)
+		waitUntil(t, "stuck_watch sweep prunes parked failed-start incident", func() bool {
+			var doc struct {
+				Incidents map[string]json.RawMessage `json:"incidents"`
+			}
+			ok, err := store.Setting(ctx, "assistant.stuck_watch", &doc)
+			return err == nil && ok && doc.Incidents["todo_fail_covered"] == nil
+		})
 		cancel()
 		<-done
 
