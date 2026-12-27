@@ -821,7 +821,7 @@ func (s *Service) updateSupervisionGuardedAt(ctx context.Context, id string, now
 			s.notifyInboxTaskProgress(progressEv)
 		}
 	}()
-	if guard != nil || len(guards) > 0 && (guards[0].DirectionID != nil || guards[0].ClearStartFailure) {
+	if guard != nil || len(guards) > 0 && (guards[0].DirectionID != nil || guards[0].ClearStartFailureAt != nil) {
 		// Match editTodo's write boundary: todos.writing -> supervise.writeMu.
 		s.todos.writing.Lock()
 		defer s.todos.writing.Unlock()
@@ -914,6 +914,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 		// Match the review period after a reload. Postgres stores PendingSince to microsecond precision.
 		park.ExternalPR.PendingSince = v.UpdatedAt.Truncate(time.Microsecond)
 	}
+	sg.ClearStartFailureAt = taskapp.ClearStartFailureForState(sg.ClearStartFailureAt, v.State)
 	if closing != nil && !t.isConcern() {
 		var err error
 		closing.expected.PriorSupervisionAt = &priorAt
@@ -953,8 +954,13 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 			}
 			cur.CoveredBy = sg.CoveredByTarget
 		}
-		if clearedFailedStart = sg.ClearStartFailure && cur.failedStart(); clearedFailedStart {
-			s.todos.applyStartFailureLocked(cur, nil, "", now.UTC(), 0)
+		if sg.ClearStartFailureAt != nil && cur.failedStart() {
+			if clearedFailedStart = taskapp.SameFailureMoment(cur.DoneAt, sg.ClearStartFailureAt); clearedFailedStart {
+				s.todos.applyStartFailureLocked(cur, nil, "", now.UTC(), 0)
+			} else if !pgLedger {
+				s.todos.unlockMutated()
+				return Supervision{}, false, taskapp.TerminalEvent{}, db.ErrTodoStateConflict
+			}
 		}
 		next := v.clone()
 		if cur.Supervision != nil { // the progress is noteProgress's: a report that came meanwhile stays

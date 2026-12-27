@@ -104,6 +104,75 @@ func TestInitialStartFailedReviewParkedAndNeedsUser(t *testing.T) {
 	seedInitialFailed("todo_fail_rework", "Initial failed task refusing rework", "conv1", "conv1")
 	seedInitialFailed("todo_fail_leader", "Initial failed worker supervised by leader", "box/sess-leader", "box/sess-leader")
 
+	// Seed a started task plan holding failed-start entries for todo_fail_covered, todo_fail_needs_user,
+	// and todo_fail_rework so we can verify planPresentation clears stale failure fields once triaged.
+	planTasksRaw, err := json.Marshal([]map[string]any{
+		{
+			"todo_id": "todo_fail_covered", "title": "Initial failed task covered by carrier",
+			"machine": "box", "cwd": "/home/me/workspace/task-a",
+			"error": "task_workspace_worktree_in_use: occupied", "error_code": "worktree_in_use",
+			"error_args": map[string]string{"launcher": "codex"}, "retry_with": []string{"claude"},
+			"workspace_error": map[string]any{"code": "worktree_in_use", "stage": "admission", "path": "/home/me/workspace/task-a"},
+			"start":           map[string]any{"state": "failed", "attempt": 1},
+		},
+		{
+			"todo_id": "todo_fail_needs_user", "title": "Initial failed task needing owner choice",
+			"machine": "box", "cwd": "/home/me/workspace/task-b",
+			"error": "task_workspace_worktree_in_use: occupied", "error_code": "worktree_in_use",
+			"error_args": map[string]string{"launcher": "codex"}, "retry_with": []string{"claude"},
+			"workspace_error": map[string]any{"code": "worktree_in_use", "stage": "admission", "path": "/home/me/workspace/task-b"},
+			"start":           map[string]any{"state": "failed", "attempt": 1},
+		},
+		{
+			"todo_id": "todo_fail_rework", "title": "Initial failed task refusing rework",
+			"machine": "box", "cwd": "/home/me/workspace/task-c",
+			"error": "task_workspace_worktree_in_use: occupied", "error_code": "worktree_in_use",
+			"start": map[string]any{"state": "failed", "attempt": 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTaskPlan(ctx, db.TaskPlanRow{
+		ID: "plan_failed_cards", Conversation: "conv1", State: "started",
+		Tasks: planTasksRaw, CreatedAt: failCoveredAt, UpdatedAt: failCoveredAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed follow-up start_failed tasks already at the rework cap so rework escalates to needs_user inside change(v).
+	seedFollowUpAtCap := func(id, title, origin, supervisor, workerSess string) {
+		t.Helper()
+		round1At := now.Add(-30 * time.Minute)
+		failAt := now.Add(-5 * time.Minute)
+		if err := store.CreateTodo(ctx, db.TodoRow{
+			ID: id, Title: title, Origin: origin, ItemType: db.ItemTypeTask,
+			CreatedAt: round1At.Add(-time.Minute), UpdatedAt: round1At.Add(-time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+			TodoID: id, Supervisor: supervisor, DoneWhen: []string{"Work delivered"},
+			State: "pending_review", Round: 3, Reviews: json.RawMessage(`[]`), UpdatedAt: round1At,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.LinkTodoAgentWithSource(ctx, id, "box", workerSess, "Round 1 worker", "/home/me/code/app", "codex", "", "plan", "plan-r1", round1At); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.FailTodo(ctx, id, "readonly_unsupported: follow-up launch failed", failAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedFollowUpAtCap("todo_followup_cap_conv", "Follow-up failed at rework cap (conv)", "conv1", "conv1", "sess-fcap-conv")
+	seedFollowUpAtCap("todo_followup_cap_leader", "Follow-up failed at rework cap (leader)", "box/sess-leader", "box/sess-leader", "sess-fcap-leader")
+	hub.mu.Lock()
+	hub.sessions["box"] = append(hub.sessions["box"],
+		proto.Session{SessionID: "sess-fcap-conv", MachineID: "box", Agent: "codex", Cwd: "/home/me/code/app", Status: proto.StatusIdle, UpdatedAt: now},
+		proto.Session{SessionID: "sess-fcap-leader", MachineID: "box", Agent: "codex", Cwd: "/home/me/code/app", Status: proto.StatusIdle, UpdatedAt: now},
+	)
+	hub.mu.Unlock()
+
 	// Seed a stuck_watch incident for todo_fail_covered that would otherwise escalate after 30 minutes.
 	staleWokeAt := failCoveredAt.Add(-35 * time.Minute)
 	if err := store.PutSetting(ctx, "assistant.stuck_watch", map[string]any{
@@ -404,6 +473,89 @@ func TestInitialStartFailedReviewParkedAndNeedsUser(t *testing.T) {
 		lifecycle, execState, startErr, _, supState, hasDoneAt := readDBState("todo_fail_leader")
 		if lifecycle != "open" || execState != "waiting_owner" || startErr != "" || hasDoneAt || supState != "needs_user" {
 			t.Fatalf("leader needs_user db state = lifecycle=%q exec=%q startErr=%q doneAt=%v sup=%q", lifecycle, execState, startErr, hasDoneAt, supState)
+		}
+	})
+
+	t.Run("plan_presentation_clears_start_failure_fields_after_parked_and_needs_user", func(t *testing.T) {
+		code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/task-plans/plan_failed_cards", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/v1/task-plans/plan_failed_cards = %d: %s", code, body)
+		}
+		var resp struct {
+			Plan struct {
+				Tasks []struct {
+					TodoID         string         `json:"todo_id"`
+					Error          string         `json:"error"`
+					ErrorCode      string         `json:"error_code"`
+					ErrorArgs      map[string]any `json:"error_args"`
+					WorkspaceError map[string]any `json:"workspace_error"`
+					RetryWith      []string       `json:"retry_with"`
+					Start          map[string]any `json:"start"`
+				} `json:"tasks"`
+			} `json:"plan"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatalf("decode task plan: %v (%s)", err, body)
+		}
+		seen := map[string]bool{}
+		for _, pt := range resp.Plan.Tasks {
+			seen[pt.TodoID] = true
+			switch pt.TodoID {
+			case "todo_fail_covered", "todo_fail_needs_user":
+				if pt.Error != "" || pt.ErrorCode != "" || len(pt.ErrorArgs) != 0 || pt.WorkspaceError != nil || len(pt.RetryWith) != 0 || pt.Start != nil {
+					t.Fatalf("planPresentation left stale failure fields on triaged %s: %+v", pt.TodoID, pt)
+				}
+			case "todo_fail_rework":
+				if pt.Error == "" || pt.ErrorCode == "" || pt.Start == nil {
+					t.Fatalf("planPresentation dropped failure fields on still-failed %s: %+v", pt.TodoID, pt)
+				}
+			}
+		}
+		if len(seen) != 3 {
+			t.Fatalf("expected 3 tasks in plan_failed_cards, got %v", seen)
+		}
+	})
+
+	t.Run("rework_cap_escalation_to_needs_user_clears_followup_start_failed", func(t *testing.T) {
+		out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id":         "todo_followup_cap_conv",
+			"verdict":         "rework",
+			"note":            "Still missing verification details",
+			"why_owner":       "priority",
+			"prior_decision":  "none",
+			"new_context":     "Rework cap reached after follow-up launch failure.",
+			"headline":        "Decide whether to continue or drop",
+			"reason":          "Reached rework limit after follow-up start failure.",
+			"recommend":       "Drop remaining item",
+			"cost_of_waiting": "Task stays paused until decided.",
+			"options": []map[string]any{
+				{"label": "Drop remaining item", "leads_to": "Close with current result."},
+				{"label": "Keep trying", "leads_to": "Start a new round manually."},
+			},
+		})
+		if err != nil {
+			t.Fatalf("conv rework-cap escalation failed: %v (%s)", err, out)
+		}
+		lifecycle, execState, startErr, _, supState, hasDoneAt := readDBState("todo_followup_cap_conv")
+		if lifecycle != "open" || execState != "waiting_owner" || startErr != "" || hasDoneAt || supState != "needs_user" {
+			t.Fatalf("conv rework-cap escalation db state = lifecycle=%q exec=%q startErr=%q doneAt=%v sup=%q, want open/waiting_owner/empty/false/needs_user",
+				lifecycle, execState, startErr, hasDoneAt, supState)
+		}
+	})
+
+	t.Run("leader_rework_cap_escalation_to_needs_user_clears_followup_start_failed", func(t *testing.T) {
+		res := callAgentTool(t, s, "box", "sess-leader", "task_review", json.RawMessage(`{
+			"todo_id":"todo_followup_cap_leader",
+			"verdict":"rework",
+			"note":"Worker still short after cap"
+		}`))
+		if res.IsError {
+			t.Fatalf("leader rework-cap escalation failed: %s", toolResultText(res))
+		}
+		lifecycle, execState, startErr, _, supState, hasDoneAt := readDBState("todo_followup_cap_leader")
+		if lifecycle != "open" || execState != "waiting_owner" || startErr != "" || hasDoneAt || supState != "needs_user" {
+			t.Fatalf("leader rework-cap escalation db state = lifecycle=%q exec=%q startErr=%q doneAt=%v sup=%q, want open/waiting_owner/empty/false/needs_user",
+				lifecycle, execState, startErr, hasDoneAt, supState)
 		}
 	})
 }
