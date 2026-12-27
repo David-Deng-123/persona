@@ -139,6 +139,9 @@ export function partitionRestoredQueued<T extends RestoredQueuedEntry>(
   ownQueued: readonly string[],
   opts: {
     authoritative: boolean;
+    /** False when QueueStrip cannot mount yet (e.g. missing session row or hidden placement): keep unverified rows
+     *  visible in `visibleOutbox` as plain sent bubbles instead of hiding them with no queue surface mounted. */
+    canShowQueueSurface?: boolean;
     fullQueued?: readonly string[];
     removingIds?: ReadonlySet<string>;
     withdrawnIds?: readonly string[];
@@ -153,6 +156,7 @@ export function partitionRestoredQueued<T extends RestoredQueuedEntry>(
   hiddenOutboxIds: Set<string>;
   unclaimedQueued: string[];
 } {
+  const canShowQueueSurface = opts.canShowQueueSurface ?? true;
   const withdrawn = withdrawnIdSet(opts.withdrawnIds);
   const remainingOwn = ownQueued.map((raw, index) => ({ raw, index }));
   const claimedFullIndices = new Set<number>();
@@ -199,7 +203,7 @@ export function partitionRestoredQueued<T extends RestoredQueuedEntry>(
       dequeuedReverse.push(e.id);
     } else {
       unverifiedReverse.push(e);
-      hiddenOutboxIds.add(e.id);
+      if (canShowQueueSurface) hiddenOutboxIds.add(e.id);
     }
   }
 

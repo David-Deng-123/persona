@@ -186,7 +186,7 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
     await settle(100);
   }
 
-  async function setupChat(opts: { initialSummaryOnly?: boolean; sid?: string } = {}) {
+  async function setupChat(opts: { initialSummaryOnly?: boolean; initialMissingRow?: boolean; sid?: string } = {}) {
     const sid = opts.sid ?? SID;
     const chat: SyncCase = {
       name: "queue_restore", description: "", chat: { machine_id: MID, session_id: sid, assistant: true }, devices: ["a"],
@@ -227,7 +227,14 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
     await act(async () => {
       const row = opts.initialSummaryOnly ? summaryRow({ session_id: sid }) : completeRow({ session_id: sid });
       store.applyCompleteSessions([], [], {});
-      if (opts.initialSummaryOnly) {
+      if (opts.initialMissingRow) {
+        store.patchAssistant({
+          machine_id: MID,
+          main: sid,
+          conversations: [],
+        } as unknown as Parameters<typeof store.patchAssistant>[0]);
+        store.getState().sessions[MID] = [];
+      } else if (opts.initialSummaryOnly) {
         // Seed summary row into assistant conversations (no complete-row mark, `waiting` boolean present).
         store.patchAssistant({
           machine_id: MID,
@@ -244,7 +251,7 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
     await mountChat(sid);
   }
 
-  async function reloadChat(opts: { initialSummaryOnly?: boolean; sid?: string } = {}) {
+  async function reloadChat(opts: { initialSummaryOnly?: boolean; initialMissingRow?: boolean; sid?: string } = {}) {
     await act(async () => root.unmount());
     store.disconnect();
     store.reset();
@@ -591,5 +598,94 @@ describe("ChatView Web queue recovery across reload and reconnect (#44284)", () 
     await settle(300);
     expect(queueRows()).toHaveLength(0);
     expect(outboxIds()).toEqual([]);
+  });
+
+  it("hides an echoed restored row immediately before a stale queue refresh without early notice disappearance or duplicates", async () => {
+    const first = "Same queued follow-up";
+    const second = "Same queued follow-up";
+    await setupChat();
+    await sendFromComposer(first);
+    await settle(10);
+    await sendFromComposer(second);
+    const [firstId] = messagePosts.map((p) => p.id);
+    currentQueued = [first, second];
+    await act(async () => store.applyCompleteSessions([completeRow()]));
+    await settle(50);
+
+    // Reload >60s later and receive the complete queue snapshot with both identical rows.
+    await settle(75_000);
+    await reloadChat();
+    await settle(200);
+    expect(queueRows()).toHaveLength(2);
+    expect(outboxIds()).toEqual([]);
+
+    // An injected/notice item tagged with firstId must NOT retire the queued row before a rendered user segment arrives.
+    const notice: Item = {
+      id: `n-${seq}#0`, seq: seq++, role: "user", kind: "text", text: "System notice",
+      client_msg_id: firstId, injected: { kind: "system", state: "supervise", line: "Notice" },
+      ts: new Date(Date.now()).toISOString(),
+    };
+    hub.apply({ append: [notice] });
+    await act(async () => hub.push({ type: "items", machine_id: MID, session_id: SID, items: [notice], history: hub.truth.history, from_seq: notice.seq - 1, to_seq: hub.truth.toSeq }));
+    await settle(50);
+    expect(queueRows()).toHaveLength(2);
+    expect(outboxIds()).toEqual([]);
+
+    // Now the real rendered user echo for firstId lands BEFORE the stale session.queued snapshot drops it.
+    const echo1: Item = {
+      id: `u-${seq}#0`, seq: seq++, role: "user", kind: "text", text: first,
+      client_msg_id: firstId, ts: new Date(Date.now()).toISOString(),
+    };
+    hub.apply({ append: [echo1] });
+    await act(async () => hub.push({ type: "items", machine_id: MID, session_id: SID, items: [echo1], history: hub.truth.history, from_seq: echo1.seq - 1, to_seq: hub.truth.toSeq }));
+    await settle(50);
+    expect(host.querySelectorAll(`[data-user-bubble][data-items="${echo1.id}"]`)).toHaveLength(1);
+    expect(queueRows()).toHaveLength(1);
+    expect(outboxIds()).toEqual([]);
+
+    // Stale queue catches up to the remaining second row: still shown once with verified controls.
+    currentQueued = [second];
+    await act(async () => store.applyCompleteSessions([completeRow()]));
+    await settle(50);
+    expect(queueRows()).toHaveLength(1);
+    expect(outboxIds()).toEqual([]);
+    expect(host.querySelectorAll("[data-queue-edit]")).toHaveLength(1);
+  });
+
+  it("keeps restored confirmed-queued items visible instead of invisible when no session row has arrived yet", async () => {
+    const first = "First while session missing";
+    const second = "Second while session missing";
+    await setupChat();
+    await sendFromComposer(first);
+    await settle(10);
+    await sendFromComposer(second);
+    const [firstId, secondId] = messagePosts.map((p) => p.id);
+    currentQueued = [first, second];
+    await act(async () => store.applyCompleteSessions([completeRow()]));
+    await settle(50);
+
+    // Reload >60s later while the main session row is completely absent (both summary and detail still pending).
+    await settle(75_000);
+    let resolveDetail!: (res: Response) => void;
+    detailResponse = () => new Promise<Response>((resolve) => { resolveDetail = resolve; });
+    await reloadChat({ initialMissingRow: true });
+    await settle(300);
+
+    // QueueStrip cannot mount without a session row, so restored entries remain visible as plain sent bubbles
+    // (never invisible and never degraded to Waiting-to-be-read / Check).
+    expect(queueRows()).toHaveLength(0);
+    expect(outboxIds()).toEqual([firstId, secondId]);
+    expect(host.querySelector('[data-outbox] [role="status"], [data-outbox] [role="alert"]')).toBeNull();
+
+    // Once the complete session row arrives, both move cleanly into QueueStrip with verified controls.
+    await act(async () => {
+      resolveDetail(json({ sessions: [completeRow()], remove: [], has_more: false, revision: "rev-arrived", total: 1 }));
+    });
+    await settle(100);
+    expect(queueRows()).toHaveLength(2);
+    expect(queueRows()[0]).toContain(first);
+    expect(queueRows()[1]).toContain(second);
+    expect(outboxIds()).toEqual([]);
+    expect(host.querySelectorAll("[data-queue-edit]")).toHaveLength(2);
   });
 });

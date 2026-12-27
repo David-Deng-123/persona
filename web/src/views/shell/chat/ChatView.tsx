@@ -237,7 +237,7 @@ import {
 } from "../../chat/follow-up-delivery";
 import type { QueueCandidate, QueueSnapshot } from "../../chat/queue-entries";
 import type { KeptWork } from "../../chat/UndeliveredBubbles";
-import { messagesInQueue } from "../../chat/queue-dedupe";
+import { echoedMessageIds as collectEchoedMessageIds, messagesInQueue } from "../../chat/queue-dedupe";
 import { acceptQueuedIds, isAuthoritativeQueueSnapshot, ownQueuedSlice, partitionPendingForRender, partitionRestoredQueued, promoteDequeuedToHandoff, QUEUE_RESTORE_MAX_WAIT_MS, QUEUE_RESTORE_RETRY_MS, removeWithdrawnQueuedIds, setQueuedRemoving, withWaitingInputs } from "../../chat/queue-handoff";
 import type { LoadOutcome } from "../../chat/ChatSearch";
 import { forgetReveals, undoReveals, useRevealTarget } from "../../chat/search-reveal";
@@ -1135,7 +1135,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     () => partitionPendingForRender(pending, ownQueued, state, withdrawnQueuedIds, summarySessionRow),
     [pending, ownQueued, state, withdrawnQueuedIds, summarySessionRow],
   );
-  const shownItemIds = useMemo(() => new Set(live.items.map((it) => it.client_msg_id)), [live.items]);
+  // Client ids already shown as rendered user transcript segments (#44101). Only rendered user segments count:
+  // a tagged notice or image-only non-segment item must not retire a queued or restored row before its bubble renders.
+  const segs = useMemo(() => segments(live.items), [live.items]);
+  const echoedMessageIds = useMemo(() => collectEchoedMessageIds(segs), [segs]);
+  const canShowQueueSurface = Boolean(chromePlacements.showQueueStrip && session);
   const {
     unverifiedRestored,
     dequeuedIds: dequeuedRestoredIds,
@@ -1144,18 +1148,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   } = useMemo(
     () => partitionRestoredQueued(outbox, ownQueued, {
       authoritative: queueSnapshotAuthoritative,
+      canShowQueueSurface,
       fullQueued: session?.queued,
       removingIds: removingQueuedIds,
       withdrawnIds: withdrawnQueuedIds,
-      shownItemIds,
+      shownItemIds: echoedMessageIds,
       pending,
       matchInboxHandoff: matchesInboxHandoff,
     }),
-    [outbox, ownQueued, queueSnapshotAuthoritative, session?.queued, removingQueuedIds, withdrawnQueuedIds, shownItemIds, pending],
+    [outbox, ownQueued, queueSnapshotAuthoritative, canShowQueueSurface, session?.queued, removingQueuedIds, withdrawnQueuedIds, echoedMessageIds, pending],
   );
   const restoredOptimisticQueue = useMemo(
     () => [
-      ...unverifiedRestored.map((e) => ({
+      ...(canShowQueueSurface ? unverifiedRestored.map((e) => ({
         id: e.id,
         raw: e.text,
         images: e.images,
@@ -1163,10 +1168,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         acceptedAt: e.acceptedAt ?? e.at,
         queued: true as const,
         posting: false as const,
-      })),
+      })) : []),
       ...sendingQueue,
     ],
-    [unverifiedRestored, sendingQueue],
+    [canShowQueueSurface, unverifiedRestored, sendingQueue],
   );
   // Sends are serialized. If the oldest queue POST is still open when its feedback times out,
   // the socket replay may be missing too. Check the newest page without retrying the write.
@@ -1193,11 +1198,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [hasQueue]);
   const visibleOutbox = useMemo(() => {
     // the message itself, in the same render: never next to its own bubble, whatever the store settles after
-    const deduped = dedupeQueuedOutbox(outbox.filter((e) => !shownItemIds.has(e.id) && !hiddenOutboxIds.has(e.id)), unclaimedQueued);
+    const deduped = dedupeQueuedOutbox(outbox.filter((e) => !echoedMessageIds.has(e.id) && !hiddenOutboxIds.has(e.id)), unclaimedQueued);
     if (!withdrawnQueuedIds?.length) return deduped;
     const withdrawn = new Set(withdrawnQueuedIds.map((id) => id.trim().toLowerCase()).filter(Boolean));
     return withdrawn.size ? deduped.filter((entry) => !withdrawn.has(entry.id.toLowerCase())) : deduped;
-  }, [outbox, shownItemIds, hiddenOutboxIds, unclaimedQueued, withdrawnQueuedIds]);
+  }, [outbox, echoedMessageIds, hiddenOutboxIds, unclaimedQueued, withdrawnQueuedIds]);
   const queueCandidates = useMemo(() => {
     const withdrawn = withdrawnQueuedIds?.length
       ? new Set(withdrawnQueuedIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
@@ -1226,7 +1231,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   itemsNow.current = live.items;
   const readItems = useCallback(() => itemsNow.current, []);
   // the message is in, the hub has not said working yet (#3654): the live row covers that wait too
-  const segs = useMemo(() => segments(live.items), [live.items]);
   const lastSeg = segs[segs.length - 1];
   const activeForeground = useMemo(() => foregroundTurnOf(lastSeg), [lastSeg]);
   // Every tool step across the session's segments, used to assign command-only approval cards once globally.
@@ -5508,6 +5512,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         canEdit={canCompose && unverifiedRestored.length === 0}
         compact={short}
         persona={assistant ? persona.name : undefined}
+        echoedIds={echoedMessageIds}
         pending={queueCandidates}
         optimistic={optimisticQueue}
         memory={queueMemory}
@@ -5523,7 +5528,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onOpenBackgroundTask={embedded ? undefined : openBackgroundTask}
       />
     ) : null),
-    [chromePlacements.showQueueStrip, session, hasQueue, showAmbientWait, draftKey, canCompose, unverifiedRestored.length, short, assistant, persona.name, queueCandidates, optimisticQueue, queuedAccepted, queuedRemoving, queuedRemoved, cancelQueued, queueView, offlineLine, queuedWaitTasks, canStopForeground, interrupt, stopping, embedded, openBackgroundTask],
+    [chromePlacements.showQueueStrip, session, hasQueue, showAmbientWait, draftKey, canCompose, unverifiedRestored.length, short, assistant, persona.name, echoedMessageIds, queueCandidates, optimisticQueue, queuedAccepted, queuedRemoving, queuedRemoved, cancelQueued, queueView, offlineLine, queuedWaitTasks, canStopForeground, interrupt, stopping, embedded, openBackgroundTask],
   );
   // with the plan's pill showing and no status bar, "Jump to bottom" goes beside it (over the chat, they hid each other);
   // beside the bar it floats, so the bar keeps its place and width (#24239). The plan's pill keeps one wrapper either
