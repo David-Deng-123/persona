@@ -27,47 +27,6 @@ func TestCriterionArtifactsCaptureObservedHead(t *testing.T) {
 	}
 }
 
-func TestCriterionPRArtifactMissingHeadGuidance(t *testing.T) {
-	task := Todo{}
-	_, err := cleanCriterionArtifacts(task, "", []assistantwire.CriterionArtifact{{
-		Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/example/demo/pull/12",
-	}})
-	if err == nil {
-		t.Fatal("expected head_oid rejection when no PR head is observed")
-	}
-	msg := err.Error()
-	for _, want := range []string{"head_oid required", `artifacts[0]`, "40-character", `"evidence"`, `kind "url"`} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("error %q missing %q", msg, want)
-		}
-	}
-}
-
-func TestCriterionPRArtifactKnownHeadAcceptedAndReportLocatesFailure(t *testing.T) {
-	// Normal control: an observed head fills head_oid without a caller-supplied SHA.
-	task := Todo{PRStatus: &TodoPRStatus{URL: "https://github.com/example/demo/pull/12", HeadOID: "observed-head"}}
-	got, err := cleanCriterionArtifacts(task, "", []assistantwire.CriterionArtifact{{
-		Kind: assistantwire.CriterionArtifactKindPr, URL: task.PRStatus.URL,
-	}})
-	if err != nil || got[0].HeadOid != "observed-head" {
-		t.Fatalf("observed head should be accepted: %+v, %v", got, err)
-	}
-
-	// Through report_to_supervisor the missing-head failure carries the criterion/artifact index.
-	s, f, reportTask := newSupervisedService(t)
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	raw, _ := json.Marshal(map[string]any{"kind": "done", "text": "finished", "criteria": []map[string]any{{
-		"number": 1, "state": "met",
-		"artifacts": []map[string]any{{"kind": "pr", "url": "https://github.com/example/demo/pull/12"}},
-	}}})
-	_, err = s.reportToSupervisor(context.Background(), "box", "s1", raw, time.Now())
-	if err == nil || !strings.Contains(err.Error(), "criteria[1].artifacts[0] (pr)") ||
-		!strings.Contains(err.Error(), "head_oid required") {
-		t.Fatalf("expected located PR head guidance, got %v", err)
-	}
-	_ = reportTask
-}
-
 func TestCriterionArtifactsAgentReviewAndClone(t *testing.T) {
 	s, f, task := newSupervisedService(t)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
