@@ -125,8 +125,6 @@ func RenderKBGetTool(
 	}
 	if outward {
 		kb.FilterDetail(d, hideForGrant(e, nil))
-	} else if kind == kb.KindProject && (section == "" || section == "all") && (offset <= 0 || limit > 0) {
-		d.WorkspaceContext = projectContext(ctx, workspaces, d.ID)
 	}
 	var chatDay *chatDayView
 	if day != "" && (section == "" || section == "all" || section == "messages") {
@@ -163,6 +161,11 @@ func RenderKBGetTool(
 		recapActions:   recapActions,
 		recordingsAt:   recordingsAt,
 		priority:       priority,
+	}
+	if !outward && kind == kb.KindProject && (section == "" || section == "all") && (offset <= 0 || limit > 0) {
+		if rows := projectContext(ctx, workspaces, d.ID); len(rows) > 0 {
+			return render.projectWithContext(rows, maxBytes), nil
+		}
 	}
 	out, info := render.run(maxBytes)
 	if plan == nil || !plan.indexAllowed() || (!plan.recentClipped && !info.transcriptCut()) {

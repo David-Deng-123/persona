@@ -116,10 +116,7 @@ func renderSection(
 	case "compact":
 		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, loc, reviewText, minutesActions, recapActions, restricted, scopeHidden, priority...), d.Path)
 	default:
-		if kind == kb.KindProject && !restricted {
-			prefix = renderWorkspaceContext(d.WorkspaceContext, DefaultKBGetMaxBytes/2)
-		}
-		return FitKBGet(prefix+renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, chatDay, priority...), d.Path)
+		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, chatDay, priority...), d.Path)
 	}
 }
 
@@ -260,17 +257,7 @@ func renderKBGetBoundedWithPath(
 	if hideLocalPath {
 		displayPath = ""
 	}
-	full := section == "" || section == "all"
-	if full && kind == kb.KindProject && !hideLocalPath && len(d.WorkspaceContext) > 0 && (offset <= 0 || limit > 0) {
-		history := renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, scopeHidden, chatDay, priority...)
-		budget := effectiveKBGetMaxBytes(maxBytes)
-		prefix := renderWorkspaceContext(d.WorkspaceContext, budget/2)
-		if limit > 0 && maxBytes <= 0 {
-			return FitKBGet(prefix+history, displayPath)
-		}
-		return fitProjectHistory(prefix, history, displayPath, budget)
-	}
-	if full && limit == 0 {
+	if (section == "" || section == "all") && limit == 0 {
 		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, chatDay, priority...)
 		if hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
@@ -285,6 +272,19 @@ func renderKBGetBoundedWithPath(
 		return FitKBGetBounded(out, displayPath, maxBytes, 0)
 	}
 	return out
+}
+
+// projectWithContext reserves the first part of the full owner view before
+// fitting history. Only line-limited requests pass a log offset to the renderer.
+func (r kbGetRender) projectWithContext(rows []kbwire.WorkspaceContext, maxBytes int) string {
+	budget := effectiveKBGetMaxBytes(maxBytes)
+	prefix := renderWorkspaceContext(rows, budget/2)
+	history := renderKBGetFullRaw(r.e, r.kind, r.detail, r.limit, r.offset, r.loc, r.lang, r.review,
+		r.minutesActions, r.recapActions, r.recordingsAt, false, nil, nil, r.priority...)
+	if r.limit > 0 && maxBytes <= 0 {
+		return FitKBGet(prefix+history, r.detail.Path)
+	}
+	return fitProjectHistory(prefix, history, r.detail.Path, budget)
 }
 
 // renderWorkspaceContext divides the reserved space among directions. A long

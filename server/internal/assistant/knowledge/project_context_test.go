@@ -96,10 +96,17 @@ func TestWorkspaceProjectDetail(t *testing.T) {
 	s.BindExtensions(src)
 	raw := read("full")
 	var response struct {
-		Detail kbwire.Detail `json:"detail"`
+		Detail kbwire.ProjectDetail `json:"detail"`
 	}
 	if err := json.Unmarshal([]byte(raw), &response); err != nil {
 		t.Fatal(err)
+	}
+	if response.Detail.Detail == nil || response.Detail.ID != "park" {
+		t.Fatal("missing historical project detail")
+	}
+	shared, err := json.Marshal(response.Detail.Detail)
+	if err != nil || strings.Contains(string(shared), "workspace_context") {
+		t.Fatalf("extension detail must omit workspace context: %v", err)
 	}
 	rows := response.Detail.WorkspaceContext
 	if len(rows) != 2 || rows[0].WorkspaceID != "east" || rows[1].Brief != "Brief west" || rows[0].BindingRevision != 3 || strings.Contains(raw, "private") || strings.Contains(raw, "authorized") {

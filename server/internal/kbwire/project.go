@@ -86,6 +86,13 @@ type WorkspaceArtifact struct {
 	Public  bool   `json:"public"`
 }
 
+// ProjectDetail adds owner-only context to the HTTP response. Keep the
+// extension protocol's shared Detail independent of these publications.
+type ProjectDetail struct {
+	*Detail
+	WorkspaceContext []WorkspaceContext `json:"workspace_context,omitempty"`
+}
+
 // WorkspaceContext is the approved, read-only projection for a project reader.
 type WorkspaceContext struct {
 	WorkspaceBinding

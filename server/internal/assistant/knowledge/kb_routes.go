@@ -150,10 +150,12 @@ func (s *Component) routes() {
 			return
 		}
 		kb.FilterDetail(d, hidden)
-		if d.Kind == kb.KindProject && s.full(r) && r.Header.Get(assistantwire.ExtensionHeader) == "" {
-			d.WorkspaceContext = projectContext(r.Context(), s.workspaces, d.ID)
-		}
 		var detailPayload any = d
+		if d.Kind == kb.KindProject && s.full(r) && r.Header.Get(assistantwire.ExtensionHeader) == "" {
+			if rows := projectContext(r.Context(), s.workspaces, d.ID); len(rows) > 0 {
+				detailPayload = kbwire.ProjectDetail{Detail: d, WorkspaceContext: rows}
+			}
+		}
 		if d.Kind == kb.KindRecording && s.full(r) {
 			explanations, privateAsks := e.Store.ReadPrivateLive(d.ID)
 			if len(explanations) > 0 || len(privateAsks) > 0 {
