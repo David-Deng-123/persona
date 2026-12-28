@@ -175,14 +175,7 @@ func installMCPManifest(t *testing.T, h *Manager, manifest string) string {
 	doLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do.log")
 	doCtxLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do-ctx.log")
 	dir := declarativePackage(t, manifest)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	launcher := fmt.Sprintf("#!/bin/sh\nMCP_TOOLS_FIXTURE_LOG=%q MCP_TOOLS_DO_LOG=%q MCP_TOOLS_DO_CTX_LOG=%q PERSONA_TEST_PLUGIN=mcptools exec %q \"$@\"\n", callLog, doLog, doCtxLog, self)
-	if err := os.WriteFile(filepath.Join(dir, "mcptest"), []byte(launcher), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	exttoolstest.WriteMCPLauncher(t, dir, callLog, doLog, doCtxLog)
 	installForTest(t, h, dir)
 	waitLong(t, "the mcptest extension registered", func() bool {
 		hp := h.extensions.get("mcptest")
@@ -191,41 +184,8 @@ func installMCPManifest(t *testing.T, h *Manager, manifest string) string {
 	return callLog
 }
 
-// mcpToolsTestManifest is the mcptest package declaration shared by installMCPToolsExtension and the
-// same-version reinstall regression: eight tools (five reads, one mixed and two writes; mcptest_shared carries agents:true
-// and the write mcptest_save also carries agents:true to prove writes are forced out of the Agents list) plus a
-// note configuration schema used by the config-change revision test. The reinstall test installs this exact
-// manifest at the same version from a fresh directory so only the installation revision (InstalledAt/UpdatedAt)
-// changes.
 func mcpToolsTestManifest(platform string) string {
-	return fmt.Sprintf(`{
-  "manifest_version": 1,
-  "id": "mcptest",
-  "name": "MCP Tools Test",
-  "version": "1.0.0",
-  "engines": {"plugin_protocol": 1},
-  "activation_events": ["on_call"],
-  "runtime": {"command": {%q: "mcptest"}},
-  "configuration": {"type": "object", "properties": {"note": {"type": "string"}}},
-  "contributes": {"mcp_tools": [
-    {"id": "mcptest_find", "description": "Find a thing.", "access": "read",
-     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
-    {"id": "mcptest_shared", "description": "A shared read tool.", "access": "read", "agents": true,
-     "input_schema": {"type": "object", "properties": {}}},
-    {"id": "mcptest_err", "description": "Always fails.", "access": "read",
-     "input_schema": {"type": "object", "properties": {}}},
-    {"id": "mcptest_timeoutcode", "description": "Fails with a program timeout code.", "access": "read",
-     "input_schema": {"type": "object", "properties": {}}},
-    {"id": "mcptest_slow", "description": "Answers slowly, for the timeout mapping.", "access": "read",
-     "input_schema": {"type": "object", "properties": {}}},
-    {"id": "mcptest_manage", "description": "Query items or change their state.", "access": "mixed", "agents": true,
-     "input_schema": {"type":"object","properties":{"action":{"type":"string"}}}},
-    {"id": "mcptest_save", "description": "Save a thing (write).", "access": "write", "agents": true,
-     "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}},
-    {"id": "mcptest_bad", "description": "A write whose description fails.", "access": "write",
-     "input_schema": {"type": "object", "properties": {}}}
-  ]}
-}`, platform)
+	return exttoolstest.MCPManifest(platform)
 }
 
 // mcpWriteDoLogPath returns the mcp_tools.do request-id log installMCPToolsExtension put next to the call log.
@@ -1126,14 +1086,7 @@ func TestWorkspaceProviderLifecycle(t *testing.T) {
 	}
 	manifest := strings.Replace(mcpToolsTestManifest(runtime.GOOS+"-"+runtime.GOARCH), "mcptest_find", "mcptest_project_projection", 1)
 	dir := declarativePackage(t, manifest)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	launcher := fmt.Sprintf("#!/bin/sh\nPERSONA_TEST_PLUGIN=mcptools exec %q \"$@\"\n", self)
-	if err := os.WriteFile(filepath.Join(dir, "mcptest"), []byte(launcher), 0755); err != nil {
-		t.Fatal(err)
-	}
+	exttoolstest.WriteMCPLauncher(t, dir, "", "", "")
 	if _, err := h.extensions.reg.AddDev(dir, nil, nil); err != nil {
 		t.Fatal(err)
 	}
