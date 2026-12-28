@@ -49,3 +49,47 @@ type ProjectFreshness struct {
 	Evidence     []ProjectEvidenceRef             `json:"evidence,omitempty"`
 	Fields       map[string]ProjectFieldFreshness `json:"fields"`
 }
+
+// WorkspaceID names one workspace in the active provider.
+type WorkspaceID string
+
+// ProjectID is the canonical slug of a KB project.
+type ProjectID string
+
+// WorkspaceBinding identifies a single incarnation of a workspace's project link.
+type WorkspaceBinding struct {
+	WorkspaceID     WorkspaceID `json:"workspace_id"`
+	ProjectID       ProjectID   `json:"project_id"`
+	BindingRevision int         `json:"binding_revision"`
+}
+
+// WorkspacePublication is the experimental provider response. The publication
+// stamp is captured at approval, independently of the live binding.
+type WorkspacePublication struct {
+	Binding    WorkspaceBinding    `json:"binding"`
+	Published  WorkspaceBinding    `json:"published"`
+	Authorized bool                `json:"authorized"`
+	Brief      string              `json:"brief"`
+	Decisions  []WorkspaceDecision `json:"decisions"`
+	Artifacts  []WorkspaceArtifact `json:"artifacts"`
+}
+
+// WorkspaceDecision carries the current status of a selected decision.
+type WorkspaceDecision struct {
+	Text   string `json:"text"`
+	Status string `json:"status"`
+}
+
+// WorkspaceArtifact carries only the visibility and summary of a selected item.
+type WorkspaceArtifact struct {
+	Summary string `json:"summary"`
+	Public  bool   `json:"public"`
+}
+
+// WorkspaceContext is the approved, read-only projection for a project reader.
+type WorkspaceContext struct {
+	WorkspaceBinding
+	Brief     string   `json:"brief"`
+	Decisions []string `json:"decisions,omitempty"`
+	Artifacts []string `json:"artifacts,omitempty"`
+}

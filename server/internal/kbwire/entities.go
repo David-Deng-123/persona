@@ -37,6 +37,8 @@ type Detail struct {
 	ProjectMode string            `json:"project_mode,omitempty"`
 	Freshness   *ProjectFreshness `json:"freshness,omitempty"`
 	Sources     []ProjectSource   `json:"sources,omitempty"`
+	// WorkspaceContext is shared only on authorized project detail reads.
+	WorkspaceContext []WorkspaceContext `json:"workspace_context,omitempty"`
 	// SummaryPolicy is omitted when project summaries update automatically.
 	SummaryPolicy string `json:"summary_policy,omitempty"`
 	// Links are the linked projects, chats and people, named and ranked.

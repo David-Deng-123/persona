@@ -150,6 +150,9 @@ func (s *Component) routes() {
 			return
 		}
 		kb.FilterDetail(d, hidden)
+		if d.Kind == kb.KindProject && s.full(r) && r.Header.Get(assistantwire.ExtensionHeader) == "" {
+			d.WorkspaceContext = projectContext(r.Context(), s.workspaces, d.ID)
+		}
 		var detailPayload any = d
 		if d.Kind == kb.KindRecording && s.full(r) {
 			explanations, privateAsks := e.Store.ReadPrivateLive(d.ID)

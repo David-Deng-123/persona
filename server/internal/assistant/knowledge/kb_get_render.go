@@ -14,14 +14,15 @@ import (
 	"github.com/nwverse/persona/server/internal/entityref"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Sectioned and compact rendering for kb_get (#26414).
 //
-// Leaving section empty (or "all") keeps the historical full rendering byte-for-byte so existing callers and
-// tests are unaffected. Callers that want smaller inline payloads without spilling to disk can pass
+// The full view prepends shared project context when present. Without it the historical output is unchanged.
+// Callers that want smaller inline payloads without spilling to disk can pass
 // section="compact" (essentials of meta + summary + latest log tail), or read individual sections ("meta",
 // "summary", "log", "messages") with optional recent_chars, limit and offset parameters.
 
@@ -115,7 +116,10 @@ func renderSection(
 	case "compact":
 		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, loc, reviewText, minutesActions, recapActions, restricted, scopeHidden, priority...), d.Path)
 	default:
-		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, chatDay, priority...), d.Path)
+		if kind == kb.KindProject && !restricted {
+			prefix = renderWorkspaceContext(d.WorkspaceContext, DefaultKBGetMaxBytes/2)
+		}
+		return FitKBGet(prefix+renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, chatDay, priority...), d.Path)
 	}
 }
 
@@ -256,7 +260,17 @@ func renderKBGetBoundedWithPath(
 	if hideLocalPath {
 		displayPath = ""
 	}
-	if (section == "" || section == "all") && limit == 0 {
+	full := section == "" || section == "all"
+	if full && kind == kb.KindProject && !hideLocalPath && len(d.WorkspaceContext) > 0 && (offset <= 0 || limit > 0) {
+		history := renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, scopeHidden, chatDay, priority...)
+		budget := effectiveKBGetMaxBytes(maxBytes)
+		prefix := renderWorkspaceContext(d.WorkspaceContext, budget/2)
+		if limit > 0 && maxBytes <= 0 {
+			return FitKBGet(prefix+history, displayPath)
+		}
+		return fitProjectHistory(prefix, history, displayPath, budget)
+	}
+	if full && limit == 0 {
 		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, chatDay, priority...)
 		if hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
@@ -271,6 +285,40 @@ func renderKBGetBoundedWithPath(
 		return FitKBGetBounded(out, displayPath, maxBytes, 0)
 	}
 	return out
+}
+
+// renderWorkspaceContext divides the reserved space among directions. A long
+// brief leaves room for decisions, which in turn leave room for artifacts.
+func renderWorkspaceContext(rows []kbwire.WorkspaceContext, budget int) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("workspace_context:\n")
+	for i, row := range rows {
+		left := budget - b.Len()
+		if left < 128 {
+			break
+		}
+		end := b.Len() + min(left, max(128, left/(len(rows)-i)))
+		fmt.Fprintf(&b, "[%s] ", textfmt.ClipBytes(string(row.WorkspaceID), (end-b.Len())/4))
+		write := func(text string, more bool) {
+			n := end - b.Len() - 1
+			if more {
+				n /= 2
+			}
+			b.WriteString(textfmt.ClipBytes(text, n))
+			b.WriteByte('\n')
+		}
+		write(row.Brief, len(row.Decisions)+len(row.Artifacts) > 0)
+		if len(row.Decisions) > 0 {
+			write("Confirmed: "+strings.Join(row.Decisions, "\nConfirmed: "), len(row.Artifacts) > 0)
+		}
+		if len(row.Artifacts) > 0 {
+			write("Artifact: "+strings.Join(row.Artifacts, "\nArtifact: "), false)
+		}
+	}
+	return b.String()
 }
 
 func stripKBGetPathHeader(out, localPath string) string {
