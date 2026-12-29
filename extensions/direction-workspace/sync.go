@@ -155,11 +155,11 @@ func (s store) initDir(dir string, req initRequest) (initResult, error) {
 	// Minimal direction.json: the importer also accepts the "project" alias
 	// and ancestor projects.json, but the scaffold writes the canonical keys.
 	fileMeta := struct {
-		WorkspaceID  string `json:"workspace_id"`
-		Title        string `json:"title"`
-		Project      string `json:"project_id,omitempty"`
-		ProjectName  string `json:"project_name,omitempty"`
-		Revision     int    `json:"binding_revision,omitempty"`
+		WorkspaceID string `json:"workspace_id"`
+		Title       string `json:"title"`
+		Project     string `json:"project_id,omitempty"`
+		ProjectName string `json:"project_name,omitempty"`
+		Revision    int    `json:"binding_revision,omitempty"`
 	}{
 		WorkspaceID: id,
 		Title:       title,
