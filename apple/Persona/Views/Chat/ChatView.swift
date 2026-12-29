@@ -3026,7 +3026,7 @@ struct ChatView: View {
     private var chatTranscript: some View {
         let transcript = ChatRegion(name: "ChatTranscript.body") { chatScroll() }
         return ChatRegion(name: "ChatTranscriptChrome.body") {
-            let floatingCollapsed = compactFloatingCollapsed
+            let floatingCollapsed = compactFloatingLayoutCollapsed
             let under = floatingCollapsed ? 0 : underFooter
             transcript
                 // Run on under the home indicator past the footer (`floatsComposer`) without taking its inset: safe
@@ -3110,7 +3110,8 @@ struct ChatView: View {
                 if abs(footerRoom.footer - h) >= 0.5 { footerRoom.footer = h }
             }
             #if os(iOS)
-            .modifier(CompactFloatingFooter(isCollapsed: { compactFloatingCollapsed }))
+            .modifier(CompactFloatingFooter(isCollapsed: { compactFloatingCollapsed },
+                                            usesZeroHeight: { compactFloatingLayoutCollapsed }))
             #endif
             #if DEBUG
             // Where the foot of the conversation actually landed on the window, noted with the shell's events so
@@ -4801,7 +4802,7 @@ struct ChatView: View {
     }
 
     private func scrollViewport(_ list: some View, questionLayout: ChatQuestionReadLayout?) -> some View {
-        let collapsed = compactFloatingCollapsed
+        let collapsed = compactFloatingLayoutCollapsed
         let under: CGFloat = collapsed ? 0 : underFooter
         #if os(iOS)
         let bottomContentMargin = collapsed

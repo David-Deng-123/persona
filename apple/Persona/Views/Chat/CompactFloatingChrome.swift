@@ -213,6 +213,7 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
 /// warm-up delay. Once mounted, the editor never leaves this slot on a scroll collapse.
 struct CompactFloatingFooter: ViewModifier {
     let isCollapsed: () -> Bool
+    let usesZeroHeight: () -> Bool
     @State private var mounted = false
 
     func body(content: Content) -> some View {
@@ -226,11 +227,12 @@ struct CompactFloatingFooter: ViewModifier {
                     if !Task.isCancelled { mounted = true }
                 }
         } else {
-            // Measure the natural height inside the zero-height slot, including on
-            // width changes. The next expansion can use the correct overlap immediately.
+            // Keep the natural measurement through width changes. Bottom alignment lets
+            // the shell appear in place before the next tick updates scroll clearance.
+            let zeroHeight = usesZeroHeight()
             content
-                .fixedSize(horizontal: false, vertical: collapsed)
-                .frame(height: collapsed ? 0 : nil, alignment: .bottom)
+                .fixedSize(horizontal: false, vertical: zeroHeight)
+                .frame(height: zeroHeight ? 0 : nil, alignment: .bottom)
                 .opacity(collapsed ? 0 : 1)
                 .allowsHitTesting(!collapsed)
                 .accessibilityHidden(collapsed)
@@ -259,30 +261,39 @@ struct CompactFloatingFocus: ViewModifier {
     @ObservationIgnored var state: CompactFloatingChromeState = .initial {
         didSet {
             guard oldValue.manuallyExpanded != state.manuallyExpanded else { return }
-            manuallyExpanded = state.manuallyExpanded
-            if !manuallyExpanded {
+            if state.manuallyExpanded {
+                if pendingFocusRequest == nil { reservesFooterSpace = true }
+            } else {
+                reservesFooterSpace = false
                 pendingFocusRequest = nil
                 pendingAttachRequest = nil
                 pendingDictationRequest = nil
             }
         }
     }
-    private(set) var manuallyExpanded = false
+    // A Compose tap only swaps the visible controls in its first frame. Reflow the
+    // viewport with the keyboard request, or immediately for attach and dictation.
+    private(set) var reservesFooterSpace = false
+    var manuallyExpanded: Bool { reservesFooterSpace || pendingFocusRequest != nil }
     var hasDraft = false
     var hasAttachments = false
     var isDictating = false
     var isAttachPresented = false
-    var pendingFocusRequest: UUID?
+    private(set) var pendingFocusRequest: UUID? {
+        didSet {
+            if pendingFocusRequest == nil && state.manuallyExpanded { reservesFooterSpace = true }
+        }
+    }
     var pendingAttachRequest: UUID?
     var pendingDictationRequest: DictationRequest?
 
     init() {}
 
     func expandAndFocus(now: Date = .now) {
+        pendingFocusRequest = UUID()
         state.expandManually(now: now)
         pendingAttachRequest = nil
         pendingDictationRequest = nil
-        pendingFocusRequest = UUID()
     }
 
     func expandAndAttach(now: Date = .now) {

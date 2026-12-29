@@ -206,6 +206,10 @@ extension ChatView {
         !floatingChrome.manuallyExpanded && compactFloatingInputs.canCollapse
     }
 
+    var compactFloatingLayoutCollapsed: Bool {
+        !floatingChrome.reservesFooterSpace && compactFloatingInputs.canCollapse
+    }
+
     @inline(never) func handleCompactFloatingDrag(delta: CGFloat) {
         guard compactFloatingActive, scratch.userDragging, delta != 0 else { return }
         let inputs = compactFloatingInputs
@@ -303,7 +307,7 @@ extension ChatView {
     }
     #else
     var compactFloatingActive: Bool { false }
-    var compactFloatingCollapsed: Bool { false }
+    var compactFloatingLayoutCollapsed: Bool { false }
     #endif
 
     /// The finger lifted: never stay half folded. At the newest the chrome folds (the page is all chat); elsewhere

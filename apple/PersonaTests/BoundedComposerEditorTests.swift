@@ -254,7 +254,8 @@ import UIKit
         let footer = HostedEditor(state: state)
             .modifier(CompactFloatingFocus(controller: controller) { state.focused = true })
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
-            .modifier(CompactFloatingFooter(isCollapsed: { !controller.manuallyExpanded }))
+            .modifier(CompactFloatingFooter(isCollapsed: { !controller.manuallyExpanded },
+                                            usesZeroHeight: { !controller.reservesFooterSpace }))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slot = $0 }
         let host = UIHostingController(rootView: VStack { Spacer(); footer })
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
