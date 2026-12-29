@@ -245,6 +245,55 @@ import UIKit
         }
     }
 
+    @Test func floatingFooterKeepsTheMeasuredTextViewAcrossCollapseAndRefocus() async throws {
+        let state = HostState()
+        let controller = CompactFloatingController()
+        let inputs = CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true)
+        var measured: CGFloat = 0
+        var slot: CGFloat = -1
+        let footer = HostedEditor(state: state)
+            .modifier(CompactFloatingFocus(controller: controller) { state.focused = true })
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
+            .modifier(CompactFloatingFooter(isCollapsed: { !controller.manuallyExpanded }))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slot = $0 }
+        let host = UIHostingController(rootView: VStack { Spacer(); footer })
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try #require(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            let wasKey = window.isKeyWindow
+            window.isHidden = true
+            window.rootViewController = nil
+            if wasKey { previousKey?.makeKey() }
+        }
+
+        try await waitForComposer("The collapsed editor did not warm up") { slot == 0 && measured > 0 }
+        let editor = try #require(findComposerTextView(in: host.view))
+        let height = measured
+        let start = Date.now
+        for _ in 0..<2 {
+            controller.expandAndFocus(now: start)
+            #expect(!state.focused && !editor.isFirstResponder)
+            try await waitForComposer("The expanded editor did not take focus") {
+                slot == height && editor.isFirstResponder
+            }
+            #expect(controller.pendingFocusRequest == nil)
+            state.focused = false
+            try #require(settle(window) { !editor.isFirstResponder })
+            let point = editor.convert(CGPoint(x: editor.bounds.midX, y: editor.bounds.midY), to: window)
+            let collapsed = controller.state.recordDrag(delta: 24, userDragging: true, inputs: inputs,
+                                                        now: start.addingTimeInterval(1))
+            #expect(collapsed)
+            try #require(settle(window) { slot == 0 })
+            #expect(measured == height)
+            #expect(findComposerTextView(in: host.view) === editor)
+            #expect(window.hitTest(point, with: nil)?.isDescendant(of: editor) != true)
+        }
+    }
+
     @Test func singleTextViewIdentitySurvivesTransitionsAndClearsUnicodeDraftSafely() throws {
         let state = HostState()
         let host = UIHostingController(rootView: HostedEditor(state: state))
@@ -649,6 +698,7 @@ import UIKit
         let control = try #require(button)
         try #require(control.accessibilityActivate(), "Failed to activate \(id)")
     }
+    #endif
 
     // Metrics and selection changes are published asynchronously on the main queue.
     private func waitForComposer(_ reason: String, until condition: () -> Bool) async throws {
@@ -658,7 +708,6 @@ import UIKit
             try await Task.sleep(for: .milliseconds(10))
         }
     }
-    #endif
 
     /// FIFO behind queued main-queue focus transitions, rather than a timing sleep.
     private func nextMainQueueTurn() async {

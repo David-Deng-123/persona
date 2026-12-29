@@ -95,6 +95,8 @@ nonisolated struct CompactFloatingChromeInputs: Equatable, Sendable {
             && !isSideBars
     }
 
+    var canCollapse: Bool { isEligible && !mustStayExpanded }
+
     /// Any active composition, draft, attachment, dictation, mention menu, or critical card keeps the full composer open.
     var mustStayExpanded: Bool {
         isFocused
@@ -125,9 +127,7 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
     var lastExpandedAt: Date = .distantPast
 
     func mode(for inputs: CompactFloatingChromeInputs) -> ComposerMode {
-        guard inputs.isEligible else { return .expanded }
-        if inputs.mustStayExpanded || manuallyExpanded { return .expanded }
-        return .floatingPill
+        !manuallyExpanded && inputs.canCollapse ? .floatingPill : .expanded
     }
 
     func isCollapsed(for inputs: CompactFloatingChromeInputs) -> Bool {
@@ -162,11 +162,7 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
         inputs: CompactFloatingChromeInputs,
         now: Date = .now
     ) -> Bool {
-        guard userDragging, inputs.isEligible, manuallyExpanded else { return false }
-        guard !inputs.hasDraft, !inputs.hasAttachments, !inputs.isDictating,
-              !inputs.hasBlockingFooterContent, !inputs.attachPresented else {
-            return false
-        }
+        guard userDragging, manuallyExpanded, inputs.canCollapse else { return false }
         guard now.timeIntervalSince(lastExpandedAt) >= Self.expandGraceInterval else { return false }
         dragAccumulated += abs(delta)
         if dragAccumulated >= Self.collapseDragThreshold {
@@ -184,8 +180,7 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
         inputs: CompactFloatingChromeInputs,
         now: Date = .now
     ) -> Bool {
-        guard inputs.isEligible, manuallyExpanded else { return false }
-        guard !inputs.mustStayExpanded else { return false }
+        guard manuallyExpanded, inputs.canCollapse else { return false }
         guard now.timeIntervalSince(lastExpandedAt) >= Self.expandGraceInterval else { return false }
         manuallyExpanded = false
         dragAccumulated = 0
@@ -204,9 +199,75 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
 }
 
 #if os(iOS)
+/// The display link retains its target until the first tick returns false.
+@MainActor private func nextComposerFrame() async {
+    await withCheckedContinuation { continuation in
+        _ = FrameTicker { _ in
+            continuation.resume()
+            return false
+        }
+    }
+}
+
+/// Leave the first chat frame free to draw the transcript. An early tap bypasses the
+/// warm-up delay. Once mounted, the editor never leaves this slot on a scroll collapse.
+struct CompactFloatingFooter: ViewModifier {
+    let isCollapsed: () -> Bool
+    @State private var mounted = false
+
+    func body(content: Content) -> some View {
+        let collapsed = isCollapsed()
+        if !mounted && collapsed {
+            Color.clear.frame(height: .zero)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .task {
+                    await nextComposerFrame()
+                    if !Task.isCancelled { mounted = true }
+                }
+        } else {
+            // Measure the natural height inside the zero-height slot, including on
+            // width changes. The next expansion can use the correct overlap immediately.
+            content
+                .fixedSize(horizontal: false, vertical: collapsed)
+                .frame(height: collapsed ? 0 : nil, alignment: .bottom)
+                .opacity(collapsed ? 0 : 1)
+                .allowsHitTesting(!collapsed)
+                .accessibilityHidden(collapsed)
+                .onAppear { mounted = true }
+        }
+    }
+}
+
+/// Observe the request here so submitting and consuming it do not rebuild the composer.
+struct CompactFloatingFocus: ViewModifier {
+    let controller: CompactFloatingController?
+    let focus: () -> Void
+
+    func body(content: Content) -> some View {
+        let request = controller?.pendingFocusRequest
+        content.task(id: request) {
+            guard let controller, let request, await controller.focusAfterExpansion(request) else { return }
+            focus()
+        }
+    }
+}
+
 /// Per-chat coordinator for compact floating chrome; cheap, side-effect-free `init()` (P3).
 @MainActor @Observable final class CompactFloatingController {
-    var state: CompactFloatingChromeState = .initial
+    // A drag updates the accumulator on every scroll sample. Only publish mode changes.
+    @ObservationIgnored var state: CompactFloatingChromeState = .initial {
+        didSet {
+            guard oldValue.manuallyExpanded != state.manuallyExpanded else { return }
+            manuallyExpanded = state.manuallyExpanded
+            if !manuallyExpanded {
+                pendingFocusRequest = nil
+                pendingAttachRequest = nil
+                pendingDictationRequest = nil
+            }
+        }
+    }
+    private(set) var manuallyExpanded = false
     var hasDraft = false
     var hasAttachments = false
     var isDictating = false
@@ -219,17 +280,31 @@ nonisolated struct CompactFloatingChromeState: Equatable, Sendable {
 
     func expandAndFocus(now: Date = .now) {
         state.expandManually(now: now)
+        pendingAttachRequest = nil
+        pendingDictationRequest = nil
         pendingFocusRequest = UUID()
     }
 
     func expandAndAttach(now: Date = .now) {
         state.expandManually(now: now)
+        pendingFocusRequest = nil
+        pendingDictationRequest = nil
         pendingAttachRequest = UUID()
     }
 
     func expandAndDictate(now: Date = .now) {
         state.expandManually(now: now)
+        pendingFocusRequest = nil
+        pendingAttachRequest = nil
         pendingDictationRequest = DictationRequest()
+    }
+
+    /// SwiftUI can start a task before committing the shell. Wait for the next display
+    /// tick before asking UIKit for the keyboard. FrameTicker stops on the first tick.
+    func focusAfterExpansion(_ id: UUID) async -> Bool {
+        guard pendingFocusRequest == id else { return false }
+        await nextComposerFrame()
+        return !Task.isCancelled && takeFocus(id)
     }
 
     func takeFocus(_ id: UUID) -> Bool {
