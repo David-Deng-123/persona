@@ -271,7 +271,10 @@ import UIKit
             if wasKey { previousKey?.makeKey() }
         }
 
-        try await waitForComposer("The collapsed editor did not warm up") { slot == 0 && measured > 0 }
+        // SwiftUI can report geometry before UIKit inserts the representable into the window.
+        try await waitForComposer("The collapsed editor did not warm up") {
+            slot == 0 && measured > 0 && self.findComposerTextView(in: host.view)?.window === window
+        }
         let editor = try #require(findComposerTextView(in: host.view))
         let height = measured
         let start = Date.now
