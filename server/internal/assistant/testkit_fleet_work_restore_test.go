@@ -112,8 +112,7 @@ func modelRetryService(t *testing.T) (*Service, *fakeHub) {
 	f.hello.Agents.Triage.TransientRetry = new(true)
 	f.sessions["box"] = nil
 	st := &memStore{}
-	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
-	return s, f
+	return New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}), f
 }
 
 // failAgain: s1 went on (the manager's "Continue", or the user) and its next turn, the i-th, ended on errText.

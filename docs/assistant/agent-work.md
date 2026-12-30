@@ -437,6 +437,9 @@ later without sending.
   conversation, a session Persona started, or an active link to an open to-do. A writable external terminal or desktop
   session alone never qualifies. Removing its task link during backoff cancels the pending send.
   With the main switch off, the lists still show pending and stopped automatic retries.
+  During rolling upgrades, the manager always returns the effective boolean on successful triage GET and PUT requests.
+  A PUT that omits the field saves the previous effective value, including an explicit `false` for an unset preference.
+  Web and Voice interpret a missing field in a successful response from an older manager as its legacy default, on.
 - Assistant conversations and managed Agents share the manager's durable retry scheduler (Refs #10444). Temporary network failures, timeouts, throttling and recoverable server errors allow up to four consecutive automatic continuations by default. Set a positive `agents.triage.max_retries` to change that limit. Values of `0` or less are not a disable setting: they use the default `4`. A launcher that health checks mark unusable stops the retries early. Authentication, permissions, invalid requests, missing models, usage limits, user decisions and repeated-tool-loop stops never enter this outage retry loop. Existing bounded unavailable-model, safeguards-refusal, gateway-quota and tool-search recovery keeps its own behavior.
 - A runtime that already spent its retry budget or could not verify tool completion reports
   `turn_error_code: "runtime_retry_stopped"` on the transient failure (#19451). The manager leaves that turn for

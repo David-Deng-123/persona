@@ -460,7 +460,11 @@ func triageOff() triageSwitches {
 func (sw triageSwitches) transientOn() bool { return sw.TransientRetry != nil && *sw.TransientRetry }
 
 func (h *hubClient) triage(ctx context.Context) (triageSwitches, error) {
-	return read[triageSwitches](ctx, h, "/api/v1/agents/triage")
+	sw, err := read[triageSwitches](ctx, h, "/api/v1/agents/triage")
+	if err == nil && sw.TransientRetry == nil {
+		sw.TransientRetry = new(true) // Only older managers omit the field, meaning on.
+	}
+	return sw, err
 }
 
 // interrupt stops the conversation's turn (the app's "Stop" button).

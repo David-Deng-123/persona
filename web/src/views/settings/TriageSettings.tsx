@@ -20,9 +20,9 @@ const FOLLOW_UP = ["decide", "auto_continue", "wake", "tool_loop", "closeout", "
 
 const OFF: TriageSwitches = { enabled: false, auto_continue: false, wake: false, decide: false };
 
-/** Transient retries require explicit opt-in and work independently of the main switch. */
+/** Current managers always send a boolean. Older managers omit it when retries are on. */
 export function transientRetryOn(sw: Pick<TriageSwitches, "transient_retry">): boolean {
-  return sw.transient_retry === true;
+  return sw.transient_retry ?? true;
 }
 
 function isTriageSwitches(v: unknown): v is TriageSwitches {

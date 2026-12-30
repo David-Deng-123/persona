@@ -147,7 +147,7 @@ describe("TriageSettings fencing", () => {
     const oldRead = calls[0];
     await act(async () => setPairedToken("triage-retry-b"));
     expect(oldRead.signal?.aborted).toBe(true);
-    await act(async () => calls[1].resolve(OFF));
+    await act(async () => calls[1].resolve({ ...OFF, transient_retry: false }));
     await act(async () => transient()!.click());
     const oldSave = calls[2];
     expect(oldSave).toMatchObject({ method: "PUT", json: { ...OFF, transient_retry: true } });

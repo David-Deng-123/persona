@@ -14,22 +14,28 @@ import (
 )
 
 func TestTransientRetrySwitchLegacyPut(t *testing.T) {
-	svc := newService(t, newRecoveryHub(nil), newRecoveryStore())
+	st := newRecoveryStore()
+	svc := newService(t, newRecoveryHub(nil), st)
 	defer svc.Close()
-	for _, value := range []bool{true, false} {
-		field := fmt.Sprintf(`"transient_retry":%t`, value)
-		put := func(body string) string {
-			t.Helper()
-			w := doHTTP(t, svc, http.MethodPut, "/api/v1/agents/triage", body)
-			if w.Code != http.StatusOK {
-				t.Fatalf("PUT %d %s", w.Code, w.Body)
-			}
-			return w.Body.String()
+	check := func(method, body string, want bool) {
+		t.Helper()
+		w := doHTTP(t, svc, method, "/api/v1/agents/triage", body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fmt.Sprintf(`"transient_retry":%t`, want)) {
+			t.Fatalf("%s %s: got %d %s, want explicit transient_retry=%t", method, body, w.Code, w.Body, want)
 		}
-		put(`{"enabled":true,` + field + `}`)
-		if reply := put(`{"enabled":true,"wake":true}`); !strings.Contains(reply, field) {
-			t.Fatalf("an older app's PUT dropped %s: %s", field, reply)
+		t.Logf("%s %s -> %d %s", method, body, w.Code, w.Body)
+	}
+	check(http.MethodGet, "", false)
+	for i, value := range []bool{false, true, false} {
+		if i > 0 {
+			check(http.MethodPut, fmt.Sprintf(`{"transient_retry":%t}`, value), value)
 		}
+		check(http.MethodPut, `{"enabled":true,"wake":true}`, value)
+		var saved assistant.TriageSwitches
+		if ok, err := st.Setting(t.Context(), "agents.triage", &saved); err != nil || !ok || saved.TransientRetry == nil || *saved.TransientRetry != value {
+			t.Fatalf("stored switches = %+v, found %v, error %v, want explicit transient_retry=%t", saved, ok, err, value)
+		}
+		check(http.MethodGet, "", value)
 	}
 }
 

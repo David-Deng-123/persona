@@ -1278,8 +1278,7 @@ func stopped(id, last string) proto.Session {
 // apiErrorTurn is stopped with the model API error its turn ended in (the hub's turn_error).
 func apiErrorTurn(id, errText string) proto.Session {
 	c := stopped(id, errText)
-	c.StartedByPersona = true
-	c.TurnError = errText
+	c.StartedByPersona, c.TurnError = true, errText
 	return c
 }
 

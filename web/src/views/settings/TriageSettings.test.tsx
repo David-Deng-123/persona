@@ -52,7 +52,7 @@ describe("Settings › Agent check-ins", () => {
     await answer(0, ON);
     expect(switches()).toHaveLength(9);
     expect(named(t("settings-triagesettings.title"))!.getAttribute("aria-checked")).toBe("true");
-    expect(named(t("settings-triagesettings.transient_retry"))!.getAttribute("aria-checked")).toBe("false");
+    expect(named(t("settings-triagesettings.transient_retry"))!.getAttribute("aria-checked")).toBe("true");
   });
 
   it("读不到时不画成全关：说为什么，没有开关可点，点重试再读", async () => {
@@ -169,7 +169,7 @@ describe("Settings › Agent check-ins", () => {
 
   it("会话分诊关着时另外三项不能点；正在保存时四项都不能点", async () => {
     await render();
-    await answer(0, { enabled: false, auto_continue: false, wake: false, decide: false });
+    await answer(0, { enabled: false, auto_continue: false, wake: false, decide: false, transient_retry: false });
     expect(named(t("settings-triagesettings.title"))!.disabled).toBe(false);
     expect(named("需要决策时生成卡片")!.disabled).toBe(true);
     expect(named("出错自动继续")!.disabled).toBe(true);
@@ -188,7 +188,7 @@ describe("Settings › Agent check-ins", () => {
 
   it("saves transient retry both ways while check-ins are off and preserves the other settings", async () => {
     await render();
-    const settings = { ...ON, enabled: false, reply_reminder: false, reply_reminder_minutes: 45 };
+    const settings = { ...ON, enabled: false, transient_retry: false, reply_reminder: false, reply_reminder_minutes: 45 };
     await answer(0, settings);
     const transient = () => named(t("settings-triagesettings.transient_retry"))!;
     expect(transient().getAttribute("aria-checked")).toBe("false");
@@ -212,17 +212,19 @@ describe("Settings › Agent check-ins", () => {
     expect(transient().getAttribute("aria-checked")).toBe("false");
   });
 
-  it("reverts transient retry when an older hub omits it from the save reply or the save fails", async () => {
+  it("shows legacy omission as on, reconciles an omitted PUT reply and rolls back a failed save", async () => {
     await render();
     await answer(0, ON);
     const transient = () => named(t("settings-triagesettings.transient_retry"))!;
-    await act(async () => transient().click());
     expect(transient().getAttribute("aria-checked")).toBe("true");
-    await answer(1, ON);
+    await act(async () => transient().click());
+    expect(pending[1].json).toEqual({ ...ON, transient_retry: false });
     expect(transient().getAttribute("aria-checked")).toBe("false");
+    await answer(1, ON);
+    expect(transient().getAttribute("aria-checked")).toBe("true");
     await act(async () => transient().click());
     await fail(2, hubSays(500, "500"));
-    expect(transient().getAttribute("aria-checked")).toBe("false");
+    expect(transient().getAttribute("aria-checked")).toBe("true");
     expect(transient().disabled).toBe(false);
     expect(toast).toHaveBeenCalledWith(expect.any(String), "error");
   });

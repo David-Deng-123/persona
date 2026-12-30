@@ -199,8 +199,15 @@ describe("live Settings previews", () => {
     expect(preview("translation").querySelector("[data-preview-original]")).toBeNull();
   });
 
+  it("shows the legacy retry preview when an older manager omits the switch", async () => {
+    request.mockResolvedValue({ enabled: false, auto_continue: false, wake: false, decide: false });
+    await render(<TriageSettings />);
+    expect(triageExample("transient_retry").dataset.previewValue).toBe("true");
+    expect(triageExample("auto_continue").dataset.previewValue).toBe("false");
+  });
+
   it("keeps transient retry and reminder previews independent of the main check-in switch", async () => {
-    let saved = { enabled: false, decide: true, auto_continue: true, wake: true, tool_loop: true, closeout: true, closeout_ask: true, reply_reminder_minutes: 45 };
+    let saved = { enabled: false, decide: true, auto_continue: true, wake: true, tool_loop: true, closeout: true, closeout_ask: true, transient_retry: false, reply_reminder_minutes: 45 };
     request.mockImplementation(async (_path, init) => {
       if (init?.method === "PUT") saved = init.json as typeof saved;
       return saved;
