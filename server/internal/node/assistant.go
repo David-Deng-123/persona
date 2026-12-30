@@ -33,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/secgate/inboxpolicy"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
@@ -762,7 +763,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			current, _ = n.modesOf(id)
 			current = cmp.Or(current, st.AppMode, proto.ModeDefault)
 		}
-		mode = inboxPermissionMode(requested.InboxPermissionMode, current, keepCurrent)
+		mode = inboxpolicy.PermissionMode(requested.InboxPermissionMode, current, keepCurrent)
 	}
 	if err := checkFileReferenceAudience(ctx, text, origin, guest != nil || visitor, public); err != nil {
 		return "", err
@@ -2675,6 +2676,7 @@ func (n *Node) assistantSessionsIn(pass *listRound) []proto.Session {
 			}
 			record.set(&s)
 		}
+		var queueRevision string
 		liveCodex := p.StartedWith().Agent == "codex" && p.Codex() != nil
 		if liveCodex {
 			checklist, threadID := p.Codex().Plan()
@@ -2683,13 +2685,16 @@ func (n *Node) assistantSessionsIn(pass *listRound) []proto.Session {
 			// The persistent Codex queue waits while a turn runs and also while an interrupted
 			// thread is paused, so project it whenever the cache has it (never only while busy).
 			if threadID != "" {
-				s.Queued = codexqueue.DisplayTexts(n.codexQueuedTexts(threadID))
+				texts, revision, _ := n.codexQueues.CachedRevision(threadID, time.Now(), codexQueueCacheTTL)
+				queueRevision = revision
+				s.Queued = codexqueue.DisplayTexts(texts)
 			}
 		}
 		// A queue-only capability set would suppress the headless defaults in assistantRewindCaps.
 		n.decorateIn(&s, pass)
 		if s.Capabilities != nil {
 			s.Capabilities.QueueExpected = checksQueue || liveCodex
+			s.Capabilities.QueueRevision = queueRevision
 		}
 		if liveCodex && s.Capabilities != nil {
 			s.Capabilities.QueueEdit = proto.Bool(true)
