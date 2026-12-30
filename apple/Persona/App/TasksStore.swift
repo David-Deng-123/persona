@@ -390,7 +390,7 @@ final class TasksStore {
                     loading[conversation] = nil
                 }
             }
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 !Task.isCancelled && generation == ticket && feedWindows[conversation] == window
                     && conversationGenerations[conversation, default: 0] == conversationGeneration
                     && !isForgotten(conversation, group: group)
@@ -403,7 +403,7 @@ final class TasksStore {
             // bounded batch. A push or Undo during a later request still wins over every buffered page.
             var pages: [(items: [FeedItem], writes: [String: UInt])] = []
             var entries: [TimelineEntryMeta] = []
-            func flush() {
+            @MainActor func flush() {
                 guard !pages.isEmpty, isCurrent() else { return }
                 let items = pages.flatMap { page in
                     page.items.filter { page.writes[$0.id] == messageWrites[$0.id] }
