@@ -20,9 +20,9 @@ const FOLLOW_UP = ["decide", "auto_continue", "wake", "tool_loop", "closeout", "
 
 const OFF: TriageSwitches = { enabled: false, auto_continue: false, wake: false, decide: false };
 
-/** Transient-error continuation is on when the hub omits the switch, and does not follow the main switch. */
+/** Transient retries require explicit opt-in and work independently of the main switch. */
 export function transientRetryOn(sw: Pick<TriageSwitches, "transient_retry">): boolean {
-  return sw.transient_retry !== false;
+  return sw.transient_retry === true;
 }
 
 function isTriageSwitches(v: unknown): v is TriageSwitches {

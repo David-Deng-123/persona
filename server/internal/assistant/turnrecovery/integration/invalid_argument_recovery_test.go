@@ -307,6 +307,8 @@ func seedConfig(t *testing.T, st assistant.Store, policy string, transientRetry 
 
 func bareSession(sid string, turnOffset int, fix func(*proto.Session)) proto.Session {
 	c := proto.Session{
+		StartedByPersona: true,
+
 		MachineID:     "box",
 		SessionID:     sid,
 		Title:         sid,
