@@ -514,7 +514,8 @@ later without sending.
 - The default tier never continues it by itself: `turnErrorTransient` is false for it, the triage stops on a
   `blocked · user` card (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`), and a node outage does
   not wake it.
-- Only the autonomous tier runs bounded automatic recovery (with `transient_retry` enabled): at most one continue on the
+- An external session without a Persona owner keeps the Switch model / Retry card when decision cards are enabled.
+  Only the autonomous tier runs bounded automatic recovery for managed sessions (with `transient_retry` enabled): at most one continue on the
   same model, then at most one continue on another healthy model of the same launcher (not in capacity cooldown, not out
   of quota, never a custom typed-in row), passed as `model` on that single send only (`session_work.retries` persists
   the count across restarts). The conversation's saved pick is never changed, and fixed-model conversations (the main
