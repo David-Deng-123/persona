@@ -1279,7 +1279,7 @@ go server/internal/shareproof core
 go server/internal/shareproxy core
 go server/internal/shellcmd core
 go server/internal/shellread core
-go server/internal/skydive core
+go server/internal/skydive/contract core
 go server/internal/skydive/controller core
 go server/internal/slowlinksoak core
 go server/internal/softfail core
@@ -1310,6 +1310,7 @@ go server/internal/testkit/decisionrelay core
 go server/internal/testkit/fakeexe core
 go server/internal/testkit/managerweb core
 go server/internal/testkit/runnerexit core
+go server/internal/testkit/voicetest core
 go server/internal/textfmt core
 go server/internal/textlang core
 go server/internal/timelinewire core
