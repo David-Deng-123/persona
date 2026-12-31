@@ -1,7 +1,6 @@
 package skydive
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -110,12 +109,6 @@ type BatchRequest struct {
 	Conversation string             `json:"conversation,omitempty"`
 	App          string             `json:"app,omitempty"`
 	Batch        proto.ControlBatch `json:"batch"`
-}
-
-// BatchResponse returns the raw receipt and the resulting state.
-type BatchResponse struct {
-	Receipt json.RawMessage `json:"receipt"`
-	State   State           `json:"state"`
 }
 
 // ModeRequest binds a mode change to a machine and its lease.

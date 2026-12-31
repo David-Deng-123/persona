@@ -640,8 +640,13 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (h *hubClient) skydiveBatch(ctx context.Context, machine string, req skydivecore.BatchRequest) (skydivecore.BatchResponse, error) {
-	var out skydivecore.BatchResponse
+type skydiveBatchResponse struct {
+	Receipt json.RawMessage   `json:"receipt"`
+	State   skydivecore.State `json:"state"`
+}
+
+func (h *hubClient) skydiveBatch(ctx context.Context, machine string, req skydivecore.BatchRequest) (skydiveBatchResponse, error) {
+	var out skydiveBatchResponse
 	err := h.call(ctx, "POST", "/api/v1/machines/"+url.PathEscape(machine)+"/skydive/batch", req, &out)
 	return out, err
 }
