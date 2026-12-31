@@ -121,6 +121,7 @@ type WorkspaceConfigPort interface {
 
 	// Tool writes use the Manager's owner confirmation flow.
 	ProposeDirectionNotes(context.Context, ToolCall, string, WorkspaceDirectionID, string) (string, error)
+	ProposeDirectionProject(context.Context, ToolCall, string, WorkspaceDirectionID, string) (string, error)
 	ProposeProfile(context.Context, ToolCall, string, WorkspaceProfileEdit) (string, error)
 	ProposeAttentionPrefs(context.Context, ToolCall, string, int) (string, error)
 }
