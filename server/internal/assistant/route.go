@@ -187,6 +187,13 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	if err != nil {
 		return nil, err
 	}
+	// Keep the general conversation-project book aligned with the project the owner filed the direction under (#32649).
+	// Bind's write-back synchronizes the record itself; a failure here leaves the record's project authoritative.
+	if project != "" {
+		if _, _, err := s.convProjects.Bind(ctx, convProjectHost{s}, machine, id, project, titleByUser); err != nil {
+			s.logf("bind direction conversation %s to project %q: %v", short(id), project, err)
+		}
+	}
 	view := leaderView{By: record.By, At: record.At}
 	view.ID, view.Project = id, record.Project
 	if added {
