@@ -3,7 +3,7 @@ import { onConversationDeleted } from "./conversation-deleted";
 import { useSyncExternalStore } from "react";
 import { credentialOwner, getToken, onCredentialChange, sessionPath } from "./api";
 import { BASE } from "./base";
-import type { DelayedWriteVerdict, WriteEvidenceSnapshot } from "./delayed-write-guard";
+import type { WriteEvidenceSnapshot } from "./delayed-write-guard";
 import { activityOf } from "./format";
 import { MANAGER_HEADER, managerHeaderFor, onManagerChoice, shownManager } from "./manager-choice";
 import type { Item, Session } from "./types";
@@ -56,8 +56,8 @@ export function currentSendScope(): string {
   listenOwners();
   return scope();
 }
-/** Single lazy-load entry for delayed-write stop/receipt guards so first-screen callers emit one preload stub. */
-export const loadDelayedWriteGuard = () => import("./delayed-write-guard");
+/** Single lazy-load entry for delayed-write stop/receipt guards, reusing the on-demand receipt chunk. */
+export const loadDelayedWriteGuard = () => import("./outbox-receipts");
 function scopedObservation(k: string, owner = scope()) {
   const item = observed.get(k);
   return item?.scope === owner ? item : undefined;
@@ -143,11 +143,8 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
     /** Recheck owner, manager generation, session, receipt and stop state immediately before any backoff retry. */
     recheckRetry: async (lastError: unknown, session?: Session, entryOk = true): Promise<unknown> =>
       (await loadDelayedWriteGuard()).retryGuardResult(snap(true), session ?? deps.getSession(mid, sid), lastError, entryOk),
-    /** Recheck owner, manager generation, session, receipt and stop state immediately after an async mode-switch wait. */
-    recheckAfterWait: async (session?: Session): Promise<DelayedWriteVerdict> => {
-      if (!snap(false).alive) return "retired";
-      return (await loadDelayedWriteGuard()).evaluateDelayedWrite(snap(false), session ?? deps.getSession(mid, sid), { allowCompletedTurn: true });
-    },
+    /** Captures owner, manager generation, receipt, and stop evidence for async wait rechecks. */
+    snapshot: () => snap(false),
     request: { token: e.token, tokenOwner: credentialOwner(), isAuthContextCurrent: isCurrent, headers: manager ? { [MANAGER_HEADER]: manager, ...SEND_HEADERS } : SEND_HEADERS },
     finish(phase?: "delivered" | "queued" | "failed" | "unknown") {
       pending = false;

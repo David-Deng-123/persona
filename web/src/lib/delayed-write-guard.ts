@@ -1,21 +1,14 @@
 // Delayed-write stop and receipt evidence checks (#52403). Loaded lazily on backoff retries, mode-switch waits,
 // compaction waiters, and receipt reconciliation so stop-code tables stay off the first screen.
-import { toast } from "../ui/atoms";
-import { ApiError, credentialOwner, errorText, getToken, isEdgeAuthError, isWriteBlockedByCompat } from "./api";
+import { ApiError, credentialOwner, getToken, isWriteBlockedByCompat } from "./api";
 import { accountRestrictedError, errorObjectHasAccountRestriction, parseRetryAPIError, safeguardsError, unrecoverableError } from "./api-errors";
-import { isComposerDraftRecovery, markEdgeAuthRejected, type Outgoing } from "./composer-outgoing";
 import { conversationDeleted } from "./conversation-deleted";
-import { recoverUnsentDraft } from "./drafts";
 import { sameMessage } from "./echo";
 import { activityOf } from "./format";
 import { currentSendScope, type beginMessageSend } from "./message-send";
-import { acceptOutgoing, canRecoverEdgeAuthToDraft, forgetOutgoing, keepFailed, takeFromChat } from "./outbox";
-import { codedFailure, knownAction, refreshReadiness, type CodedFailure } from "./readiness";
-import { switchRefused } from "./session-models";
+import { acceptOutgoing, forgetOutgoing } from "./outbox";
 import { getSession } from "./store";
-import { parseUserText } from "./turns";
 import type { Session } from "./types";
-import { isUltracodeQueued, ultracodeQueueDone } from "./ultracode-reads";
 
 export type DelayedWriteVerdict = "ok" | "retired" | "settled" | "queued" | "stopped";
 
@@ -227,157 +220,42 @@ export function decideUltracodeResume(args: {
   return { action: "fail", error };
 }
 
-const ULTRACODE_SEND_TRIES = 4;
-
-/** Handles `ChatView`'s `deliver` failure path off the first screen: settled/queued/retired outcomes, ultracode wait
- *  and post-wait recheck, edge-auth draft recovery, edit/switch return-to-box, and outbox failure recording. */
-export function handleChatSendFailure<P extends {
-  id: string; at: number; posting?: boolean; waits?: boolean; queued?: boolean; acceptedAt?: number;
-  launcher?: string; model?: string; meta?: { editGroupId?: string; reuseImagesFromItemId?: string; afterRewind?: boolean };
-}>(args: {
-  e: unknown;
+/** Executes the post-wait ultracode decision and state updates for `ChatView`. */
+export function finishUltracodeWait(args: {
+  through: boolean;
   mid: string;
   sid: string;
   id: string;
   key: string;
-  draftKey: string;
-  assistant: boolean;
-  attempt: number;
-  keepInBox: boolean;
-  out: Outgoing;
-  p: P;
-  meta?: { editGroupId?: string; reuseImagesFromItemId?: string; afterRewind?: boolean };
+  held: ApiError;
   flight: ReturnType<typeof beginMessageSend>;
   stillMounted: () => boolean;
   canSendOrResume: (s: Session) => boolean;
-  notHeard: () => void;
-  setPending: (updater: (ps: P[]) => P[]) => void;
-  setDraftRefusal: (v: { id: string; draft: string; clearable?: string }) => void;
-  setSendFailure: (v: { chat: string; failure: CodedFailure; entry: string }) => void;
-  resend: () => void;
-}): boolean {
-  const { e, mid, sid, id, key, draftKey, assistant, attempt, keepInBox, out, p, meta, flight } = args;
-  const recordFailed = (err: unknown) => {
-    keepFailed(mid, sid, {
-      id: p.id, text: out.text, images: out.images, at: p.at,
-      launcher: p.launcher,
-      model: p.model,
-      editGroupId: p.meta?.editGroupId ?? meta?.editGroupId,
-      reuseImagesFromItemId: p.meta?.reuseImagesFromItemId ?? meta?.reuseImagesFromItemId,
-      afterRewind: p.meta?.afterRewind ?? meta?.afterRewind,
-    }, err);
-    if (err instanceof ApiError && err.code === "input_draft") {
-      args.setDraftRefusal({ id: p.id, draft: String(err.body.draft ?? ""), clearable: typeof err.body.clearable === "string" ? err.body.clearable : undefined });
-    } else if (assistant && !(err instanceof ApiError && (err.code === "dialog_open" || err.body.delivered === "unknown" || isEdgeAuthError(err)))) {
-      const failure = codedFailure(err);
-      if (failure.code || knownAction(failure.action)) args.setSendFailure({ chat: `${mid}/${sid}`, failure, entry: p.id });
-      void refreshReadiness({ force: true });
-    }
-  };
-  if (flight.current() && !flight.settled() && flight.queued()) {
-    flight.finish("queued");
-    acceptOutgoing(key, id, Date.now(), { queued: true });
-    args.setPending((ps) => ps.map((x) => (x.id === id ? { ...x, posting: false, queued: true, acceptedAt: x.acceptedAt ?? Date.now() } : x)));
-    return true;
-  }
-  if (flight.current() && flight.settled()) {
-    forgetOutgoing(key, id);
-    args.setPending((ps) => ps.filter((x) => x.id !== id));
-    return true;
-  }
-  if (!flight.current()) {
-    args.notHeard();
-    return true;
-  }
-  if (flight.hasReceipt()) flight.finish();
-  else flight.finish("failed");
-  const outcome = e instanceof DOMException && e.name === "AbortError"
-    ? new ApiError(502, "", { delivered: "unknown", retryable: false })
-    : e;
-  if (!assistant && isUltracodeQueued(outcome) && attempt < ULTRACODE_SEND_TRIES) {
-    takeFromChat(mid, sid, id);
-    args.setPending((ps) => [...ps.filter((x) => x.id !== id), { ...(ps.find((x) => x.id === id) ?? p), waits: true }]);
-    void ultracodeQueueDone(mid, sid).then((through) => finishUltracodeWait({
-      through, mid, sid, held: outcome as ApiError,
-      recheckAfterWait: flight.recheckAfterWait,
-      stillMounted: args.stillMounted,
-      sameOwner: () => flight.request.tokenOwner === credentialOwner(),
-      canSendOrResume: args.canSendOrResume,
-      hasReceipt: flight.hasReceipt,
-      onQueued: (m) => {
-        acceptOutgoing(key, id, Date.now(), { queued: true });
-        if (m) args.setPending((ps) => ps.map((x) => (x.id === id ? { ...x, posting: false, waits: undefined, queued: true, acceptedAt: x.acceptedAt ?? Date.now() } : x)));
-      },
-      onDropPending: (m) => { if (m) args.setPending((ps) => ps.filter((x) => x.id !== id)); },
-      onForget: () => forgetOutgoing(key, id),
-      onResend: args.resend,
-      onFail: recordFailed,
-    }));
-    return true;
-  }
-  args.setPending((ps) => ps.filter((x) => x.id !== id));
-  if (isEdgeAuthError(outcome)) {
-    const canRecoverDraft = canRecoverEdgeAuthToDraft({
-      text: out.text,
-      images: out.images,
-      editGroupId: meta?.editGroupId,
-      reuseImagesFromItemId: meta?.reuseImagesFromItemId,
-      afterRewind: meta?.afterRewind,
-      quote: Boolean(out.quoteReply || out.restoreCommentDraft),
-    });
-    if (!canRecoverDraft) {
-      recordFailed(outcome);
-      toast(errorText(outcome), "error");
-      return true;
-    }
-    forgetOutgoing(key, id);
-    if (attempt === 0 && isComposerDraftRecovery(out)) markEdgeAuthRejected(out);
-    else recoverUnsentDraft(draftKey, parseUserText(out.text).text);
-    toast(errorText(outcome), "error");
-    return false;
-  }
-  if ((keepInBox || switchRefused(outcome)) && outcome instanceof ApiError && outcome.body.delivered === "none") {
-    forgetOutgoing(key, id);
-    toast(errorText(outcome), "error");
-    return false;
-  }
-  recordFailed(outcome);
-  return true;
-}
-
-/** Executes the post-wait ultracode decision and state updates for `ChatView`. */
-export async function finishUltracodeWait(args: {
-  through: boolean;
-  mid: string;
-  sid: string;
-  held: ApiError;
-  recheckAfterWait: (s?: Session) => Promise<DelayedWriteVerdict>;
-  stillMounted: () => boolean;
-  sameOwner: () => boolean;
-  canSendOrResume: (s: Session) => boolean;
-  hasReceipt: () => boolean;
-  onQueued: (mounted: boolean) => void;
-  onDropPending: (mounted: boolean) => void;
-  onForget: () => void;
+  onQueued: () => void;
+  onDropPending: () => void;
   onResend: () => void;
   onFail: (error: ApiError) => void;
-}): Promise<void> {
-  const verdict = await args.recheckAfterWait(getSession(args.mid, args.sid));
+}): void {
   const latest = getSession(args.mid, args.sid);
+  const verdict = evaluateDelayedWrite(args.flight.snapshot(), latest, { allowCompletedTurn: true });
   const mounted = args.stillMounted();
   const decision = decideUltracodeResume({
     through: args.through,
     verdict,
     stillMounted: mounted,
-    sameOwner: args.sameOwner(),
+    sameOwner: args.flight.request.tokenOwner === credentialOwner(),
     latest,
     canSendOrResume: Boolean(latest && args.canSendOrResume(latest)),
     held: args.held,
-    hasReceipt: args.hasReceipt(),
+    hasReceipt: args.flight.hasReceipt(),
   });
-  if (decision.action === "queued") return args.onQueued(mounted);
-  args.onDropPending(mounted);
-  if (decision.action === "settled" || decision.action === "resend") args.onForget();
+  if (decision.action === "queued") {
+    acceptOutgoing(args.key, args.id, Date.now(), { queued: true });
+    if (mounted) args.onQueued();
+    return;
+  }
+  if (mounted) args.onDropPending();
+  if (decision.action === "settled" || decision.action === "resend") forgetOutgoing(args.key, args.id);
   if (decision.action === "resend") args.onResend();
   else if (decision.action === "fail") args.onFail(decision.error);
 }

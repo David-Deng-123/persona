@@ -15,7 +15,7 @@ import { byTime, isMeaningfulTime } from "../../../lib/times";
 import { decisionLaterKey } from "../../../lib/assistant-entries";
 import { lazy as reactLazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { api, ApiError, credentialOwner, errorText, sessionPath } from "../../../lib/api";
+import { api, ApiError, credentialOwner, errorText, isEdgeAuthError, sessionPath } from "../../../lib/api";
 import type { TextAnchor } from "../../../lib/comments";
 import { useAgentRows } from "../../../lib/agents";
 import { onDemand } from "../../../lib/on-demand";
@@ -94,7 +94,7 @@ import { echoed, taggedSeen, type Sent } from "../../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../../lib/undelivered";
 import { useBotChatShut } from "../../../lib/bot-shut";
 import type { EphemeralChat } from "../../../lib/ephemeral-chat";
-import { acceptOutgoing, checkOutbox, claimedLines, degradePendingToUnconfirmed, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, isFastSettleCommand, keepFailed, keepInChat, keepOutgoing, mergePlacedFailures, noteWritten, outboxEntry, outboxKey, outboxSent, outboxWentIn, outboxWhileLoading, placeFailed, placeUndelivered, pruneOutboxBefore, registerOutboxRecheck, relayNotice, releaseQueuedOutbox, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, standsInChat, type DeliveryReply } from "../../../lib/outbox";
+import { acceptOutgoing, canRecoverEdgeAuthToDraft, checkOutbox, claimedLines, degradePendingToUnconfirmed, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, isFastSettleCommand, keepFailed, keepInChat, keepOutgoing, mergePlacedFailures, noteWritten, outboxEntry, outboxKey, outboxSent, outboxWentIn, outboxWhileLoading, placeFailed, placeUndelivered, pruneOutboxBefore, registerOutboxRecheck, relayNotice, releaseQueuedOutbox, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, standsInChat, takeFromChat, type DeliveryReply } from "../../../lib/outbox";
 import { useSessionLiveRetry } from "../../../lib/live";
 import { effectiveRequestedModel } from "../../../lib/model-change";
 import { apiOp } from "../../../lib/ops";
@@ -103,7 +103,8 @@ import { claimRestore, noteOwnSend, ownSend, withdrawnOwnSend } from "../../../l
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../../lib/assistant-chat";
 import { splitSkillDraft } from "../../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../../lib/todos";
-import { sendDraft, type CommentImagePicker } from "../../../lib/drafts";
+import { recoverUnsentDraft, sendDraft, type CommentImagePicker } from "../../../lib/drafts";
+import { isComposerDraftRecovery, markEdgeAuthRejected } from "../../../lib/composer-outgoing";
 import { backgroundSource, projectChatLines, emptyResponseKey, exchangeSteps, exhaustedEmptyOwnerIds, freshWords, isSaidOnDivider, isUserInput, openRecap, parseUserText, retryEmptyAllowed, savedReply, segments, trailingTurnError, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../../lib/turns";
 import { collectBlockedReviewIds } from "../../../lib/internal-card-review";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../../lib/background-fold";
@@ -218,7 +219,7 @@ import { ComposerBottomActionSlot, ComposerLayout, ComposerStatus } from "./comp
 import { resolveComposerLayout } from "../../chat/composer-layout/resolve";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "../../chat/header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "../../chat/ModelPill";
-import { mainDefault, modelList, replyAliases, sessionModelHost, subscribeModelLists } from "../../../lib/session-models";
+import { mainDefault, modelList, replyAliases, sessionModelHost, subscribeModelLists, switchRefused } from "../../../lib/session-models";
 import { NARROW, PHONE, SHORT, useFinePointer, useMedia } from "../../../lib/viewport";
 import { Answer, UserBubble } from "../../chat/SegmentView";
 import { SessionAwaitingProvider } from "../../chat/WorkGroup";
@@ -264,7 +265,7 @@ import { permissionsCommand } from "../../../lib/permissions-command";
 import { agentMenuLayout, isSpatialUi, openAgentSpatial as launchAgentSpatial } from "../../AgentMenus";
 import { ChatSidebarButton } from "../../ShellSwitch";
 import { archiveOffers, archivedNow, offerSessionDelete, useArchived } from "../../../lib/agent-archive-state";
-import { lostShown } from "../../../lib/ultracode-reads";
+import { isUltracodeQueued, lostShown, ultracodeQueueDone } from "../../../lib/ultracode-reads";
 import { ChatActionsContext, liveValue, registerChatActions, type ChatActions } from "../../chat/chat-actions";
 import { preloadQueuePanel, QueueStrip } from "./QueueStrip";
 import {
@@ -314,7 +315,7 @@ import { ChatStageContext, ChatTail, useChatBar, useComposerAction } from "../..
 import { moduleOn, standaloneOn, useModuleStates, type ChatPageProps } from "../../../core/module-host";
 import { SCREEN_PAGE, showsScreen } from "../../../lib/screen-offer";
 import { ChatOnlyNote, FailureCard, ReadinessCard, useReadinessGate, type ReadinessGate } from "../../assistant/Readiness";
-import type { CodedFailure } from "../../../lib/readiness";
+import { codedFailure, knownAction, refreshReadiness, type CodedFailure } from "../../../lib/readiness";
 import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../../lib/model-fallback";
 import { BASE } from "../../../lib/base";
 import { usageLimitLabel } from "../../../lib/usage-limit";
@@ -589,6 +590,7 @@ const pendingRecord = (p: Pending) => ({
 });
 
 /** How many times a message held back for an ultracode change goes again before it is taken as not sent. */
+const ULTRACODE_SEND_TRIES = 4;
 /** How long after the hub took a stop the button stays blocked if the agent keeps working and sends no status: it may
  *  have ignored it. A settled answer ends the block at once and a status change ends it sooner. */
 const STOP_SETTLE_MS = 5_000;
@@ -3325,33 +3327,23 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
           }
           const latest = getSession(mid, sid);
           const target = latest ?? row;
-          if (!sessionCan(target, "send") && canResume(target)) {
-            return apiOp<({ session?: Session; waits_on_computer?: boolean } & DeliveryReply & KeptReply) | undefined>("/sessions", {
-              ...flight.request,
-              method: "POST",
-              opId: id,
-              beforeRetry,
-              json: resumeMessageBody(mid, sid, target, { text: out.text, images: out.images, id, model }),
+          const resume = !sessionCan(target, "send") && canResume(target);
+          let json: unknown;
+          if (resume) {
+            json = resumeMessageBody(mid, sid, target, { text: out.text, images: out.images, id, model });
+          } else {
+            const sendPlan = followUpSendPlan(target, {
+              ...followUpOptionsRef.current,
+              override: out.followUpOverride,
+              sendNow: out.sendNow,
+              controlOrEdit,
             });
-          }
-          const sendPlan = followUpSendPlan(target, {
-            ...followUpOptionsRef.current,
-            override: out.followUpOverride,
-            sendNow: out.sendNow,
-            controlOrEdit,
-          });
-          const queued = latest?.queued ?? [];
-          const before = latest?.queued_relayed ? queued.slice(0, -latest.queued_relayed) : queued;
-          setPending((ps) => ps.map((x) => x.id === id ? { ...x, before } : x));
-          // the id is the op id too, including while a hub restart is waited out
-          return apiOp<({ session?: Session; waits_on_computer?: boolean } & DeliveryReply & KeptReply) | undefined>(`${sessionPath(mid, sid)}/messages`, {
-            ...flight.request,
-            method: "POST",
-            opId: id,
-            beforeRetry,
+            const queued = latest?.queued ?? [];
+            const before = latest?.queued_relayed ? queued.slice(0, -latest.queued_relayed) : queued;
+            setPending((ps) => ps.map((x) => x.id === id ? { ...x, before } : x));
             // a switch to another launcher the user picked for this Agent goes with their own message from here, and only
             // with it (#5035): the agent restarts there first
-            json: {
+            json = {
               text: out.text,
               images: out.images.length ? out.images : undefined,
               client_msg_id: id,
@@ -3362,8 +3354,13 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
               steer: sendPlan.steer,
               edit_group_id: meta?.editGroupId || undefined,
               reuse_images_from_item_id: meta?.reuseImagesFromItemId || undefined,
-            },
-          });
+            };
+          }
+          // the id is the op id too, including while a hub restart is waited out
+          return apiOp<({ session?: Session; waits_on_computer?: boolean } & DeliveryReply & KeptReply) | undefined>(
+            resume ? "/sessions" : `${sessionPath(mid, sid)}/messages`,
+            { ...flight.request, method: "POST", opId: id, beforeRetry, json },
+          );
         });
         if (!flight.current()) {
           notHeard(reply?.queued || flight.queued());
@@ -3410,31 +3407,114 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
         }
         return true;
       } catch (e) {
+        const dropPending = () => setPending((ps) => ps.filter((x) => x.id !== id));
+        const markQueued = () => setPending((ps) => ps.map((x) => (x.id === id ? { ...x, posting: false, waits: undefined, queued: true, acceptedAt: x.acceptedAt ?? Date.now() } : x)));
+        if (flight.current() && !flight.settled() && flight.queued()) {
+          flight.finish("queued");
+          acceptOutgoing(key, id, Date.now(), { queued: true });
+          markQueued();
+          return true;
+        }
+        if (flight.current() && flight.settled()) {
+          forgetOutgoing(key, id);
+          dropPending();
+          return true;
+        }
         if (!flight.current()) {
           notHeard();
           return true;
         }
-        try {
-          return (await loadDelayedWriteGuard()).handleChatSendFailure({
-            e, mid, sid, id, key, draftKey, assistant: Boolean(assistant), attempt, keepInBox, out, p, meta, flight,
+        if (flight.hasReceipt()) flight.finish();
+        else flight.finish("failed");
+        const outcome = e instanceof DOMException && e.name === "AbortError"
+          ? new ApiError(502, "", { delivered: "unknown", retryable: false })
+          : e;
+        // An ultracode change waits for the turn (docs/protocol/protocol.md "Claude Code ultracode"): the node holds messages back
+        // so the next turn cannot overtake it. The bubble stays and says so, the box is free (and its stop button there),
+        // and the message goes again once the change is through, with a new id (the hub keeps its answer to this one).
+        if (!assistant && isUltracodeQueued(outcome) && attempt < ULTRACODE_SEND_TRIES) {
+          takeFromChat(mid, sid, id);
+          setPending((ps) => [...ps.filter((x) => x.id !== id), { ...(ps.find((x) => x.id === id) ?? p), waits: true }]);
+          void ultracodeQueueDone(mid, sid).then(async (through) => (await loadDelayedWriteGuard()).finishUltracodeWait({
+            through, mid, sid, id, key, held: outcome as ApiError, flight,
             stillMounted: () => chatNow.current === `${mid}/${sid}`,
             canSendOrResume: (s) => sessionCan(s, "send") || canResume(s),
-            notHeard, setPending, setDraftRefusal, setSendFailure,
-            resend: () => void deliver(out, uuid(), clearDraft, attempt + 1, false, meta),
-          });
-        } catch {
-          flight.finish("failed");
-          setPending((ps) => ps.filter((x) => x.id !== id));
-          keepFailed(mid, sid, pendingRecord(p), e);
+            onQueued: markQueued, onDropPending: dropPending,
+            onResend: () => void deliver(out, uuid(), clearDraft, attempt + 1, false, meta),
+            onFail: (err) => failed(err, out, p, meta),
+          }));
           return true;
         }
+        dropPending();
+        // An upstream sign-in interception is not a hub outage: recover plain-text sends cleanly to the draft (letting
+        // Composer.submit own interactive draft recovery without double-writing), while keeping messages that carry
+        // memory-only or structured payload (contexts, uploaded files, images, edit/image metadata) as retryable
+        // outbox entries so nothing is lost across sign-in reload.
+        if (isEdgeAuthError(outcome)) {
+          const canRecoverDraft = canRecoverEdgeAuthToDraft({
+            text: out.text,
+            images: out.images,
+            editGroupId: meta?.editGroupId,
+            reuseImagesFromItemId: meta?.reuseImagesFromItemId,
+            afterRewind: meta?.afterRewind,
+            quote: Boolean(out.quoteReply || out.restoreCommentDraft),
+          });
+          if (!canRecoverDraft) {
+            failed(outcome, out, p, meta);
+            toast(errorText(outcome), "error");
+            return true;
+          }
+          forgetOutgoing(key, id);
+          if (attempt === 0 && isComposerDraftRecovery(out)) {
+            markEdgeAuthRejected(out);
+          } else {
+            recoverUnsentDraft(draftKey, parseUserText(out.text).text);
+          }
+          toast(errorText(outcome), "error");
+          return false;
+        }
+        // an edit's send the node did not take (#4605): nothing went, so the words go back into the box with the node's
+        // reason (a draft in Claude's box…), not into a failed bubble whose Retry would send them without the rewind's care.
+        // So does a message that was to carry out a switch to another launcher first (#5035, `switch_*`: the launcher
+        // went, the agent did not come up there…): the switch is dropped, and sending again sends it where the agent runs
+        if ((keepInBox || switchRefused(outcome)) && outcome instanceof ApiError && outcome.body.delivered === "none") {
+          forgetOutgoing(key, id);
+          toast(errorText(outcome), "error");
+          return false;
+        }
+        failed(outcome, out, p, meta);
+        return true;
       } finally {
         flight.finish(); // release the request even if an early echo made its late HTTP error irrelevant
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- failure handling reads only stable setters and these
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `failed` reads only stable setters and these
     [mid, sid, ephemeral, session, assistant, offlineLine, readOnlySession, archivedHere, embeddedSub, closeWindow, cancelNavigation, follow, inPage, recoveryScope],
   );
+
+  /** Keeps a message that did not go as a failed bubble where it was sent, with why, "Retry" and "Delete", the box empty
+   *  (lib/outbox.ts keepFailed; as in the apps, #1122). The bubble says why (lib/outbox.ts failureText), so no toast
+   *  repeats it; what needs you more gets more: the computer's draft (a dialog that can clear it), the main
+   *  conversation's setup (a card above the composer with what to do). */
+  function failed(e: unknown, out: Outgoing, p: Pending, meta?: { editGroupId?: string; reuseImagesFromItemId?: string; afterRewind?: boolean }) {
+    keepFailed(mid, sid, {
+      id: p.id, text: out.text, images: out.images, at: p.at,
+      launcher: p.launcher,
+      model: p.model,
+      editGroupId: p.meta?.editGroupId ?? meta?.editGroupId,
+      reuseImagesFromItemId: p.meta?.reuseImagesFromItemId ?? meta?.reuseImagesFromItemId,
+      afterRewind: p.meta?.afterRewind ?? meta?.afterRewind,
+    }, e);
+    if (e instanceof ApiError && e.code === "input_draft") {
+      setDraftRefusal({ id: p.id, draft: String(e.body.draft ?? ""), clearable: typeof e.body.clearable === "string" ? e.body.clearable : undefined });
+    } else if (assistant && !(e instanceof ApiError && (e.code === "dialog_open" || e.body.delivered === "unknown" || isEdgeAuthError(e)))) {
+      // the card is for a refusal with something to set up first (a code or an action, with its button); a failure with
+      // nothing more to it (the hub away, a server error) is the bubble's alone, said once with its one Retry
+      const failure = codedFailure(e);
+      if (failure.code || knownAction(failure.action)) setSendFailure({ chat: `${mid}/${sid}`, failure, entry: p.id });
+      void refreshReadiness({ force: true });
+    }
+  }
 
   const compactResendCtl = useRef<AbortController | null>(null);
   const [compactingToResend, setCompactingToResend] = useState(false);

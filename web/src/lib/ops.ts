@@ -59,6 +59,10 @@ export async function untilDelivered<T>(
   const start = clock.now();
   let deadline = start + limit;
   let wasAway = false;
+  const check = async (e: unknown) => {
+    const stop = await beforeRetry?.(e);
+    if (stop !== undefined) throw stop;
+  };
   for (let n = 1; ; n++) {
     try {
       return await run();
@@ -68,8 +72,7 @@ export async function untilDelivered<T>(
         if (n > 1 && e instanceof ApiError && e.code === "bot_blocked") e.body.delivered = "unknown";
         throw e;
       }
-      const stopBeforeWait = await beforeRetry?.(e);
-      if (stopBeforeWait !== undefined) throw stopBeforeWait;
+      await check(e);
       const now = clock.now();
       const away = clock.online ? !clock.online() : false;
       if (away) deadline = Math.max(deadline, start + offlineLimit);
@@ -79,8 +82,7 @@ export async function untilDelivered<T>(
       const left = deadline - now;
       if (left <= 0) throw e;
       await clock.wait(Math.min(opDelay(n), left));
-      const stopAfterWait = await beforeRetry?.(e);
-      if (stopAfterWait !== undefined) throw stopAfterWait;
+      await check(e);
     }
   }
 }
@@ -92,16 +94,14 @@ export function apiOp<T>(
   clock?: RetryClock,
 ): Promise<T> {
   const { opId = uuid(), beforeRetry, ...rest } = init;
-  const checkRetry = (lastError: unknown) => {
-    if (rest.isAuthContextCurrent && !rest.isAuthContextCurrent()) return new DOMException("Retired operation", "AbortError");
-    return beforeRetry?.(lastError);
-  };
+  const retired = () => rest.isAuthContextCurrent && !rest.isAuthContextCurrent() ? new DOMException("Retired operation", "AbortError") : undefined;
   return untilDelivered(() => {
-    if (rest.isAuthContextCurrent && !rest.isAuthContextCurrent()) throw new DOMException("Retired operation", "AbortError");
+    const stop = retired();
+    if (stop) throw stop;
     const headers = new Headers(rest.headers);
     // an id made before #1651 (a message still in the outbox) is no UUID: the hub would refuse it; client_msg_id
     // still keeps a message from going twice
     if (isUUID(opId)) headers.set(OP_HEADER, opId);
     return api<T>(path, { ...rest, headers });
-  }, clock, OP_RETRY_MS, OP_OFFLINE_MS, checkRetry);
+  }, clock, OP_RETRY_MS, OP_OFFLINE_MS, (lastError) => retired() ?? beforeRetry?.(lastError));
 }

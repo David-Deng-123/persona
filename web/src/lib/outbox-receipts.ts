@@ -3,9 +3,12 @@
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, isWriteBlockedByCompat, onCredentialChange, sessionPath, subscribeCredentialOwner } from "./api";
 import { errorObjectHasAccountRestriction } from "./api-errors";
+import { conversationKeyDeleted } from "./conversation-deleted";
 import { sessionHasStop } from "./delayed-write-guard";
+export { evaluateDelayedWrite, finishUltracodeWait, retryGuardResult, sessionHasStop, waitUltracodeQueue } from "./delayed-write-guard";
 import { isEcho, type Seen } from "./echo";
 import { activityOf, isUUID } from "./format";
+import { readPayloadImages } from "./payload-images";
 import { getSession, getState, onHubEvent, subscribe } from "./store";
 import { bindAutomaticReceiptChecks, checkOutbox, claimedLines, confirmDelivery, refreshOutboxTranscript, unconfirmedReceipt, clearAutoCheck, clearFailure, CLOCK_SLACK_MS, FAILED_RETENTION_MS, failureDetails, heldOnComputer, inDoubtReason, isFastSettleCommand, neverAnswered, outboxEntry, outboxKey, outboxSent, receiptRefreshes, retryOutboxEntry, update, type ClientOperation, type OutboxCheck, type OutboxEntry, type ReceiptGate } from "./outbox";
 import { usersShown } from "./outbox-ask";
@@ -151,6 +154,34 @@ async function waitForPending(signal: AbortSignal): Promise<void> {
 const pageReady = () => globalThis.document?.visibilityState !== "hidden"
   && globalThis.navigator?.onLine !== false
   && !isWriteBlockedByCompat();
+
+const hydratingImages = new Set<string>();
+onCredentialChange(() => hydratingImages.clear());
+
+/** Picture payloads arrive from IndexedDB just after the synchronous text/metadata restore. Merge them into the
+ *  existing bubble; never replace a newer in-memory entry or another tab's state. */
+export async function hydrateRestoredImages(mid: string, sid: string, items: readonly (readonly [string, string])[]) {
+  const key = outboxKey(mid, sid);
+  for (const [id, storageKey] of items) {
+    if (hydratingImages.has(storageKey)) continue;
+    hydratingImages.add(storageKey);
+    try {
+      const images = await readPayloadImages("outbox", storageKey);
+      if (!images?.length) continue;
+      const current = outboxEntry(mid, sid, id);
+      if (!current || current.images.length || conversationKeyDeleted(key)) continue;
+      const missingReason = current.error === t("lib-outbox.not_confirmed_images");
+      update(key, id, {
+        images,
+        imageCount: undefined,
+        lostImages: undefined,
+        ...(missingReason ? { error: current.unconfirmedEcho ? t("lib-outbox.delivery_unknown") : t("lib-outbox.not_confirmed") } : {}),
+      });
+    } finally {
+      hydratingImages.delete(storageKey);
+    }
+  }
+}
 
 /** Apply the receipt only to the original draft and credential owner. */
 export async function reconcileDelivery(mid: string, sid: string, entry: OutboxEntry,

@@ -1,7 +1,7 @@
 // Sends that later pages and dialogs hand to the outbox: a question for Persona, a handoff, a start. The outbox itself is outbox.ts.
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
-import { ApiError, credentialOwner, isEdgeAuthError } from "./api";
+import { ApiError, credentialOwner, isEdgeAuthError, sessionPath } from "./api";
 import { pickedLauncher, pickedModel } from "./assistant-chat";
 import { showLauncherNote } from "./assistant-start";
 import { conversationDeleted } from "./conversation-deleted";
@@ -9,14 +9,28 @@ import type { Seen } from "./echo";
 import { sessionCan, uuid } from "./format";
 import { chosenManager, noteConversation, otherManager } from "./manager-choice";
 import { beginMessageSend } from "./message-send";
+import { apiOp } from "./ops";
 import {
   clearFailure, deliver, doubtInChat, failedWith, failureText, forgetOutgoing, homes, keepFailed, lastUsers, list, noteWritten,
-  outboxEntry, outboxKey, outboxSession, postEntry, queueEvidenceScope, recoverEdgeAuthToDraft, relayNotice, update, wentInIds, write,
+  outboxEntry, outboxKey, outboxSession, queueEvidenceScope, recoverEdgeAuthToDraft, relayNotice, update, wentInIds, write,
   type DeliveryReply, type OutboxImage, type OutboxEntry,
 } from "./outbox";
 import { canResumeOnSend, resumeMessageBody } from "./stopped-resume";
 import { getState } from "./store";
 import { assertDelivered, isKept, showKept, type KeptReply } from "./undelivered";
+
+/** Both message routes use the ID and credentials captured before the write was queued. */
+function postEntry<T>(
+  mid: string,
+  sid: string,
+  id: string,
+  request: ReturnType<typeof beginMessageSend>["request"],
+  json: unknown,
+  resume = false,
+  beforeRetry?: (lastError: unknown) => unknown | Promise<unknown>,
+) {
+  return apiOp<T>(resume ? "/sessions" : `${sessionPath(mid, sid)}/messages`, { ...request, method: "POST", opId: id, beforeRetry, json });
+}
 
 /** Resolves the launcher/model a retried outbox entry should send: on a hub that keeps conversation picks
  *  (`assistant_model_pick`), assistant chats let the hub's current `model_pick` / defaults apply instead of replaying
@@ -46,8 +60,8 @@ export async function sendEntry(mid: string, sid: string, e: OutboxEntry, flight
   const key = outboxKey(mid, sid);
   const selection = previous && e.id !== previous.id ? retrySelection(mid, sid, previous) : { launcher: e.launcher, model: e.model };
   if (selection.launcher !== e.launcher || selection.model !== e.model) {
-    e = { ...e, ...selection };
     update(key, e.id, selection);
+    e = list(key).find((x) => x.id === e.id) ?? { ...e, ...selection };
   }
   const beforeRetry = (lastError: unknown) => {
     const cur = list(key).find((x) => x.id === e.id);
