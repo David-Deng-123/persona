@@ -191,16 +191,22 @@ func (e *Engine) renderPersonSummary(p *Person, profiles map[string]storedProfil
 			listed[c.ID] = true
 		}
 		// Older managers redact private chats from the rendered refs alone (their retention recheck passes no
-		// raw metadata, and only kind "group" is exempt). Keep a compact ref for every capped-out dm/mail/group,
-		// regardless of current sensitivity: a chat can become sensitive after this summary is rendered without
-		// rewriting it, and the ref invariant must survive that change and rollback (#51528 ma-review P1).
-		// Compact refs are much shorter than the old name/one-line bullets, and pr/issue noise gets none.
+		// raw metadata, and only kind "group" is exempt). Keep a compact ref for capped-out dm/mail unconditionally
+		// (the private-chat section only renders those, and their count per person is small). Groups get a compact
+		// ref only once they are sensitive or archived; chat classification rewrites linked person summaries, so a
+		// later classification still adds the ref. Ordinary groups stay capped to protect the 14 KB bound (#51528).
 		compact := 0
 		for _, c := range chats {
 			if listed[c.ID] {
 				continue
 			}
-			if c.Kind != "dm" && c.Kind != "mail" && c.Kind != "group" {
+			switch c.Kind {
+			case "dm", "mail":
+			case "group":
+				if len(c.SensitiveCategories) == 0 && !e.ArchiveHidden(KindChat, c.ID) {
+					continue
+				}
+			default:
 				continue
 			}
 			fmt.Fprintf(&b, "- （chats/%s，%s）\n", c.ID, c.Kind)

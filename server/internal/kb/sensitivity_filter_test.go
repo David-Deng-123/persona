@@ -570,8 +570,12 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 	for i := 0; i < 31; i++ {
 		id := fmt.Sprintf("grp-%02d", i)
 		chatIDs = append(chatIDs, id)
-		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
-			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
+		c := &Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}
+		if i == 0 {
+			c.People = []string{pid}
+		}
+		if err := st.PutChat(c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -586,9 +590,8 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 		t.Fatal(err)
 	}
 	e.WritePersonSummary(pid)
-	// Classification arrives after the summary was rendered and does not rewrite it.
-	secretGroup := &Chat{ID: "grp-00", Name: "Group 00", Kind: "group", SensitiveCategories: []string{"health"}}
-	if err := st.PutChat(secretGroup); err != nil {
+	// Classification arrives after the summary was rendered; the update must rewrite linked summaries.
+	if _, err := e.ApplyUser(KindChat, "grp-00", UserUpdate{SensitiveCategories: []string{"health"}}); err != nil {
 		t.Fatal(err)
 	}
 	summary := st.Summary(KindPerson, pid)
