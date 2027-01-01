@@ -565,13 +565,18 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 	const pid = "person-capped-groups"
 	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-	// More groups than the person-summary chat cap; the oldest one is omitted from the rendered list.
+	// More groups than the person-summary chat cap; the oldest one is omitted from the rich list.
 	chatIDs := make([]string, 0, 32)
 	for i := 0; i < 31; i++ {
 		id := fmt.Sprintf("grp-%02d", i)
 		chatIDs = append(chatIDs, id)
-		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
-			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
+		c := &Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}
+		if i == 0 {
+			// A hidden group carries sensitivity; the render keeps a compact ref for it.
+			c.SensitiveCategories = []string{"health"}
+		}
+		if err := st.PutChat(c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -586,15 +591,20 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 		t.Fatal(err)
 	}
 	e.WritePersonSummary(pid)
+	summary := st.Summary(KindPerson, pid)
+	if !strings.Contains(summary, "（chats/grp-00，group）") {
+		t.Fatalf("capped sensitive group lost its compact chat ref for older managers:\n%s", summary)
+	}
 
 	d, err := e.Get(KindPerson, pid, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Hide the oldest group, which the 30-chat cap leaves out of summary.md.
-	FilterDetailWithChatKinds(d, func(kind, id string) bool {
+	hideGrp00 := func(kind, id string) bool {
 		return kind == KindChat && id == "grp-00"
-	}, st.ChatKind)
+	}
+	// New manager: resolve the capped group's kind from the store.
+	FilterDetailWithChatKinds(d, hideGrp00, st.ChatKind)
 	for _, want := range []string{"dm-public", "Public DM headline", "Visible direct context"} {
 		if !strings.Contains(d.Summary, want) {
 			t.Fatalf("capped hidden group removed visible DM content %q:\n%s", want, d.Summary)
@@ -602,6 +612,17 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 	}
 	if strings.Contains(d.Summary, "grp-00") {
 		t.Fatalf("summary leaked the hidden capped group id:\n%s", d.Summary)
+	}
+
+	// N-1 read filtering has raw meta but no chat-kind resolver; the compact ref must classify the group.
+	n1 := filterPersonSummary(summary, d.Meta, hideGrp00, nil)
+	for _, want := range []string{"dm-public", "Public DM headline", "Visible direct context"} {
+		if !strings.Contains(n1, want) {
+			t.Fatalf("N-1 filter treated capped hidden group as private and removed DM content %q:\n%s", want, n1)
+		}
+	}
+	if strings.Contains(n1, "grp-00") {
+		t.Fatalf("N-1 filter leaked the hidden capped group id:\n%s", n1)
 	}
 }
 
@@ -735,6 +756,90 @@ func TestCurrentSummaryLockedRejectsCappedHiddenDMChat(t *testing.T) {
 	}
 	if mat.Content != "" {
 		t.Fatalf("retention gate leaked a person summary with a capped hidden DM: %q", mat.Content)
+	}
+}
+
+// TestFilterPersonSummaryRollbackRefsDetectCappedHiddenDM simulates an N-1 manager: its retention
+// recheck passes nil raw metadata and no chat-kind resolver, relying only on rendered chat refs.
+// The compact refs emitted for capped-out DM/mail chats must still trigger private-section redaction.
+func TestFilterPersonSummaryRollbackRefsDetectCappedHiddenDM(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: st, Owner: "Example Owner", OwnerLanguage: func() i18n.Lang { return i18n.En }}
+	const pid = "person-rollback-dm"
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	chatIDs := make([]string, 0, 31)
+	for i := 0; i < 31; i++ {
+		id := fmt.Sprintf("dm-%02d", i)
+		chatIDs = append(chatIDs, id)
+		c := &Chat{ID: id, Name: fmt.Sprintf("Direct %02d", i), Kind: "dm",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}
+		if i == 0 {
+			// A chat is hidden only when it carries sensitivity (the retention gate's rule).
+			c.SensitiveCategories = []string{"health"}
+		}
+		if err := st.PutChat(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutSummary(KindChat, id, fmt.Sprintf("Private body marker %02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPerson(&Person{ID: pid, Name: "Example Contact", Chats: chatIDs}); err != nil {
+		t.Fatal(err)
+	}
+	e.WritePersonSummary(pid)
+	summary := st.Summary(KindPerson, pid)
+	if !strings.Contains(summary, "（chats/dm-00，dm）") {
+		t.Fatalf("capped DM lost its compact chat ref for older managers:\n%s", summary)
+	}
+
+	filtered := filterPersonSummary(summary, nil, func(kind, id string) bool {
+		return kind == KindChat && id == "dm-00"
+	}, nil)
+	if strings.Contains(filtered, "## Private chats") || strings.Contains(filtered, "Private body marker 00") {
+		t.Fatalf("N-1-style retention recheck failed to redact capped hidden DM:\n%s", filtered)
+	}
+}
+
+// TestFilterDetailPersonSummaryCappedHiddenPRDropsOmittedMarker covers the hiddenCapped path:
+// pr/issue chats get no compact ref, so a hidden capped PR is only discoverable via stored meta.
+func TestFilterDetailPersonSummaryCappedHiddenPRDropsOmittedMarker(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: st, Owner: "Example Owner", OwnerLanguage: func() i18n.Lang { return i18n.En }}
+	const pid = "person-capped-pr"
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	chatIDs := make([]string, 0, 31)
+	for i := 0; i < 31; i++ {
+		id := fmt.Sprintf("pr-%02d", i)
+		chatIDs = append(chatIDs, id)
+		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Pull %02d", i), Kind: "pr",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPerson(&Person{ID: pid, Name: "Review Bot", Chats: chatIDs}); err != nil {
+		t.Fatal(err)
+	}
+	e.WritePersonSummary(pid)
+
+	d, err := e.Get(KindPerson, pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	FilterDetailWithChatKinds(d, func(kind, id string) bool {
+		return kind == KindChat && id == "pr-00"
+	}, st.ChatKind)
+	if strings.Contains(d.Summary, "earlier chats omitted") {
+		t.Fatalf("omitted marker survived a hidden capped PR:\n%s", d.Summary)
+	}
+	if !strings.Contains(d.Summary, "## Chats") || !strings.Contains(d.Summary, "pr-30") {
+		t.Fatalf("visible chat section should remain:\n%s", d.Summary)
 	}
 }
 

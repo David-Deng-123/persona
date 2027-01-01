@@ -821,11 +821,38 @@ func personSummaryHasHiddenPrivateChat(lines []string, rawMeta json.RawMessage, 
 	return false
 }
 
+func personSummaryHasHiddenCappedChat(lines []string, rawMeta json.RawMessage, hidden func(kind, id string) bool) bool {
+	if len(rawMeta) == 0 {
+		return false
+	}
+	rendered := make(map[string]bool)
+	for _, line := range lines {
+		if cid, _, ok := parsePersonSummaryChatRef(line); ok {
+			rendered[cid] = true
+		}
+	}
+	var meta struct {
+		Chats []string `json:"chats"`
+	}
+	if json.Unmarshal(rawMeta, &meta) != nil {
+		return false
+	}
+	for _, cid := range meta.Chats {
+		if cid != "" && !rendered[cid] && hidden(KindChat, cid) {
+			return true
+		}
+	}
+	return false
+}
+
 func filterPersonSummary(summary string, rawMeta json.RawMessage, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) string {
 	hasTrailingNL := strings.HasSuffix(summary, "\n")
 	body := strings.TrimSuffix(summary, "\n")
 	lines := strings.Split(body, "\n")
 	hidePrivateChats := personSummaryHasHiddenPrivateChat(lines, rawMeta, hidden, chatKind)
+	// A sensitive chat cut by the render cap has no bullet; its omission marker still describes the
+	// pre-filter list, so it must be dropped even when no rendered bullet is removed (#51528 ma-review P2).
+	hiddenCapped := personSummaryHasHiddenCappedChat(lines, rawMeta, hidden)
 
 	out := make([]string, 0, len(lines))
 	changed := false
@@ -870,16 +897,19 @@ func filterPersonSummary(summary string, rawMeta json.RawMessage, hidden func(ki
 						keptChats++
 					}
 				} else if isPersonChatsOmittedLine(lines[j]) {
-					// The rendered count describes the pre-filter list; drop it once a bullet is hidden.
-					if !droppedAny {
+					// The rendered count describes the pre-filter list; drop it once a bullet or a
+					// cap-omitted linked chat is hidden.
+					if !droppedAny && !hiddenCapped {
 						kept = append(kept, lines[j])
+					} else {
+						changed = true
 					}
 				} else {
 					kept = append(kept, lines[j])
 				}
 				j++
 			}
-			if droppedAny {
+			if droppedAny || hiddenCapped {
 				// The omission marker is stale after filtering; keep only surviving bullets.
 				filtered := kept[:0]
 				for _, l := range kept {
