@@ -605,6 +605,55 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 	}
 }
 
+func TestFilterDetailPersonSummaryCappedHiddenDMStillRedactsPrivateSection(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{
+		Store:         st,
+		OwnerLanguage: func() i18n.Lang { return i18n.En },
+		Owner:         "Example Owner",
+	}
+	const pid = "person-capped-dms"
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	// 31 DMs: the oldest is omitted by the 30-chat cap, but its private summary is still rendered.
+	chatIDs := make([]string, 0, 31)
+	for i := 0; i < 31; i++ {
+		id := fmt.Sprintf("dm-%02d", i)
+		chatIDs = append(chatIDs, id)
+		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Direct %02d", i), Kind: "dm",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutSummary(KindChat, id, fmt.Sprintf("Private body marker %02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPerson(&Person{ID: pid, Name: "Example Contact", Chats: chatIDs}); err != nil {
+		t.Fatal(err)
+	}
+	e.WritePersonSummary(pid)
+
+	d, err := e.Get(KindPerson, pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hide the oldest DM, which the cap leaves out of the rendered chat bullets.
+	FilterDetailWithChatKinds(d, func(kind, id string) bool {
+		return kind == KindChat && id == "dm-00"
+	}, st.ChatKind)
+	if strings.Contains(d.Summary, "## Private chats") {
+		t.Fatalf("hidden capped DM did not remove the private-chats section:\n%s", d.Summary)
+	}
+	for _, want := range []string{"Private body marker 00", "Private body marker 30"} {
+		if strings.Contains(d.Summary, want) {
+			t.Fatalf("hidden capped DM leaked private content %q:\n%s", want, d.Summary)
+		}
+	}
+}
+
 func TestFilterDetailPersonSummarySensitivityRapid(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		st, err := NewStore(t.TempDir())
