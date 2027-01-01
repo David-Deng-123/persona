@@ -1939,6 +1939,8 @@ func TestPlanLaunchHintsPinnedCatalog(t *testing.T) {
 		{"box", "", "", "", ""},
 		{"", "", "native:codex", "", ""},
 		{"box", "claude", "native:claude", "", ""},
+		{"box", " Claude ", "native:claude", "", ""},
+		{"box", "Claude", "native:Claude", "", "No matching channel"},
 		{"box", "", "", "claude", ""},
 		{"box", "codex", "native:claude", "", "No matching channel"},
 		{"box", "", "native:codex", "", "No matching channel"},

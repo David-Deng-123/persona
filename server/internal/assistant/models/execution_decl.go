@@ -391,6 +391,7 @@ func (c *Component) previewLaunchCheck(ctx context.Context, dev assistantwire.De
 			}
 			runtime, channel = cmp.Or(runtime, alias.Spec.Runtime), cmp.Or(channel, alias.Spec.Channel)
 		}
+		runtime = strings.ToLower(runtime)
 		for _, rt := range catalog[0].Runtimes {
 			if runtime != "" && runtime != rt.Runtime {
 				continue
