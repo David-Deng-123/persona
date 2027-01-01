@@ -570,13 +570,8 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 	for i := 0; i < 31; i++ {
 		id := fmt.Sprintf("grp-%02d", i)
 		chatIDs = append(chatIDs, id)
-		c := &Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
-			LastAt: base.Add(time.Duration(i) * time.Hour)}
-		if i == 0 {
-			// A hidden group carries sensitivity; the render keeps a compact ref for it.
-			c.SensitiveCategories = []string{"health"}
-		}
-		if err := st.PutChat(c); err != nil {
+		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -591,9 +586,14 @@ func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) 
 		t.Fatal(err)
 	}
 	e.WritePersonSummary(pid)
+	// Classification arrives after the summary was rendered and does not rewrite it.
+	secretGroup := &Chat{ID: "grp-00", Name: "Group 00", Kind: "group", SensitiveCategories: []string{"health"}}
+	if err := st.PutChat(secretGroup); err != nil {
+		t.Fatal(err)
+	}
 	summary := st.Summary(KindPerson, pid)
 	if !strings.Contains(summary, "（chats/grp-00，group）") {
-		t.Fatalf("capped sensitive group lost its compact chat ref for older managers:\n%s", summary)
+		t.Fatalf("capped group lost its compact chat ref for older managers:\n%s", summary)
 	}
 
 	d, err := e.Get(KindPerson, pid, 0)
@@ -774,13 +774,8 @@ func TestFilterPersonSummaryRollbackRefsDetectCappedHiddenDM(t *testing.T) {
 	for i := 0; i < 31; i++ {
 		id := fmt.Sprintf("dm-%02d", i)
 		chatIDs = append(chatIDs, id)
-		c := &Chat{ID: id, Name: fmt.Sprintf("Direct %02d", i), Kind: "dm",
-			LastAt: base.Add(time.Duration(i) * time.Hour)}
-		if i == 0 {
-			// A chat is hidden only when it carries sensitivity (the retention gate's rule).
-			c.SensitiveCategories = []string{"health"}
-		}
-		if err := st.PutChat(c); err != nil {
+		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Direct %02d", i), Kind: "dm",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.PutSummary(KindChat, id, fmt.Sprintf("Private body marker %02d", i)); err != nil {
@@ -791,6 +786,10 @@ func TestFilterPersonSummaryRollbackRefsDetectCappedHiddenDM(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.WritePersonSummary(pid)
+	// Sensitivity is classified after rendering and does not rewrite the summary.
+	if err := st.PutChat(&Chat{ID: "dm-00", Name: "Direct 00", Kind: "dm", SensitiveCategories: []string{"health"}}); err != nil {
+		t.Fatal(err)
+	}
 	summary := st.Summary(KindPerson, pid)
 	if !strings.Contains(summary, "（chats/dm-00，dm）") {
 		t.Fatalf("capped DM lost its compact chat ref for older managers:\n%s", summary)
