@@ -265,13 +265,21 @@ func (c *Component) GetDiscoveredOptInSettingScoped(ctx context.Context, raw jso
 
 	entries := make([]discoveredOptInEntry, 0, len(out.Entries))
 	for _, entry := range out.Entries {
-		if sel.Machine != "" && entry.Machine != sel.Machine && entry.Machine != "*" {
+		// Entries use empty source/launcher (and machine "*") as wildcards,
+		// exactly as matchDiscoveredEntry does when computing tools[].enabled.
+		em := strings.TrimSpace(entry.Machine)
+		if em == "" {
 			continue
 		}
-		if sel.Launcher != "" && entry.Launcher != sel.Launcher {
+		if sel.Machine != "" && em != "*" && em != sel.Machine && !c.samePhysicalMachine(em, sel.Machine) {
 			continue
 		}
-		if sel.Source != "" && entry.Source != sel.Source {
+		es := compat.Source(strings.TrimSpace(entry.Source))
+		if sel.Source != "" && es != "" && es != sel.Source {
+			continue
+		}
+		el := strings.TrimSpace(entry.Launcher)
+		if sel.Launcher != "" && el != "" && el != sel.Launcher {
 			continue
 		}
 		entries = append(entries, entry)

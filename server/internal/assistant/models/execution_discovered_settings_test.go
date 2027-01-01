@@ -289,3 +289,49 @@ func TestDiscoveredOptInSettingGetScoped(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoveredOptInSettingGetScopedKeepsWildcardEntries(t *testing.T) {
+	c, h := newDiscoveredSettingsComponent(t)
+	ctx := t.Context()
+
+	// A machine-wide launcher rule with no source, and a source-wide rule with
+	// no launcher, both cover custom-wrap on box-a/path under matchDiscoveredEntry.
+	store := discoveredOptInStore{
+		Version:     discoveredOptInVersion,
+		Initialized: true,
+		Enabled: []discoveredOptInEntry{
+			{Machine: "*", Launcher: "custom-wrap", Enabled: true, Reason: "machine wildcard"},
+			{Machine: "box-a", Source: "path", Enabled: true, Reason: "source wildcard"},
+		},
+	}
+	if err := h.Store().PutSetting(ctx, discoveredOptInKey, store); err != nil {
+		t.Fatal(err)
+	}
+
+	scoped, err := c.GetDiscoveredOptInSettingScoped(ctx, json.RawMessage(`{"machine":"box-a","launcher":"custom-wrap","source":"path"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view discoveredSettingGetView
+	if err := json.Unmarshal([]byte(scoped), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Tools) != 1 || view.Tools[0].Launcher != "custom-wrap" {
+		t.Fatalf("tools = %+v", view.Tools)
+	}
+	if len(view.Entries) != 2 {
+		t.Fatalf("entries = %+v, want both wildcard-covering rules", view.Entries)
+	}
+	sawMachineWildcard, sawSourceWildcard := false, false
+	for _, entry := range view.Entries {
+		if entry.Machine == "*" && entry.Launcher == "custom-wrap" && entry.Source == "" {
+			sawMachineWildcard = true
+		}
+		if entry.Machine == "box-a" && entry.Launcher == "" && entry.Source == "path" {
+			sawSourceWildcard = true
+		}
+	}
+	if !sawMachineWildcard || !sawSourceWildcard {
+		t.Fatalf("wildcard rules missing: machine=%v source=%v entries=%+v", sawMachineWildcard, sawSourceWildcard, view.Entries)
+	}
+}

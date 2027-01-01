@@ -227,6 +227,24 @@ func describePlacementSelector(sel placementGetSelector) string {
 	return strings.Join(parts, ", ")
 }
 
+// placementScopeLayers mirrors the domain Scope.layers inheritance order for
+// the wire scopes this read filters on: global → form factor → client. Keep
+// the grammar in sync with server/internal/assistant/uiplacements/values.go.
+// An unrecognized scope applies only to itself.
+func placementScopeLayers(raw string) []string {
+	switch raw {
+	case "global":
+		return []string{"global"}
+	case "compact", "regular":
+		return []string{"global", raw}
+	}
+	client, formFactor, ok := strings.Cut(raw, ":")
+	if ok && client != "" && (formFactor == "compact" || formFactor == "regular") {
+		return []string{"global", formFactor, raw}
+	}
+	return []string{raw}
+}
+
 func filterLayoutRows(rows [][]any, id string) [][]any {
 	var kept [][]any
 	for _, row := range rows {
@@ -240,6 +258,16 @@ func filterLayoutRows(rows [][]any, id string) [][]any {
 
 func filterLayoutProjection(p *layoutProjection, sel placementGetSelector) *layoutProjection {
 	out := &layoutProjection{surfaces: map[w.UIPlacementRegionID][]*layoutSurface{}}
+	// Edit validation merges choices from the scope's inheritance layers
+	// (global, form factor, client), so a scope selector keeps ancestor choices
+	// rather than only rows declared at the exact scope.
+	var choiceScopes map[string]bool
+	if sel.Scope != "" {
+		choiceScopes = make(map[string]bool)
+		for _, layer := range placementScopeLayers(sel.Scope) {
+			choiceScopes[layer] = true
+		}
+	}
 	for regionID, groups := range p.surfaces {
 		if sel.RegionID != "" && regionID.String() != sel.RegionID {
 			continue
@@ -259,7 +287,7 @@ func filterLayoutProjection(p *layoutProjection, sel placementGetSelector) *layo
 		}
 	}
 	for _, choice := range p.entryChoices {
-		if sel.Scope != "" && choice.Scope.String() != sel.Scope {
+		if choiceScopes != nil && !choiceScopes[choice.Scope.String()] {
 			continue
 		}
 		if sel.RegionID != "" && choice.RegionID.String() != sel.RegionID {

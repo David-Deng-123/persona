@@ -452,6 +452,33 @@ func TestLayoutSettingGetScoped(t *testing.T) {
 		t.Fatalf("id-only read lost group locations:\n%s", byID)
 	}
 
+	// Choices inherited from the global layer must survive a client-scope filter,
+	// as edit validation merges scope layers (Recommendation.choicesFor).
+	const bgID = "core/message.background-activity"
+	inherited, err := s.GetScoped(ctx, json.RawMessage(`{"scope":"web:regular","region_id":"core/message.process-blocks","id":"`+bgID+`"}`))
+	if err != nil {
+		t.Fatalf("inherited-choice read: %v", err)
+	}
+	var inheritedView struct {
+		EntryChoices []struct {
+			Scope    string `json:"scope"`
+			RegionID string `json:"region_id"`
+			ID       string `json:"id"`
+		} `json:"entry_choices"`
+	}
+	if err := json.Unmarshal([]byte(inherited), &inheritedView); err != nil {
+		t.Fatal(err)
+	}
+	foundGlobal := false
+	for _, choice := range inheritedView.EntryChoices {
+		if choice.ID == bgID && choice.RegionID == "core/message.process-blocks" && choice.Scope == "global" {
+			foundGlobal = true
+		}
+	}
+	if !foundGlobal {
+		t.Fatalf("global inherited choice missing from scoped read:\n%s", inherited)
+	}
+
 	// A missing match is an error, never the full catalog.
 	if missing, err := s.GetScoped(ctx, json.RawMessage(`{"scope":"web:regular","region_id":"core/conversation.header","id":"core/conversation.absent"}`)); err == nil {
 		t.Fatalf("missing match returned %d bytes instead of an error", len(missing))
