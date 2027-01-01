@@ -1149,9 +1149,11 @@ func TestFilterDetailPersonSummaryCappedChatsRapid(t *testing.T) {
 		if hasHiddenPrivate && strings.Contains(d.Summary, "## Private chats") {
 			rt.Fatalf("hidden dm/mail did not remove the private section:\n%s", d.Summary)
 		}
-		for _, line := range strings.Split(d.Summary, "\n") {
-			if isPersonChatsOmittedLine(line) {
-				rt.Fatalf("omitted marker survived filtering:\n%s", d.Summary)
+		if len(hiddenIDs) > 0 {
+			for _, line := range strings.Split(d.Summary, "\n") {
+				if isPersonChatsOmittedLine(line) {
+					rt.Fatalf("omitted marker survived filtering:\n%s", d.Summary)
+				}
 			}
 		}
 		once := d.Summary

@@ -328,8 +328,12 @@ func (s *Store) currentSummaryLocked(ref kbwire.DurableSourceRef) (kbwire.Retain
 		// The person summary caps its chat list, so a sensitive DM/mail can be absent from the rendered bullets.
 		// Load the stored chat list and resolve kinds so the same redaction gate as read paths applies.
 		p, ok, err := s.PersonStrict(id)
-		if err != nil || !ok {
-			// Fail closed: without metadata the link check cannot see capped private chats.
+		if err != nil {
+			// A transient read error must propagate so the retain event is retried, not superseded.
+			return kbwire.RetainMaterial{}, err
+		}
+		if !ok {
+			// A genuinely missing person fails closed: without metadata the link check cannot see capped chats.
 			return kbwire.RetainMaterial{}, nil
 		}
 		if raw, mErr := json.Marshal(struct {
