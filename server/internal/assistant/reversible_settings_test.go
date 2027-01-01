@@ -772,3 +772,44 @@ func recentTasks(on bool) (v Settings) {
 	v.Lists.ListRecentTasks(&on)
 	return v
 }
+
+// Scoped persona_settings reads reuse the read-only get path: no owner grant
+// is consumed and no approval card is created, while the selector narrows the
+// same catalog the unfiltered get returns.
+func TestPersonaSettingsScopedGetReadonly(t *testing.T) {
+	s, _ := newReversibleSettingService(t, false)
+	ctx := t.Context()
+	call := func(args string) proto.ToolResult {
+		return s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "conv1"})
+	}
+
+	full := call(`{"action":"get","key":"appearance.ui_placements"}`)
+	if full.IsError {
+		t.Fatalf("full get: %s", reversibleResultText(full))
+	}
+	scoped := call(`{"action":"get","key":"appearance.ui_placements","value":{"scope":"web:regular","region_id":"core/conversation.header","id":"core/conversation.new-segment"}}`)
+	if scoped.IsError {
+		t.Fatalf("scoped get: %s", reversibleResultText(scoped))
+	}
+	text := reversibleResultText(scoped)
+	if !json.Valid([]byte(text)) || !strings.Contains(text, "core/conversation.new-segment") {
+		t.Fatalf("scoped get must return valid JSON with the target:\n%s", text)
+	}
+	if strings.Contains(text, "core/composer.model") {
+		t.Fatalf("scoped get leaked unrelated entries:\n%s", text)
+	}
+	if len(text) >= len(reversibleResultText(full)) {
+		t.Fatalf("scoped %d bytes should be smaller than full %d", len(text), len(reversibleResultText(full)))
+	}
+	if pending := s.pendingQuestions(); len(pending) != 0 {
+		t.Fatalf("read must not create approval cards: %+v", pending)
+	}
+
+	missing := call(`{"action":"get","key":"appearance.ui_placements","value":{"scope":"web:regular","region_id":"core/conversation.header","id":"core/conversation.absent"}}`)
+	if !missing.IsError || !strings.Contains(reversibleResultText(missing), "no appearance.ui_placements catalog entry matches") {
+		t.Fatalf("missing selector match must error without the catalog: %+v", missing)
+	}
+	if pending := s.pendingQuestions(); len(pending) != 0 {
+		t.Fatalf("failed read must not create approval cards: %+v", pending)
+	}
+}
