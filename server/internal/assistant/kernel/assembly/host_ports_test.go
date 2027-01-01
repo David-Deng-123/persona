@@ -4,6 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/autofresh"
@@ -47,11 +53,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/workflowbudget"
-	"net/http"
-	"strings"
-	"sync"
-	"testing"
-	"time"
 )
 
 // Models collaborator ports (DirectionPort, ConversationPolicyPort, WorkflowBudgetPort) are explicit compile-time
