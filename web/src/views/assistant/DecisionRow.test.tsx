@@ -222,6 +222,22 @@ const waitForLazyViewer = async (selector: string) => {
   return document.querySelector(selector)!;
 };
 
+/** Act-safe poll (docs/lessons/web.md, #29428): finish each act round before checking, so a 5 s timeout never leaves
+ *  an act scope running into the next test the way vi.waitFor around act() can. */
+const until = async (check: () => void, timeout = 5000) => {
+  const end = Date.now() + timeout;
+  for (;;) {
+    await act(async () => { await vi.dynamicImportSettled(); });
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (Date.now() > end) throw error;
+    }
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  }
+};
+
 const repairDecision = (allowed_modes = ["default", "auto", "bypassPermissions"], revision?: string): TodoAsk => ({
   ...decision, recommend: "Start fixes", default: "never", deadline: undefined,
   options: [
@@ -1268,11 +1284,8 @@ describe("a decision in the Needs you tray", () => {
     expect(row()).not.toBeNull();
     expect(row().querySelector("[data-decision-option]")).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:decision-task"]')?.click());
-    // the row is a lazy chunk that suspends once on the new round's first render (#5569); each poll runs in act so React's retry can flush
-    await vi.waitFor(async () => {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-      expect(row().querySelector("[data-decision-option]")).not.toBeNull();
-    }, { timeout: 5000, interval: 20 });
+    // the row is a lazy chunk that suspends once on the new round's first render (#5569); poll act-safe until its options draw
+    await until(() => expect(row().querySelector("[data-decision-option]")).not.toBeNull());
   });
 
   it("allows retry after dismiss fails and blocks dismissal after option acceptance starts", async () => {
@@ -1348,11 +1361,8 @@ describe("a decision in the Needs you tray", () => {
     await vi.waitFor(() => expect(posts).toEqual([{ path: expect.stringContaining("/decision-later"), body: { round_at: at } }]));
     const next = "2026-11-11T08:00:00.123456789Z";
     await act(async () => putTodo({ ...todo, supervision: { ...todo.supervision!, reviews: [{ at: next, verdict: "needs_user" }] }, decision_review: { review_at: next }, decision_later: undefined, ask: ask && { ...ask, asked_at: next } }));
-    // the new round remounts the lazy row (its key is the review time) and it suspends once (#5569)
-    await vi.waitFor(async () => {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-      expect(row()).not.toBeNull();
-    }, { timeout: 5000, interval: 20 });
+    // the new round remounts the lazy row (its key is the review time) and it suspends once (#5569); poll act-safe
+    await until(() => expect(row()).not.toBeNull());
   });
 
   it("keeps a successful dismissal hidden even if its follow-up list read fails", async () => {
