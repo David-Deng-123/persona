@@ -82,10 +82,10 @@ const waitForElement = async <T,>(
   }
 };
 const box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
-const typeInto = (text: string) =>
+const typeInto = (text: string, field = box()) =>
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
-    box().dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 const sendButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!;
 const pressEnter = () => act(() => void box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -123,13 +123,16 @@ const sendRefused = async (text: string) => {
   expect(clearAndSend()).toBeDefined();
 };
 
-// Warm lazy preview chunks outside individual test budgets so contended CI runs do not race cold transforms.
-beforeAll(async () => {
-  await Promise.all([
-    import("./ComposerOverlays"),
-    loadMarkdown(),
-  ]);
-}, 30_000);
+// The chat's lazy parts (including Markdown preview), so that no case starts with their first load.
+beforeAll(() => Promise.all([
+  import("../../lib/compare-runs"), import("../../lib/image-scale"), import("../../lib/outbox-ask"), import("../../lib/outbox-receipts"), import("../../lib/payload-images-idb"),
+  import("../../lib/saved-prompts"), import("../../ui/coding-agent-avatar-parts"), loadMarkdown(),
+  import("../assistant/DecisionPager"), import("../assistant/MainRuntimeBadge"), import("../assistant/urgent-calls"), import("../session/TerminalPanel"),
+  import("../shell/chat/AgentStatusLine"), import("../shell/chat/QueuePanel"), import("../shell/chat/ReadOnlyAgentLine"), import("../shell/chat/ReplyBar"), import("../shell/chat/RunningStatusBar"),
+  import("./ChatEmptyState"), import("./ChatNavRail"), import("./CommentMarks"), import("./ComposerOverlays"), import("./ComposerQuotaRing"), import("./ForwardCard"), import("./InboxBack"),
+  import("./mode-changes"), import("./QuestionMarksHost"), import("./session-mode-writes"), import("./staged-scroll"), import("./SwarmBoardBar"),
+  import("./transcript-catch-up"), import("./TurnStatusCapsuleBody"),
+]), 60_000);
 
 beforeEach(() => {
   localStorage.clear();
@@ -253,7 +256,7 @@ describe("Markdown drafts in Assistant conversations", () => {
     try {
       await act(async () => show());
       const field = host.querySelector<HTMLTextAreaElement>("textarea[data-composer-input]")!;
-      typeInto("**selected** draft");
+      typeInto("**selected** draft", field); // the waiting card, above it, has a box of its own
       field.setSelectionRange(2, 10);
       await openPreview();
       const answer = await waitForElement(
@@ -295,7 +298,11 @@ describe("Markdown drafts in Assistant conversations", () => {
     transcript.items = [{ id: "first", seq: 1, role: "assistant", kind: "text", text: "Hello" }];
     answering(ok);
     await act(async () => root.render(<Shell />));
-    if (collapse) act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapsed-bar]")!.click());
+    if (collapse) {
+      act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapsed-bar]")!.click());
+      // Opening focuses the box a frame later. Collapsed again before that frame, it would open once more.
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    }
     const field = box();
     const source = "# Weekend";
     typeInto(source);
