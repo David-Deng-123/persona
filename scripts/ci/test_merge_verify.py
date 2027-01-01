@@ -1214,7 +1214,7 @@ sys.exit(mv.main(sys.argv[3:]))
                 result = subprocess.run(
                     [sys.executable, "-B", "-c", script, str(ROOT / "scripts/ci"), stage,
                      "--root", str(self.repo), "--base", self.base, "--head", head],
-                    cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=15,
+                    cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8", errors="replace", timeout=15,
                 )
                 self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
                 self.assert_cleaned_up()
