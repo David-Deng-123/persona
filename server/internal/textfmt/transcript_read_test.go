@@ -226,7 +226,7 @@ func TestFormatAgentsListPageTraversal(t *testing.T) {
 	for _, rows := range [][]string{rows[:12], rows} {
 		total, pages := 0, 0
 		for offset := 0; offset < len(rows); {
-			page := FormatContiguousAgentsListPage(rows, footer, limit, offset, budget)
+			page := FormatAgentsListWindow(rows, footer, limit, offset, budget, true)
 			total += len(page)
 			pages++
 			body, marker, _ := strings.Cut(page, "… (showing ")
@@ -246,7 +246,7 @@ func TestFormatAgentsListPageTraversal(t *testing.T) {
 		}
 		t.Logf("%d rows exactly once in %d pages, %d bytes", len(rows), pages, total)
 	}
-	if got := FormatContiguousAgentsListPage(rows[:2], footer, limit, 0, budget); got != rows[0]+rows[1]+footer {
+	if got := FormatAgentsListWindow(rows[:2], footer, limit, 0, budget, true); got != rows[0]+rows[1]+footer {
 		t.Fatalf("short page changed: %s", got)
 	}
 }
@@ -257,7 +257,7 @@ func TestFormatAgentsListPageClippedContinuation(t *testing.T) {
 		"- [needs_you] session_id=first " + strings.Repeat("🧪", 700) + "\n    pending (interaction_id=ask)\n    error: retry\n",
 		"- [working] session_id=second\n",
 	}
-	got := FormatContiguousAgentsListPage(rows, footer, 2, 0, 512)
+	got := FormatAgentsListWindow(rows, footer, 2, 0, 512, true)
 	if len(got) > 512 || !utf8.ValidString(got) || !strings.HasSuffix(got, footer) || strings.Contains(got, "session_id=second") {
 		t.Fatalf("bad clipped page: %s", got)
 	}
@@ -266,7 +266,7 @@ func TestFormatAgentsListPageClippedContinuation(t *testing.T) {
 			t.Fatalf("missing %q from clipped page: %s", want, got)
 		}
 	}
-	last := FormatContiguousAgentsListPage(rows, footer, 2, 1, 512)
+	last := FormatAgentsListWindow(rows, footer, 2, 1, 512, true)
 	if !strings.HasPrefix(last, rows[1]) || strings.Contains(last, "pass offset=") {
 		t.Fatalf("bad final page: %s", last)
 	}

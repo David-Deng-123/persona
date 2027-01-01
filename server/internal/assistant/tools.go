@@ -2673,9 +2673,7 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 			scope = "all"
 		}
 	}
-	if state == "" {
-		state = "active"
-	}
+	state = cmp.Or(state, "active")
 	now := time.Now()
 	var res struct {
 		Interactions []proto.Interaction `json:"interactions"`
@@ -3024,10 +3022,7 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 	if machine == "" || wanted {
 		footer.WriteString(s.models().HealthLines(ctx, want.ID))
 	}
-	if contiguous {
-		return textfmt.FormatContiguousAgentsListPage(rowTexts, footer.String(), limit, offset, maxBytes)
-	}
-	return textfmt.FormatAgentsListPage(rowTexts, footer.String(), limit, offset, maxBytes)
+	return textfmt.FormatAgentsListWindow(rowTexts, footer.String(), limit, offset, maxBytes, contiguous)
 }
 
 func (s *Service) toolAgentRead(ctx context.Context, machine, id string, turns int, _ string) (string, error) {

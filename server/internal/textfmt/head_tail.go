@@ -194,16 +194,12 @@ func ShapeHeadTail(text string, maxBytes int, label string) string {
 // using head+tail preservation and explicit pagination metadata. When offset == 0, len(rows) <= limit,
 // and all rows + footer fit within maxBytes, it returns the exact concatenation unchanged.
 func FormatAgentsListPage(rows []string, footer string, limit, offset, maxBytes int) string {
-	return formatAgentsListPage(rows, footer, limit, offset, maxBytes, false)
+	return FormatAgentsListWindow(rows, footer, limit, offset, maxBytes, false)
 }
 
-// FormatContiguousAgentsListPage consumes only a prefix of the window, so the
-// next offset alone identifies the first unseen row of a stable list.
-func FormatContiguousAgentsListPage(rows []string, footer string, limit, offset, maxBytes int) string {
-	return formatAgentsListPage(rows, footer, limit, offset, maxBytes, true)
-}
-
-func formatAgentsListPage(rows []string, footer string, limit, offset, maxBytes int, contiguous bool) string {
+// FormatAgentsListWindow consumes only a prefix in contiguous mode, so the next
+// offset alone identifies the first unseen row of a stable list.
+func FormatAgentsListWindow(rows []string, footer string, limit, offset, maxBytes int, contiguous bool) string {
 	total := len(rows)
 	if maxBytes <= 0 {
 		maxBytes = DefaultAgentsListMaxBytes
