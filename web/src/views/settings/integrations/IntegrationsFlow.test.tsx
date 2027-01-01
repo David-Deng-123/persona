@@ -5,7 +5,7 @@
 // independent done_only finished-work section (#18047), and legacy SourcesUI compatibility.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   features: ["connectors", "lark", "source_subscriptions", "inbox_sources", "inbox_sources_graph"] as string[],
@@ -129,7 +129,29 @@ let root: Root;
 let origClientWidth: PropertyDescriptor | undefined;
 
 const render = (node: ReactNode) => act(async () => root.render(node));
-const wait = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
+// IntegrationsFlow renders three lazyPage chunks (SourcesGraph, SourcesUI via LazySourcesUI,
+// InboxForwardController). Warm their modules once up front so under single-core CI load the
+// first render never waits on on-demand transforms; the wait helper still flushes in-flight loads.
+beforeAll(async () => {
+  await act(async () => {
+    await Promise.all([
+      import("../../subscriptions/SourcesGraph"),
+      import("../../subscriptions/SourcesUI"),
+      import("./InboxForwardController"),
+    ]);
+    await vi.dynamicImportSettled();
+  });
+}, 30_000);
+const wait = (check: () => void) =>
+  vi.waitFor(
+    async () => {
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      check();
+    },
+    { timeout: 5_000 },
+  );
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const findButton = (label: string, scope: ParentNode = document) =>
   [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
