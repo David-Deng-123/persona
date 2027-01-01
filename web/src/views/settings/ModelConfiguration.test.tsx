@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -15,6 +15,7 @@ import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-
 import { modelPurposeID } from "../../lib/model-inheritance-wire";
 import { getState, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
+import { ModelPicker } from "./ModelBindingPickers";
 import { ModelConfiguration } from "./ModelConfiguration";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -128,6 +129,8 @@ async function choose(id: string) {
 async function open() {
   await act(async () => row().click());
   await flush();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
 }
 /** The fine-grained uses are a fold (Advanced overrides) whose rows mount when it opens: render() opens it. */
 async function openOverrides() {
@@ -143,6 +146,12 @@ async function render(overrides = true) {
   await flush();
   if (overrides) await openOverrides();
 }
+// Preload the lazy ModelPicker chunk once outside individual tests so cold Vite
+// transforms under core-only CI load cannot leave <Suspense fallback={<Loading />}>
+// mounted when open() finishes flushing.
+beforeAll(async () => {
+  await ModelPicker.preload();
+}, 60_000);
 beforeEach(async () => {
   await initI18n("zh-Hans");
   reset();
