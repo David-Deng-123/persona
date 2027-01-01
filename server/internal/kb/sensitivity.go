@@ -695,6 +695,21 @@ func isPersonPrivateChatsHeading(line string) bool {
 	return false
 }
 
+func isPersonChatsOmittedLine(line string) bool {
+	const placeholder = "\x00"
+	for _, lang := range i18n.Langs {
+		tpl := i18n.T(lang, "hub-kb.person_chats_omitted", i18n.Args{"count": placeholder})
+		prefix, suffix, ok := strings.Cut(tpl, placeholder)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, suffix) && len(line) > len(prefix)+len(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func isPersonProfileBullet(line string) bool {
 	return strings.HasPrefix(line, profileFactPrefix) ||
 		strings.HasPrefix(line, "- "+profileViewLabel+" ") ||
@@ -843,17 +858,38 @@ func filterPersonSummary(summary string, rawMeta json.RawMessage, hidden func(ki
 		if isPersonSummarySectionHeading(line, "hub-kb.person_chats") {
 			kept := make([]string, 0)
 			droppedAny := false
+			keptChats := 0
 			j := i + 1
 			for j < len(lines) && lines[j] != "" && !strings.HasPrefix(lines[j], "## ") {
-				if cid, _, ok := parsePersonSummaryChatRef(lines[j]); ok && hidden(KindChat, cid) {
-					droppedAny = true
-					changed = true
+				if cid, _, ok := parsePersonSummaryChatRef(lines[j]); ok {
+					if hidden(KindChat, cid) {
+						droppedAny = true
+						changed = true
+					} else {
+						kept = append(kept, lines[j])
+						keptChats++
+					}
+				} else if isPersonChatsOmittedLine(lines[j]) {
+					// The rendered count describes the pre-filter list; drop it once a bullet is hidden.
+					if !droppedAny {
+						kept = append(kept, lines[j])
+					}
 				} else {
 					kept = append(kept, lines[j])
 				}
 				j++
 			}
-			if droppedAny && len(kept) == 0 {
+			if droppedAny {
+				// The omission marker is stale after filtering; keep only surviving bullets.
+				filtered := kept[:0]
+				for _, l := range kept {
+					if !isPersonChatsOmittedLine(l) {
+						filtered = append(filtered, l)
+					}
+				}
+				kept = filtered
+			}
+			if droppedAny && keptChats == 0 {
 				if j < len(lines) && lines[j] == "" {
 					j++
 				}
