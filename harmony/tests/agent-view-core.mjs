@@ -61,6 +61,23 @@ export function hostCardActions(input) {
   return project(12, 'card_actions', input);
 }
 
+// Transport the original NAPI string, so the Rust decoder sees malformed and duplicate fields.
+export function hostLinkRouting(input) {
+  return project(12, 'link_routing_raw', JSON.stringify(input));
+}
+
+export function hostPermissionTitle(input) {
+  return project(12, 'permission_title_raw', JSON.stringify(input));
+}
+
+export function hostModelNames(input) {
+  return project(12, 'model_names', input);
+}
+
+export function hostFileKinds(input) {
+  return project(12, 'file_kinds', input);
+}
+
 function project(command, kind, input) {
   if (!coreHelper) throw new Error('PERSONA_CORE_HOST_REPLAY is required for the host projection');
   // Validate a single JSON document without discarding duplicate keys in the raw host replay.

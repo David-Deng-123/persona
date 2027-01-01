@@ -31,7 +31,8 @@ spec/
     graph-layout/     an extension graph's layout, reading order and folds, checked by the web, iOS, Android and the hub
     input-clip/       the whole-input bound after the hub and runtime SDK's two string passes
     attention/        Persona Link's "Needs you" summary against the web badge
-    link-routing/     cross-machine link routing: wire config samples and URL host classification shared by Go and Web
+    link-routing/     cross-machine link routing: wire config samples and shared URL host classification
+    permission-title/ permission card localization keys and first-line fallback values
     counts/           every place a count is drawn, the count it draws, and how the clients' replays agree
     entries/          the Assistant's Needs you, In progress and Finished rows, platform differences and tray counts
     inbox/            Inbox item state, ordering, filtered sections, segment choices, landing and search
@@ -70,7 +71,7 @@ spec/
     chat-search/      searchable fields and index text per hub item, checked by Go, Web, Android and the shared Rust core
     screen-link/      the live screen's session wire, checked by the node (Go) and the iPhone (PersonaScreenKit)
     runtime-policy-rotation/ when a rotating runtime starts a new native session for a changed policy and the node resends the full context, checked by the node (Go) and the OpenCode companion
-    file-kinds/       the kind of file a name says it is, for its icon and color, on the web and the iPhone
+    file-kinds/       the visual kind and optional named color of a filename, shared by Web, Apple and Rust
     file-types/       a .ts file's type from its bytes, TypeScript or an MPEG transport stream, checked by the node and the hub (Go)
     screen-udp/       the live screen's video over UDP: sealing, packets, Reed-Solomon blocks, checked by the node (Go) and the iPhone
     token-count/      how a count of model tokens reads (K / M / B / T) in every language, checked by the hub, the web and iOS
@@ -102,7 +103,8 @@ spec/
 | review | [README](fixtures/review/README.md): the node's real `git.review` answers, empty `header` and base `hash` left out, written by the node's test and decoded by iOS (#8733) |
 | comments | [README](fixtures/comments/README.md): the `> Comment N` / `Code comment N` / `Element comment N` blocks a message leads with, written and read back by the web app and the iOS app (#151) |
 | attention | [README](fixtures/attention/README.md): Persona Link's "Needs you" summary counts what the web app's badge counts, checked by Go and the web app |
-| link-routing | Shared URL host classification (`url-classification.json`), replayed by the Go node policy and the Web link-routing engine, and the link-routing wire samples (`config.json`) checked by the hub and the web app |
+| link-routing | [50 URL classifications](fixtures/link-routing/url-classification.json) replayed by Go, Web and the [native core](../native/app-core/README.md#link-classification-and-permission-titles-52421) through Rust, C11, host JNI and the ArkTS host. The hub and Web still check the [wire samples](fixtures/link-routing/config.json). DNS and consent checks remain server-side. |
+| permission-title | [Title rules](fixtures/permission-title/README.md): all [16 cases](fixtures/permission-title/cases.json) replay through Rust, C11, host JNI and the ArkTS host, including empty keys and fallback values. The [native manifest](../native/app-core/tests/link_routing_permission_title_manifest.json) pins only names and order for both domains. No permission or UI change. |
 | counts | [README](fixtures/counts/README.md): the surface table, every place a count is drawn on each client, the count it draws and whether drawing the manager's view would show today's number, held to the code by `scripts/test/test_counts_surfaces.py`; and the agreement report, which compares what the iOS and Android needs-you replays count (`scripts/test/counts_agreement.py`, #11900) |
 | sidebar-chats | [Sidebar sections](fixtures/sidebar-chats/README.md): directions, pinned chats, ordered tag groups, Waiting and Recent. Web, Apple and [the Rust projection](../native/app-core/README.md#sidebar-chats-52106) share all 39 cases, replayed through C11, host JNI and the ArkTS host. Client-specific folding is separate. |
 | background-fold | [Settled background rounds](fixtures/background-fold/README.md): fold, lock and display mark for 20 shared cases. Go and Web are the reference readers. Rust, C11, host JNI and the ArkTS host replay the original inputs. |
@@ -143,7 +145,8 @@ spec/
 | speakers-align | [README](fixtures/speakers-align/README.md): speaker timeline rules (#17674), first-time numbering, overlap pairing, recording trimming, two-layer alignment, line eligibility (`spread` / holes / echo), original and merged stats, minor threshold and the four quality checks, checked by the hub (`server/internal/recordingspeakers/recordingspeakersadapt`) |
 | speakers-names | [README](fixtures/speakers-names/README.md): speaker display-name four-row table (including `also`) and roster edit rules (#17674), name trimming and length limits, duplicate-name auto-merge and server `undo`, manual merge chain flattening, unmerge returning unnamed, and `clear`, checked by the hub (`server/internal/recordingspeakers/recordingspeakersadapt`) |
 | screen-link | [README](fixtures/screen-link/README.md): the live screen's session wire (#6398), every message framed byte for byte alike by the node and the iPhone's client |
-| file-kinds | [README](fixtures/file-kinds/README.md): the extensions of each kind of file and the named color of its icon, one list for the web's and the iPhone's tables (#39885) |
+| model-names | [README](fixtures/model-names/README.md): the [Rust projection](../native/app-core/README.md#model-names-and-file-kinds-52423), C11, host JNI and the ArkTS host replay all 164 display, comparison and compact cases shared by Go, Web and the mobile clients. |
+| file-kinds | [README](fixtures/file-kinds/README.md): extensions and named icon colors shared by Web and the iPhone (#39885). Rust, C11, host JNI and the ArkTS host check all 208 extensions in two spellings plus ten plain files (#52423). |
 | file-types | [README](fixtures/file-types/README.md): a `.ts` / `.mts` / `.cts` file typed by its first bytes (#7974), a real TypeScript module and a real MPEG-TS segment, checked by the node and the hub (Go) |
 | graph-layout | [README](fixtures/graph-layout/README.md): an extension view's `graph` (UI version 10, #9727), each node's place in slots, the edges drawn, the reading order with depths, fold counts and group frames, written by the reference `scripts/gen/graph_layout.py` and checked by the web, iOS, Android and the hub |
 | organization-snapshot | [README](fixtures/organization-snapshot/README.md): the owner-only runtime tree, three-state availability mapping, open to-dos, concurrency, dated model observations, and complete or incomplete P0 lineage, replayed by the Go server and reserved for later client implementations |

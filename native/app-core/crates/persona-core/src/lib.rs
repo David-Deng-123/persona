@@ -27,15 +27,20 @@ pub mod chat_search;
 pub mod continuity;
 pub mod deep_links;
 pub mod entries;
+pub mod file_kinds;
 pub mod fold_changes;
 pub mod fold_sources;
 #[rustfmt::skip]
 pub mod ids_wire;
 pub mod inbox;
 pub mod item;
+#[cfg(feature = "link-routing")]
+pub mod link_routing;
 #[cfg(feature = "markdown")]
 pub mod markdown;
+pub mod model_names;
 pub mod needs_you;
+pub mod permission_title;
 pub mod recents;
 #[cfg(feature = "session-search")]
 pub mod session_search;
