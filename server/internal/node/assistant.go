@@ -2582,7 +2582,7 @@ func (n *Node) assistantSessionsIn(pass *listRound) []proto.Session {
 		}
 		if liveCodex && s.Capabilities != nil {
 			s.Capabilities.QueueEdit = proto.Bool(true)
-			s.Capabilities.QueueSendNow = proto.Bool(true)
+			s.Capabilities.QueueSendNow = proto.Bool(!queueUnverified)
 		}
 		if interactive && s.Capabilities != nil {
 			s.Capabilities.QueueEdit, s.Capabilities.QueueWithdraw = proto.Bool(false), &withdrawable

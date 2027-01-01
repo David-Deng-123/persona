@@ -51,6 +51,20 @@ describe("Codex queue revisions", () => {
   });
   const revised = { ...codex, capabilities: { ...codex.capabilities, queue_revision: "new" } };
 
+  it("sends the first actionable assistant head with its displayed revision", async () => {
+    vi.mocked(api).mockResolvedValueOnce({});
+    const pending = [{ id: "local", raw: "A", queued: true }];
+    render(<QueuePanel session={{ ...codex, queued: [] }} draftKey="immediate" canEdit optimistic={pending} />);
+    expect(texts()).toEqual(["A"]);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={codex} draftKey="immediate" canEdit />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={revised} draftKey="immediate" canEdit />);
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(calls()).toEqual([["/sessions/m/s/queue/send-now", { expected_queue_revision: "new" }]]);
+  });
+
   it("rejects a revisionless lookup overtaken by a push with the same text", async () => {
     let resolve!: (value: ReturnType<typeof page>) => void;
     vi.mocked(api).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
