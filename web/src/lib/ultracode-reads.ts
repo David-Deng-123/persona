@@ -5,7 +5,7 @@
 // on every first screen: a first-screen file that imports one name from a module ships all of it (#31625,
 // docs/lessons/web.md). lib/ultracode.ts re-exports all of it.
 import { ApiError, getToken, isWriteBlockedByCompat } from "./api";
-import { errorObjectHasTerminalStop } from "./api-errors";
+import { errorObjectHasTerminalStop, errorObjectIsNonRetryable } from "./api-errors";
 import { conversationDeleted } from "./conversation-deleted";
 import { activityOf } from "./format";
 import { currentSendScope, sessionStopsDelayedWrite, snapshotSession } from "./message-send";
@@ -45,7 +45,7 @@ export const ULTRACODE_PENDING_CODE = "ultracode_pending";
 
 export function isUltracodeQueued(e: unknown): boolean {
   if (!(e instanceof ApiError) || e.code !== ULTRACODE_PENDING_CODE) return false;
-  if (e.bodyReadFailed || e.body.retryable === false) return false;
+  if (e.bodyReadFailed || errorObjectIsNonRetryable(e.body)) return false;
   if (e.body.delivered !== undefined && e.body.delivered !== "none") return false;
   return !errorObjectHasTerminalStop(e.body);
 }

@@ -233,8 +233,11 @@ export async function readReceipt(mid: string, sid: string, entry: OutboxEntry, 
 
 /** Whether the entry's own failure was a terminal refusal or account restriction: a conflicting compaction receipt
  *  must not turn it into an automatic compaction retry. */
-function stopsForReview(code: string | undefined): boolean {
-  return code === "safeguards_refusal" || code === "account_hold" || errorObjectHasAccountRestriction({ code });
+function stopsForReview(entry: Pick<OutboxEntry, "code" | "terminalStop">): boolean {
+  return Boolean(entry.terminalStop)
+    || entry.code === "safeguards_refusal"
+    || entry.code === "account_hold"
+    || errorObjectHasAccountRestriction({ code: entry.code });
 }
 
 /** What a receipt settles; undefined when it settles nothing. `missing`: the hub says it has no such operation. */
@@ -261,7 +264,7 @@ export function judge(op: ClientOperation | undefined, missing: boolean, entry: 
   }
   if (entry.state === "sent" && !entry.queued) return undefined;
   if (receipt?.state === "failed" || delivered === "none") {
-    if (outcome?.code === "compacting" && stopsForReview(entry.code)) return undefined;
+    if (outcome?.code === "compacting" && stopsForReview(entry)) return undefined;
     const failure = outcome ? failureDetails(outcome) : { ...clearFailure, error: t("lib-outbox.delivery_failed") };
     return { result: "not_applied", patch: { ...failure, ...clearAutoCheck, queued: undefined, queuedScope: undefined, restoredAt: undefined, state: "failed", inDoubt: false, newId: true, checkFailed: undefined, unconfirmedEcho: undefined, inChat: undefined } };
   }
@@ -269,7 +272,7 @@ export function judge(op: ClientOperation | undefined, missing: boolean, entry: 
   // The hub keeps operations for 30 days, longer than a message is kept here, so none means it never got there.
   // Never turn an uncertain write blocked for review (or on a stopped session) into permission to reissue a write.
   if (missing && isUUID(entry.id) && age >= 0 && age < FAILED_RETENTION_MS && !entry.lostImages && !inDoubtReason(entry.code, entry.relay)
-    && !entry.autoRetryBlocked && !stopsForReview(entry.code) && !sessionHasStop(getSession(mid, sid))) {
+    && !entry.autoRetryBlocked && !stopsForReview(entry) && !sessionHasStop(getSession(mid, sid))) {
     // The hub claims UUID operations before sending. Reuse the ID so that a concurrent original send still wins once.
     return { result: "not_applied", patch: { ...clearFailure, ...clearAutoCheck, queued: undefined, queuedScope: undefined, restoredAt: undefined, state: "failed", error: t("lib-outbox.delivery_not_recorded"), inDoubt: false, newId: false, checkFailed: undefined, unconfirmedEcho: undefined, inChat: undefined } };
   }
