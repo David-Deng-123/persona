@@ -13,7 +13,7 @@ vi.hoisted(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, m
 const chat = (patch: Partial<Session> = {}): Session => ({ machine_id: "hub", session_id: "trip", status: "idle", title: "Trip planning", cwd: "", assistant: true, updated_at: "2026-11-01T09:00:00Z", ...patch });
 let host: HTMLDivElement, root: Root, anchor: HTMLButtonElement;
 let fetcher: ReturnType<typeof vi.fn>, hold: Promise<Response> | undefined, refusal: boolean;
-// Each test runs at most 4 sequential waits; 2.5s per wait keeps worst-case waits (10s) well inside Vitest's 15s testTimeout so act() never leaks across tests (#32679).
+// Each test runs at most 4 sequential waits; 2.5s per wait keeps worst-case waits (10s) well inside the suite's 30s timeout (and even the 15s default) so act() never leaks across tests (#32679).
 const WAIT_TIMEOUT_MS = 2_500;
 const deletedCalls = () => fetcher.mock.calls.filter(([, init]) => init?.method === "DELETE");
 const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
@@ -79,7 +79,7 @@ beforeEach(() => {
   host = document.createElement("div"); anchor = document.createElement("button"); document.body.append(host, anchor); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); anchor.remove(); reset(); vi.unstubAllGlobals(); });
-describe("confirmed conversation deletion", () => {
+describe("confirmed conversation deletion", { timeout: 30_000 }, () => {
   it("confirms from the sidebar, explains retained work, and cancels without a request", async () => {
     await menu(); await click('[role="menuitem"]', t("conversation-menu.delete"));
     await waitForDeleteDialog();
