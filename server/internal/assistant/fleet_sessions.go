@@ -46,11 +46,7 @@ import (
 
 // ---- the session lists ----
 
-// convattention.ScanPages bounds the pages of the main conversation's tail read by the silent-round scan; the
-// owner-result history check reads the same bound.
-
-// conversationAttention gets the main conversation's unread cache on first use, including for a zero-value Service
-// built by a test.
+// convattention.ScanPages bounds the silent-round tail scan; conversationAttention gets the unread cache on first use.
 type approvalEndHandledKey struct{}
 
 func (s *Service) conversationAttention() *convattention.Component {
@@ -218,7 +214,9 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 	s.fleet.cards.RecheckIdle(o, &s.fleet.list)
 	cfg := s.settings(context.Background())
 	mainSession, mainMachine := cfg.Main, cfg.mainRouteMachine()
+	bgMatch, startedMatch := s.backgroundMatchOf(context.Background(), machine, cfg.BackgroundSupervisor, cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID), cfg.Main), s.startedAssistantMatcher(context.Background(), fm)
 	for _, sess := range list {
+		sess.Assistant = sess.Assistant || hasMachine && (fleetIsAssistant(fm, sess) || startedMatch.Matches(&sess)) || bgMatch.matches(&sess)
 		s.conversationAttention().Refresh(sess, mainSession, mainMachine)
 	}
 	if len(list) > 0 && (before.Len() == 0 || reconnected) {
@@ -736,8 +734,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			fleetstate.ApplyStaleTurnSuppression(cutoff, &list[i], settledAt)
 		}
 		archiveread.Settle(&list[i])
-		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine && list[i].UnseenResult ||
-			convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions) {
+		if list[i].UnseenResult && (list[i].Assistant || list[i].SessionID == mainSession && list[i].MachineID == mainMachine) || convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions) {
 			s.conversationAttention().Apply(&list[i], mainSession, mainMachine)
 		}
 		suggestnext.Decorate(&list[i], suggested, func(t string) bool { return risky(t) })
