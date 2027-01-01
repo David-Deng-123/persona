@@ -4,8 +4,7 @@ import type { Seen } from "./echo";
 import { uuid } from "./format";
 import { chosenManager, noteConversation, otherManager } from "./manager-choice";
 import { beginMessageSend } from "./message-send";
-import { getSession } from "./store";
-import { lastUsers, outboxKey, noteWritten, write, list, deliver, update, homes, type OutboxImage, type OutboxEntry } from "./outbox";
+import { lastUsers, outboxKey, outboxSession, noteWritten, write, list, deliver, update, homes, type OutboxImage, type OutboxEntry } from "./outbox";
 
 /** What the chat showed last of its user messages, for a receipt check (outbox-receipts.ts). */
 export const usersShown = (mid: string, sid: string): Seen[] => lastUsers.get(outboxKey(mid, sid)) ?? [];
@@ -19,7 +18,7 @@ export function sendToSession(mid: string, sid: string, out: { text: string; ima
 export function queueToSession(mid: string, sid: string, out: { text: string; images?: OutboxImage[] }, opts: { launcher?: string; model?: string } = {}): { id: string; sent: Promise<boolean> } {
   const key = outboxKey(mid, sid);
   const e: OutboxEntry = { id: uuid(), text: out.text, images: out.images ?? [], at: Date.now(), state: "sending", launcher: opts.launcher, model: opts.model };
-  const flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: getSession(mid, sid) });
+  const flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: outboxSession(mid, sid) });
   noteWritten(e.id, e.at);
   write(key, [...list(key), e]);
   return { id: e.id, sent: deliver(mid, sid, e, undefined, flight) };

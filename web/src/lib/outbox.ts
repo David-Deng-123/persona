@@ -17,13 +17,13 @@ import { removeStoredValue, storedCredentials, storedValue, storeValue } from ".
 import { credentialEpoch } from "./credential-epoch";
 import { activityOf, sessionCan, uuid } from "./format";
 import { canResumeOnSend, resumeMessageBody } from "./stopped-resume";
-import { getSession, getState, setOutbox, subscribe } from "./store";
+import { getState, setOutbox, subscribe } from "./store";
 import { apiOp, isTransient, OP_OFFLINE_MS, OP_RETRY_MS } from "./ops";
 import { echoed, isEcho, type Seen, type Sent } from "./echo";
 import { parseUserText, type ChatLine, type UserMessage } from "./turns";
 import { isMeaningfulTime, MEANINGFUL_SINCE_MS } from "./times";
 import type { Item, Session, UndeliveredMessage } from "./types";
-import { beginMessageSend, messageDelivered, messageDeliveredWhileWorking, sessionHasStop, settleMessageEcho } from "./message-send";
+import { beginMessageSend, messageDelivered, messageDeliveredWhileWorking, settleMessageEcho } from "./message-send";
 import { assertDelivered, isKept, showKept, type KeptReply } from "./undelivered";
 import { clearPayloadImages, deletePayloadImages, flushPayloadImages, readPayloadImages, savePayloadImages } from "./payload-images";
 import { registerSignInPreserver } from "./sign-in-preservation";
@@ -1072,15 +1072,21 @@ export function relayNotice(reply?: DeliveryReply): string | undefined {
   return undefined;
 }
 
-export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: getSession(mid, sid) }), previous?: OutboxEntry): Promise<boolean> {
+export function outboxSession(mid: string, sid: string): Session | undefined {
+  const st = getState();
+  return st.sessions?.[mid]?.find((s) => s.session_id === sid)
+    ?? st.assistant?.conversations?.find((s) => s.machine_id === mid && s.session_id === sid);
+}
+
+export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: outboxSession(mid, sid) }), previous?: OutboxEntry): Promise<boolean> {
   const key = outboxKey(mid, sid);
-  const beforeRetry = (lastError: unknown): unknown => {
+  const beforeRetry = async (lastError: unknown): Promise<unknown> => {
     if (isWriteBlockedByCompat()) return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
     const currentEntry = list(key).find((x) => x.id === e.id);
     if (!currentEntry || currentEntry.state !== "sending" || currentEntry.autoRetryBlocked) {
       return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
     }
-    const verdict = flight.recheckRetry(getSession(mid, sid));
+    const verdict = await flight.recheckRetry(outboxSession(mid, sid));
     if (verdict === "ok") return undefined;
     if (verdict === "retired" || verdict === "settled" || verdict === "queued") {
       return new DOMException(`Stopped retry (${verdict})`, "AbortError");
@@ -1125,7 +1131,7 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
     });
     assertDelivered(r); // a bare operation receipt is no delivery (#10194)
     if (!flight.current()) {
-      if (list(key).includes(e)) keepFailed(mid, sid, e, new ApiError(502, "", { delivered: "unknown", retryable: false }));
+      if (list(key).includes(e)) keepFailed(mid, sid, e, new ApiError(502, "", { delivered: "unknown" }));
       else doubtInChat(mid, sid, e.id);
       return true;
     }
@@ -1374,8 +1380,18 @@ export function waitsForCompaction(e: Pick<OutboxEntry, "state" | "code" | "inDo
 
 /** Sends again every message of this conversation that waits for its compaction (waitsForCompaction). */
 export function retryCompactionWaiters(mid: string, sid: string): void {
-  if (isWriteBlockedByCompat() || conversationDeleted(mid, sid) || sessionHasStop(getSession(mid, sid))) return;
-  for (const e of list(outboxKey(mid, sid))) if (waitsForCompaction(e)) void retryOutbox(mid, sid, e.id);
+  if (isWriteBlockedByCompat() || conversationDeleted(mid, sid)) return;
+  const waiters = list(outboxKey(mid, sid)).filter(waitsForCompaction);
+  if (!waiters.length) return;
+  const row = outboxSession(mid, sid);
+  if (!row) {
+    for (const e of waiters) void retryOutbox(mid, sid, e.id);
+    return;
+  }
+  void import("./delayed-write-guard").then(({ sessionHasStop }) => {
+    if (isWriteBlockedByCompat() || conversationDeleted(mid, sid) || sessionHasStop(outboxSession(mid, sid))) return;
+    for (const e of list(outboxKey(mid, sid))) if (waitsForCompaction(e)) void retryOutbox(mid, sid, e.id);
+  });
 }
 
 export function retryOutbox(mid: string, sid: string, id: string, clearDraft?: string): Promise<boolean> {
@@ -1419,7 +1435,7 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   const retryId = resend || e.newId ? uuid() : e.id;
   const selection = retryId !== e.id ? retrySelection(mid, sid, e) : { launcher: e.launcher, model: e.model };
   const next: OutboxEntry = { ...e, ...clearFailure, ...clearAutoCheck, ...selection, id: retryId, newId: false, inDoubt: undefined, delivered: undefined, freed: undefined, cancelled: undefined, takenAt: undefined, rowAt: undefined, before: undefined, unconfirmedEcho: undefined, queued: undefined, queuedScope: undefined, restoredAt: undefined, imageCount: undefined, inChat: retryId === e.id ? e.inChat : undefined, asked: undefined, checkFailed: undefined, state: "sending", acceptedAt: undefined, at: Date.now() };
-  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0, session: getSession(mid, sid) });
+  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0, session: outboxSession(mid, sid) });
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));
   return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight, e) };

@@ -3,7 +3,7 @@
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, isWriteBlockedByCompat, onCredentialChange, sessionPath, subscribeCredentialOwner } from "./api";
 import { errorObjectHasAccountRestriction } from "./api-errors";
-import { sessionHasStop } from "./message-send";
+import { sessionHasStop } from "./delayed-write-guard";
 import { isEcho, type Seen } from "./echo";
 import { activityOf, isUUID } from "./format";
 import { getSession, getState, onHubEvent, subscribe } from "./store";

@@ -8,7 +8,7 @@ import { ApiError, getToken, isWriteBlockedByCompat } from "./api";
 import { errorObjectHasTerminalStop, errorObjectIsNonRetryable } from "./api-errors";
 import { conversationDeleted } from "./conversation-deleted";
 import { activityOf } from "./format";
-import { currentSendScope, sessionStopsDelayedWrite, snapshotSession } from "./message-send";
+import { currentSendScope } from "./message-send";
 import { hasModes } from "./session-actions";
 import { getSession, hubHas } from "./store";
 import type { Session } from "./types";
@@ -57,17 +57,29 @@ export function ultracodeQueueDone(mid: string, sid: string, { minMs = 1500, max
   const start = Date.now();
   const originScope = currentSendScope();
   const originToken = getToken();
-  const baseline = snapshotSession(getSession(mid, sid));
+  const initial = getSession(mid, sid);
+  const baseline = initial ? { ...initial, queued: initial.queued ? [...initial.queued] : undefined, work: initial.work ? { ...initial.work } : undefined } : undefined;
+  const guard = import("./delayed-write-guard").then((m) => m.sessionStopsDelayedWrite, () => undefined);
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (done: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(tick);
+      resolve(done);
+    };
     const tick = setInterval(() => {
       const s = getSession(mid, sid);
       const waited = Date.now() - start;
-      const stopped = currentSendScope() !== originScope || getToken() !== originToken || isWriteBlockedByCompat()
-        || conversationDeleted(mid, sid) || sessionStopsDelayedWrite(s, baseline, { allowCompletedTurn: true });
-      const done = !s || stopped || waited >= maxMs ? false : waited >= minMs && !s.ultracode_pending ? true : undefined;
-      if (done === undefined) return;
-      clearInterval(tick);
-      resolve(done);
+      const retired = currentSendScope() !== originScope || getToken() !== originToken || isWriteBlockedByCompat()
+        || conversationDeleted(mid, sid);
+      if (!s || retired || waited >= maxMs) return finish(false);
+      void guard.then((stopCheck) => {
+        if (settled) return;
+        const cur = getSession(mid, sid);
+        if (!cur || stopCheck?.(cur, baseline, { allowCompletedTurn: true })) return finish(false);
+        if (Date.now() - start >= minMs && !cur.ultracode_pending) finish(true);
+      });
     }, every);
   });
 }

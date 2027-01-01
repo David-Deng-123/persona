@@ -3314,7 +3314,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
         // As for an answer that is heard: the server has it, so Delete and Edit must ask the server.
         if (mine && (queued || seen?.queueAccepted || seen?.handoff)) return setPending((ps) => ps.map((x) => (x.id === id
           ? { ...x, posting: false, queued: !x.handoff || x.queued, acceptedAt: x.acceptedAt ?? Date.now() } : x)));
-        if (mine) keepFailed(mid, sid, pendingRecord(p), new ApiError(502, "", { delivered: "unknown", retryable: false }));
+        if (mine) keepFailed(mid, sid, pendingRecord(p), new ApiError(502, "", { delivered: "unknown" }));
         setPending((ps) => ps.filter((x) => x.id !== id));
       };
       if (queueing) cancelBeforePost.current.set(id, () => {
@@ -3323,9 +3323,9 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
         forgetOutgoing(key, id);
         setPending((ps) => ps.filter((x) => x.id !== id));
       });
-      const beforeRetry = (lastError: unknown): unknown => {
+      const beforeRetry = async (lastError: unknown): Promise<unknown> => {
         if (isWriteBlockedByCompat()) return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
-        const verdict = flight.recheckRetry(getSession(mid, sid));
+        const verdict = await flight.recheckRetry(getSession(mid, sid));
         if (verdict === "ok") return undefined;
         if (verdict === "retired" || verdict === "settled" || verdict === "queued") {
           return new DOMException(`Stopped retry (${verdict})`, "AbortError");
@@ -3453,9 +3453,9 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
           const held = outcome as ApiError;
           takeFromChat(mid, sid, id);
           setPending((ps) => [...ps.filter((x) => x.id !== id), { ...(ps.find((x) => x.id === id) ?? p), waits: true }]);
-          void ultracodeQueueDone(mid, sid).then((through) => {
+          void ultracodeQueueDone(mid, sid).then(async (through) => {
+            const verdict = await flight.recheckAfterWait(getSession(mid, sid));
             const latest = getSession(mid, sid);
-            const verdict = flight.recheckAfterWait(latest);
             const stillMounted = activeChatRef.current.mounted && activeChatRef.current.mid === mid && activeChatRef.current.sid === sid;
             if (verdict === "settled") {
               if (stillMounted) setPending((ps) => ps.filter((x) => x.id !== id));

@@ -1,9 +1,9 @@
-import { conversationDeleted, onConversationDeleted } from "./conversation-deleted";
+import { onConversationDeleted } from "./conversation-deleted";
 // Per-message transport feedback. It never changes session state, list ordering or counts.
 import { useSyncExternalStore } from "react";
 import { credentialOwner, getToken, onCredentialChange, sessionPath } from "./api";
-import { accountRestrictedError, errorObjectHasAccountRestriction, parseRetryAPIError, safeguardsError, unrecoverableError } from "./api-errors";
 import { BASE } from "./base";
+import type { DelayedWriteVerdict, WriteEvidenceSnapshot } from "./delayed-write-guard";
 import { activityOf } from "./format";
 import { MANAGER_HEADER, managerHeaderFor, onManagerChoice, shownManager } from "./manager-choice";
 import type { Item, Session } from "./types";
@@ -21,122 +21,17 @@ interface FeedbackDeps {
 let deps: Pick<FeedbackDeps, "getSession" | "send" | "receiptsAllowed" | "watchCursor"> = { getSession: () => undefined, send: () => {} };
 
 export type SendFeedback = "sending" | "processing" | "unknown" | "";
-export type DelayedWriteVerdict = "ok" | "retired" | "settled" | "queued" | "stopped";
 type Phase = "sending" | "processing" | "delivered" | "failed" | "unknown";
 type HubReceiptState = "processing" | "delivered" | "failed" | "unknown";
-export interface SessionBaseline {
-  present: boolean;
-  status?: string;
-  state?: string;
-  since?: string;
-  failure?: string;
-  work?: string;
-  workTurnAt?: string;
-  justFinished?: boolean;
-  turnError?: string;
-  turnErrorKind?: string;
-  turnErrorCode?: string;
-  turnErrorAfterWork?: boolean;
-  updatesPaused?: boolean;
-  modelFallback?: boolean;
-  queued: string[];
-}
 interface Flight {
   mid: string; sid: string; id: string; scope: string; token: string; phase: Phase; feedback: SendFeedback;
   at?: string; receipt?: HubReceiptState; echoed?: boolean; tied?: boolean; withdrawn?: boolean; queuedAccepted?: boolean; settled?: boolean; stopped?: boolean; handoff?: boolean; retry?: boolean; retired?: boolean; text?: string; hasImages?: boolean;
-  since?: string; state?: string; failure?: string; work?: string; baseSeq?: number; queued: string[]; baseline: SessionBaseline; timer?: ReturnType<typeof setTimeout>;
+  since?: string; state?: string; failure?: string; work?: string; baseSeq?: number; queued: string[]; baseline?: Session; timer?: ReturnType<typeof setTimeout>;
 }
 
-const SESSION_STOP_CODES = new Set([
-  "safeguards_refusal",
-  "safeguards",
-  "account_hold",
-  "account_restricted",
-  "compaction_sealed",
-  "runtime_retry_stopped",
-  "model_fallback_unavailable",
-  "foreground_unconfirmed",
-  "not_logged_in",
-  "auth_failed",
-  "model_route",
-  "images_too_large",
-  "media_budget_exceeded",
-  "context_too_long",
-  "context_stalled",
-]);
-
-const SESSION_STOP_KINDS = new Set([
-  "stopped",
-  "user_stopped",
-  "unrecoverable",
-  "model_refusal",
-  "usage_limit",
-  "user",
-]);
-
-function matchSession(mid: string, sid: string, row: Session | undefined): Session | undefined {
-  if (!row) return undefined;
-  if ((row.machine_id && row.machine_id !== mid) || (row.session_id && row.session_id !== sid)) return undefined;
-  return row;
-}
-
-export function snapshotSession(row: Session | undefined): SessionBaseline {
-  return {
-    present: Boolean(row),
-    status: row?.status,
-    state: row ? activityOf(row) : undefined,
-    since: row?.state_since,
-    failure: row?.failure_reason,
-    work: row?.work?.phase,
-    workTurnAt: row?.work?.turn_at,
-    justFinished: Boolean(row?.work?.just_finished),
-    turnError: row?.turn_error,
-    turnErrorKind: row?.turn_error_kind,
-    turnErrorCode: row?.turn_error_code,
-    turnErrorAfterWork: Boolean(row?.turn_error_after_work),
-    updatesPaused: Boolean(row?.updates_paused),
-    modelFallback: Boolean(row?.model_fallback),
-    queued: row?.queued ? [...row.queued] : [],
-  };
-}
-
-/** Whether a session row currently carries a terminal/policy/completed-work stop that forbids automatic resubmission. */
-export function sessionHasStop(row: Session | undefined): boolean {
-  if (!row) return false;
-  if (row.deleted || row.updates_paused || row.turn_error_after_work || row.bot?.blocked) return true;
-  const code = row.turn_error_code?.trim().toLowerCase();
-  if (code && (SESSION_STOP_CODES.has(code) || errorObjectHasAccountRestriction({ code }))) return true;
-  const kind = row.turn_error_kind?.trim().toLowerCase();
-  if (kind && SESSION_STOP_KINDS.has(kind)) return true;
-  if (row.turn_error && (safeguardsError(row.turn_error) || accountRestrictedError(row.turn_error)
-    || unrecoverableError(row.turn_error) || parseRetryAPIError(row.turn_error)?.transient === false)) {
-    return true;
-  }
-  if (row.model_fallback?.recovery_exhausted || row.model_fallback?.category === "safeguards_refusal") return true;
-  return false;
-}
-
-/** Whether `row` shows a stop or newly-completed work compared to `base` that must halt a delayed write. */
-export function sessionStopsDelayedWrite(
-  row: Session | undefined,
-  base: SessionBaseline,
-  opts?: { allowCompletedTurn?: boolean },
-): boolean {
-  if (!row) return base.present;
-  if (sessionHasStop(row)) return true;
-  if (row.failure_reason && row.failure_reason !== base.failure) return true;
-  if (row.turn_error_code && row.turn_error_code !== base.turnErrorCode) return true;
-  if (row.turn_error_kind && row.turn_error_kind !== base.turnErrorKind) return true;
-  if (row.turn_error && row.turn_error !== base.turnError) return true;
-  if (row.model_fallback && !base.modelFallback) return true;
-  const state = activityOf(row);
-  if (base.present && base.state !== "offline" && state === "offline") return true;
-  if ((row.status === "interrupted" || row.status === "stopped") && row.status !== base.status) return true;
-  if (!opts?.allowCompletedTurn) {
-    if (row.work?.phase === "done" && (base.work !== "done" || (Boolean(row.work.turn_at) && row.work.turn_at !== base.workTurnAt))) return true;
-    if (row.work?.just_finished && !base.justFinished) return true;
-  }
-  return false;
+function cloneBaseline(mid: string, sid: string, row: Session | undefined): Session | undefined {
+  if (!row || (row.machine_id && row.machine_id !== mid) || (row.session_id && row.session_id !== sid)) return undefined;
+  return { ...row, queued: row.queued ? [...row.queued] : undefined, work: row.work ? { ...row.work } : undefined };
 }
 const observed = new Map<string, { scope: string; mid: string; sid: string; seq: number; done: boolean; wentIn?: boolean }>();
 const pages = new Map<string, { scope: string; seq: number }>();
@@ -196,12 +91,11 @@ function create(mid: string, sid: string, id: string, old = flights.get(key(mid,
     clearTimeout(first.timer);
     flights.delete(key(first.mid, first.sid, first.id));
   }
-  const row = matchSession(mid, sid, session ?? deps.getSession(mid, sid));
-  const baseline = snapshotSession(row);
-  const e: Flight = { mid, sid, id, scope: scope(), token: getToken(), phase: "sending", feedback: "sending", since: row?.state_since, state: row && activityOf(row), queued: baseline.queued, failure: row?.failure_reason, at: old?.at, retry: Boolean(old), baseline };
+  const baseline = cloneBaseline(mid, sid, session ?? deps.getSession(mid, sid));
+  const e: Flight = { mid, sid, id, scope: scope(), token: getToken(), phase: "sending", feedback: "sending", since: baseline?.state_since, state: baseline && activityOf(baseline), queued: baseline?.queued ?? [], failure: baseline?.failure_reason, at: old?.at, retry: Boolean(old), baseline };
   const page = pages.get(key(mid, sid, ""));
   e.baseSeq = page?.scope === e.scope ? page.seq : undefined;
-  e.work = row?.work?.phase;
+  e.work = baseline?.work?.phase;
   if (scopedObservation(key(mid, sid, id), e.scope)?.done) { e.settled = true; e.feedback = ""; }
   flights.set(key(mid, sid, id), e);
   return e;
@@ -230,36 +124,32 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
   const manager = managerHeaderFor(sessionPath(mid, sid));
   let pending = true;
   const isCurrent = () => pending && owned(e) && getToken() === e.token;
-  const checkEvidence = (session: Session | undefined, optsCheck: { requirePending: boolean; allowCompletedTurn: boolean }): DelayedWriteVerdict => {
-    const alive = optsCheck.requirePending ? isCurrent() : (owned(e) && getToken() === e.token);
-    if (!alive) return "retired";
-    if (conversationDeleted(mid, sid)) return "stopped";
-    const row = matchSession(mid, sid, session ?? deps.getSession(mid, sid));
-    const withdrawnByRow = Boolean(row?.withdrawn_queued_ids?.some((wid) => wid.trim().toLowerCase() === id.toLowerCase()));
-    const obs = scopedObservation(k, e.scope);
-    if (e.tied || e.withdrawn || obs?.done || withdrawnByRow) {
-      if (withdrawnByRow) {
-        e.withdrawn = true;
-        e.tied = true;
-        e.stopped = true;
-        e.settled = true;
-        end(e);
-      }
-      return "settled";
-    }
-    const queuedGrew = Boolean(row && e.text && (row.queued ?? []).filter((q) => sameMessage(q, e.text!)).length > e.queued.filter((q) => sameMessage(q, e.text!)).length);
-    if (e.queuedAccepted || queuedGrew) {
+  const evidence = (requirePending: boolean): WriteEvidenceSnapshot => ({
+    mid,
+    sid,
+    id,
+    text: e.text,
+    alive: requirePending ? isCurrent() : (owned(e) && getToken() === e.token),
+    tied: Boolean(e.tied),
+    withdrawn: Boolean(e.withdrawn),
+    obsDone: Boolean(scopedObservation(k, e.scope)?.done),
+    queuedAccepted: Boolean(e.queuedAccepted),
+    hasReceipt: Boolean(e.receipt),
+    stopped: Boolean(e.stopped),
+    baseline: e.baseline,
+    markWithdrawn() {
+      e.withdrawn = e.tied = e.stopped = e.settled = true;
+      end(e);
+    },
+    markQueued() {
       e.queuedAccepted = true;
-      return "queued";
-    }
-    if (e.receipt || e.stopped) return "stopped";
-    if (!optsCheck.allowCompletedTurn && row && e.state !== "working") {
-      const state = activityOf(row);
-      const fresh = row.state_since !== e.since || state !== e.state;
-      if (fresh && (state === "working" || state === "needs_you" || state === "unread")) return "stopped";
-    }
-    if (sessionStopsDelayedWrite(row, e.baseline, { allowCompletedTurn: optsCheck.allowCompletedTurn })) return "stopped";
-    return "ok";
+    },
+  });
+  const checkEvidence = async (session: Session | undefined, optsCheck: { requirePending: boolean; allowCompletedTurn: boolean }): Promise<DelayedWriteVerdict> => {
+    const snap = evidence(optsCheck.requirePending);
+    if (!snap.alive) return "retired";
+    const { evaluateDelayedWrite } = await import("./delayed-write-guard");
+    return evaluateDelayedWrite(evidence(optsCheck.requirePending), session ?? deps.getSession(mid, sid), { allowCompletedTurn: optsCheck.allowCompletedTurn });
   };
   return {
     current: isCurrent,
@@ -275,9 +165,9 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
     hasReceipt: () => Boolean(e.receipt),
     isWithdrawn: () => Boolean(e.withdrawn),
     /** Recheck owner, manager generation, session, receipt and stop state immediately before any backoff retry. */
-    recheckRetry: (session?: Session): DelayedWriteVerdict => checkEvidence(session, { requirePending: true, allowCompletedTurn: false }),
+    recheckRetry: (session?: Session): Promise<DelayedWriteVerdict> => checkEvidence(session, { requirePending: true, allowCompletedTurn: false }),
     /** Recheck owner, manager generation, session, receipt and stop state immediately after an async mode-switch wait. */
-    recheckAfterWait: (session?: Session): DelayedWriteVerdict => checkEvidence(session, { requirePending: false, allowCompletedTurn: true }),
+    recheckAfterWait: (session?: Session): Promise<DelayedWriteVerdict> => checkEvidence(session, { requirePending: false, allowCompletedTurn: true }),
     request: { token: e.token, tokenOwner: credentialOwner(), isAuthContextCurrent: isCurrent, headers: manager ? { [MANAGER_HEADER]: manager, ...SEND_HEADERS } : SEND_HEADERS },
     finish(phase?: "delivered" | "queued" | "failed" | "unknown") {
       pending = false;

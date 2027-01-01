@@ -55,7 +55,7 @@ export async function untilDelivered<T>(
   clock: RetryClock = realClock,
   limit = OP_RETRY_MS,
   offlineLimit = OP_OFFLINE_MS,
-  beforeRetry?: (lastError: unknown) => unknown,
+  beforeRetry?: (lastError: unknown) => unknown | Promise<unknown>,
 ): Promise<T> {
   const start = clock.now();
   let deadline = start + limit;
@@ -69,7 +69,7 @@ export async function untilDelivered<T>(
         if (n > 1 && e instanceof ApiError && e.code === "bot_blocked") e.body.delivered = "unknown";
         throw e;
       }
-      const stopBeforeWait = beforeRetry?.(e);
+      const stopBeforeWait = await beforeRetry?.(e);
       if (stopBeforeWait !== undefined) throw stopBeforeWait;
       const now = clock.now();
       const away = clock.online ? !clock.online() : false;
@@ -80,7 +80,7 @@ export async function untilDelivered<T>(
       const left = deadline - now;
       if (left <= 0) throw e;
       await clock.wait(Math.min(opDelay(n), left));
-      const stopAfterWait = beforeRetry?.(e);
+      const stopAfterWait = await beforeRetry?.(e);
       if (stopAfterWait !== undefined) throw stopAfterWait;
     }
   }
@@ -89,7 +89,7 @@ export async function untilDelivered<T>(
 /** A hub write with an op id (made here unless given), retried through a gap with that same id. */
 export function apiOp<T>(
   path: string,
-  init: Parameters<typeof api>[1] & { opId?: string; beforeRetry?: (lastError: unknown) => unknown } = {},
+  init: Parameters<typeof api>[1] & { opId?: string; beforeRetry?: (lastError: unknown) => unknown | Promise<unknown> } = {},
   clock?: RetryClock,
 ): Promise<T> {
   const { opId = uuid(), beforeRetry, ...rest } = init;

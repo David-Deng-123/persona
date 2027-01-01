@@ -12,6 +12,8 @@ import { ApiError } from "./api";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 
+await import("./delayed-write-guard"); // loaded on demand by ultracodeQueueDone
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const claude = (over: Partial<Session> = {}): Session => ({ machine_id: "mac", session_id: "s1", title: "t", status: "idle", agent: "claude", ...over }) as Session;
