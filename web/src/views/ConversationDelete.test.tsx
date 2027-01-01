@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { CONVERSATION_DELETE_FEATURE, CONVERSATION_DELETE_PREVIEW_FEATURE } from "../lib/conversation-delete";
 import { getState, markConversationDeleted, reset, upsertSession } from "../lib/store";
@@ -13,7 +13,8 @@ vi.hoisted(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, m
 const chat = (patch: Partial<Session> = {}): Session => ({ machine_id: "hub", session_id: "trip", status: "idle", title: "Trip planning", cwd: "", assistant: true, updated_at: "2026-11-01T09:00:00Z", ...patch });
 let host: HTMLDivElement, root: Root, anchor: HTMLButtonElement;
 let fetcher: ReturnType<typeof vi.fn>, hold: Promise<Response> | undefined, refusal: boolean;
-const LAZY_READY_TIMEOUT_MS = 8_000;
+// Each test runs at most 4 sequential waits; 2.5s per wait keeps worst-case waits (10s) well inside Vitest's 15s testTimeout so act() never leaks across tests (#32679).
+const WAIT_TIMEOUT_MS = 2_500;
 const deletedCalls = () => fetcher.mock.calls.filter(([, init]) => init?.method === "DELETE");
 const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
 const findElement = (selector: string, text: string) =>
@@ -27,7 +28,7 @@ const flush = async () => {
 const waitUntil = async (
   ready: () => boolean,
   describeFailure: () => string,
-  timeoutMs = LAZY_READY_TIMEOUT_MS,
+  timeoutMs = WAIT_TIMEOUT_MS,
 ) => {
   const deadline = Date.now() + timeoutMs;
   while (true) {
@@ -61,6 +62,10 @@ const click = async (selector: string, text: string) => {
 const menu = async (s = chat(), main = false, builtIn = false) => {
   act(() => root.render(<ConversationRowMenu s={s} main={main} builtIn={builtIn} anchor={anchor} onClose={() => root.render(null)} />)); await flush();
 };
+// Preload the lazy chunks this file opens outside the 15s per-test timeout (docs/lessons/testing.md #32679).
+beforeAll(async () => {
+  await Promise.all([import("./DeleteConversationDialog"), import("./DeletedConversation")]);
+}, 30_000);
 beforeEach(() => {
   reset(); getState().features = [CONVERSATION_DELETE_FEATURE];
   getState().assistant = { machine_id: "hub", main: "main", conversations: [chat()] } as NonNullable<ReturnType<typeof getState>["assistant"]>;
