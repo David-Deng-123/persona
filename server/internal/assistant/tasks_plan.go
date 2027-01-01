@@ -981,16 +981,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			fmt.Fprintf(&b, "- Independent read-only review started on todo %s. The original author remains assigned.\n", t.ReuseTodo)
 			continue
 		}
-		reason := "delegated by the direction lead"
-		if orchestrates && !seat.IsDirection() {
-			reason = "released by you as their supervisor"
-		} else if !orchestrates && i < len(autoStartReasons) {
-			reason = autoStartReasons[i]
-		} else if auditedFleet {
-			reason = cardpolicy.FleetAutonomyPlanReason
-		} else if !orchestrates {
-			reason = "autonomous policy"
-		}
+		reason := dispatchmatch.PlanReleaseReason(orchestrates, seat.IsDirection(), auditedFleet, autoStartReasons, i)
 		if t.Error != "" {
 			fmt.Fprintf(&b, "- %s: automatic dispatch failed (%s) on %s: %s\n", t.Title, reason, t.Machine, t.Error)
 		} else if t.Queue != nil {
@@ -1004,19 +995,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			independent = independent || s.independentFollowup(cfg, supervisequeue.Signal{Todo: t.TodoID, Kind: supervisequeue.SigReview})
 		}
 	}
-	b.WriteString("This is not confirmation that any agent started. Startup can still fail; the task cards and context snapshot show the outcome.")
-	switch {
-	case independent:
-		b.WriteString(" The background supervisor reviews new Main tasks without an explicit assignment. Main receives escalations.")
-	case supervisor == "":
-	case supervisor == sessionID:
-		b.WriteString(" You supervise them: a supervision message comes when one needs you (review it with task_review).")
-	case supervisor == s.settings(ctx).Main:
-		b.WriteString(" The main conversation supervises them (its supervision messages and task_review); this conversation " +
-			"gets a one-line notice with the task's link when each one ends.")
-	default:
-		fmt.Fprintf(&b, " Leader conversation %s supervises them: their supervision messages go there, and it reviews them with task_review.", supervisor)
-	}
+	b.WriteString(dispatchmatch.PlanSupervisorNote(independent, supervisor, sessionID, cfg.Main))
 	b.WriteString(s.planReceiptNotes(ctx, started.Tasks, reuse+dups, conflictHints))
 	links := s.planReceiptLinks(ctx, started.Tasks)
 	if wait > 0 && len(started.Tasks) == 1 && scope == nil && !started.Tasks[0].manualReview && started.Tasks[0].Error == "" && started.Tasks[0].Queue == nil {
@@ -1086,8 +1065,27 @@ func (s *Service) appendPlanFeed(ctx context.Context, sessionID string, plan *Ta
 		s.logf("task plan %s: feed: %v", plan.ID, err)
 	}
 }
+
+func (s *Service) planFindingsHint(ctx context.Context, tasks []PlanTask, preview bool) string {
+	roles := map[string]rolePolicyLookup{}
+	return dispatchmatch.PlanFindingsHint(len(tasks), func(i int) bool {
+		t := tasks[i]
+		if preview {
+			_ = s.enforceReadonlyRole(ctx, &t, roles) // Inspect a copy without admitting a launch.
+		} else if t.Skipped || t.Error != "" || t.manualReview {
+			return false
+		}
+		readonly := dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)
+		if preview || t.TodoID == "" {
+			return readonly || t.MultiIssueReport
+		}
+		todo, ok := s.todoNow(t.TodoID)
+		return ok && todo.Supervision != nil && (readonly && todo.Supervision.Supervisor != "" || !todo.Supervision.Investigation.UnreportedEmpty())
+	})
+}
+
 func (s *Service) planReceiptNotes(ctx context.Context, tasks []PlanTask, startHints, conflicts string) string {
-	return startHints + s.inboxPlanNotes(ctx, tasks) + conflicts + taskPlanEstimateNotes(tasks) +
+	return s.planFindingsHint(ctx, tasks, false) + startHints + s.inboxPlanNotes(ctx, tasks) + conflicts + taskPlanEstimateNotes(tasks) +
 		taskPlanDueNotes(tasks, s.location(ctx)) + taskPlanRoutingNotes(s.lang(ctx), tasks)
 }
 func (s *Service) planReceiptLinks(ctx context.Context, tasks []PlanTask) string {

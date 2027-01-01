@@ -27,7 +27,7 @@ func planRepositoryReferences(t PlanTask) (map[string]bool, error) {
 }
 
 func (s *Service) previewPlanParents(ctx context.Context, machine, self string, tasks []PlanTask) (string, error) {
-	return dispatchmatch.PreviewPlanParents(len(tasks),
+	return dispatchmatch.PreviewPlanParents(len(tasks), s.planFindingsHint(ctx, tasks, true),
 		func(i int) (string, string, string) { return tasks[i].ReuseTodo, tasks[i].Continues, tasks[i].PartOf },
 		func(i int) (map[string]bool, error) { return planRepositoryReferences(tasks[i]) },
 		func(refs []map[string]bool, needsLinks bool, result []assistantwire.ParentPreview) error {

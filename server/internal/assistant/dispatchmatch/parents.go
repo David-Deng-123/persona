@@ -4,14 +4,70 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func ParentPreviewReceipt(result []assistantwire.ParentPreview) (string, error) {
+// PlanReleaseReason describes why a task was released without a Start card.
+func PlanReleaseReason(orchestrates, direction, auditedFleet bool, reasons []string, i int) string {
+	switch {
+	case orchestrates && !direction:
+		return "released by you as their supervisor"
+	case !orchestrates && i < len(reasons):
+		return reasons[i]
+	case auditedFleet:
+		return cardpolicy.FleetAutonomyPlanReason
+	case !orchestrates:
+		return "autonomous policy"
+	default:
+		return "delegated by the direction lead"
+	}
+}
+
+// PlanSupervisorNote describes who will review a dispatched plan.
+func PlanSupervisorNote(independent bool, supervisor, sessionID, main string) string {
+	var b strings.Builder
+	b.WriteString("This is not confirmation that any agent started. Startup can still fail; the task cards and context snapshot show the outcome.")
+	switch {
+	case independent:
+		b.WriteString(" The background supervisor reviews new Main tasks without an explicit assignment. Main receives escalations.")
+	case supervisor == "":
+	case supervisor == sessionID:
+		b.WriteString(" You supervise them: a supervision message comes when one needs you (review it with task_review).")
+	case supervisor == main:
+		b.WriteString(" The main conversation supervises them (its supervision messages and task_review); this conversation " +
+			"gets a one-line notice with the task's link when each one ends.")
+	default:
+		fmt.Fprintf(&b, " Leader conversation %s supervises them: their supervision messages go there, and it reviews them with task_review.", supervisor)
+	}
+	return b.String()
+}
+
+// PlanFindingsHint names only the affected tasks in a mixed plan.
+func PlanFindingsHint(count int, required func(int) bool) string {
+	var numbers []string
+	for i := range count {
+		if required(i) {
+			numbers = append(numbers, strconv.Itoa(i+1))
+		}
+	}
+	if len(numbers) == 0 {
+		return ""
+	}
+	label := "task"
+	if len(numbers) > 1 {
+		label = "tasks"
+	}
+	return " For supervised " + label + " " + strings.Join(numbers, ", ") +
+		", report_to_supervisor(kind=done) requires findings (stable id, summary, next, source). Use findings: [] if none."
+}
+
+func ParentPreviewReceipt(result []assistantwire.ParentPreview, findingsHint string) (string, error) {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return "", err
@@ -25,7 +81,7 @@ func ParentPreviewReceipt(result []assistantwire.ParentPreview) (string, error) 
 			"(or agent_send_advanced where agent_send omits task) with its machine, session_id, text and task (title, done_when, create_only: true, optional part_of); " +
 			"eligibility and unassigned state are rechecked at send time. Keep independent reviews, parallel work and incompatible contexts fresh via task_plan."
 	}
-	return header + "\n" + string(raw), nil
+	return header + findingsHint + "\n" + string(raw), nil
 }
 
 // PlanParentRoot follows part_of pointers within a scoped book of to-do parents and returns the root ID,
@@ -145,7 +201,7 @@ func NewParentPreviewHost(
 
 // PreviewPlanParents builds the initial ParentPreview slice, collects repository references for tasks without an
 // explicit parent, calls run when any task qualifies for parent or recent-worker preview, and formats the receipt.
-func PreviewPlanParents(count int, taskInfo func(i int) (reuseTodo, continues, partOf string),
+func PreviewPlanParents(count int, findingsHint string, taskInfo func(i int) (reuseTodo, continues, partOf string),
 	refsOf func(i int) (map[string]bool, error),
 	run func(refs []map[string]bool, needsLinks bool, result []assistantwire.ParentPreview) error) (string, error) {
 	result, refs := make([]assistantwire.ParentPreview, count), make([]map[string]bool, count)
@@ -171,7 +227,7 @@ func PreviewPlanParents(count int, taskInfo func(i int) (reuseTodo, continues, p
 			return "", fmt.Errorf("verify parent candidate visibility: %w; nothing was dispatched", err)
 		}
 	}
-	return ParentPreviewReceipt(result)
+	return ParentPreviewReceipt(result, findingsHint)
 }
 
 // RunParentPreview runs parent-candidate matching, fail-closed visibility filtering, and recent-worker discovery.

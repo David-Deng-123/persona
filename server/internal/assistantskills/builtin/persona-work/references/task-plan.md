@@ -35,7 +35,10 @@ For a new worker, set `read_scopes` on its task only when needed. For example, u
 - `role`: `worker`, or `leader` when its Agent starts and reviews direct workers. A leader can plan and review its direct workers.
 - `ultracode`: large tasks only (Claude Code 2.1.284+ multi-agent); false for small ones; never mention it in the prompt or title.
 - `agy_mode`: Antigravity (`agy`) execution mode (`""`, `boost`, `goal`, `teamwork`), injected as a byte-0 slash command (`/boost `, `/goal `, `/teamwork `) on the first prompt for `agy` starts only; pass `""` to opt out of a `start_defaults` rule. Never applies to non-`agy` engines, `origin:inbox` or guest sessions; `start_defaults` never auto-enables `teamwork` on read-only or lightweight tasks.
-- `multi_issue_report`: only for a report investigating several issues; the task needs a findings list before it can be parked or closed.
+- Use `multi_issue_report: true` for investigations covering several issues. **Every supervised read-only task** needs a findings list on completion, even for a single check without this flag. Ordinary writable tasks need no findings.
+- For a read-only or investigation task, ask the worker to call `report_to_supervisor` with `kind: done`, `text` and `findings` before closure. Give each actionable issue a stable `id`, `summary`, `next` and `source`. If none remain, send `"findings":[]` explicitly. Omission and `null` do not count.
+- Omit findings from `progress`, `question` and `handoff_receipt` reports. Use `text` and `evidence` for those updates. A `blocked` report can add findings but cannot establish a clean result.
+- After an argument rejection, correct the report and resubmit without `--op-id`. If CLI delivery is unconfirmed, retry the unchanged report with the same `--op-id`.
 {{if .TaskWorkspace}}For direction goals, boundaries and progress, see [Direction OKR and metrics](okr.md); OKR is optional context, not an approval gate.{{end}}
 
 ## Read-only and edits

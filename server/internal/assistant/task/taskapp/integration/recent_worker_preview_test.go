@@ -958,3 +958,83 @@ func TestRecentWorkerPreviewNormalFreshDispatchControl(t *testing.T) {
 		t.Fatalf("normal fresh dispatch altered prior acceptance: %+v", prior)
 	}
 }
+
+func TestTaskPlanFindingsPreview(t *testing.T) {
+	fx := setupAcceptedIdleWorker(t, "autonomous")
+	out, err := runToolJSON(t, fx.svc, "lead0001", "task_plan", map[string]any{
+		"preview_parents": true,
+		"tasks": []map[string]any{
+			{"readonly": true},
+			{"permission": "plan", "capability": "workspace"},
+			{"capability": "readonly"},
+			{"tier": "unknown"},
+			{"tier": "review-ro"},
+			{"capability": "plan"},
+			{"multi_issue_report": true},
+			{"permission": "plan"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, rows := parseParentPreview(t, out)
+	if len(rows) != 8 || !strings.Contains(header, "supervised tasks 1, 3, 5, 7, 8, report_to_supervisor(kind=done)") || strings.Count(header, "findings: []") != 1 {
+		t.Fatalf("wrong completion guidance: %s", out)
+	}
+	plans, err := fx.store.TaskPlans(t.Context(), "lead0001")
+	if err != nil || len(plans) != 0 || len(allRecentWorkerTodos(t, fx.svc)) != 2 || fx.hub.startCount() != 0 || len(fx.hub.sends) != 0 {
+		t.Fatalf("preview changed plans, tasks or workers: %v (%v)", plans, err)
+	}
+}
+
+func TestTaskPlanFindingsCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		readonly, multi bool
+		findings        string
+	}{
+		{"clean inspection", true, false, `,"findings":[]`},
+		{"inspection with a finding", true, false, `,"findings":[{"id":"one","summary":"Missing receipt","next":"Check delivery","source":"Audit log"}]`},
+		{"ordinary write", false, false, ""},
+		{"explicit investigation", false, true, `,"findings":[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, hub, _ := newNoReportChannelEnv(t, []proto.Launcher{{Name: "claude", Agent: "claude", Source: "zshrc"}}, "/usr/local/bin/personad", "")
+			args := map[string]any{"tasks": []map[string]any{{
+				"title": tc.name, "prompt": "Check the receipt and report the result.", "goal": "Verify delivery",
+				"role": "worker", "machine": "box", "cwd": "/code/app", "workspace": "none", "launcher": "claude",
+				"why": "Repository checkout", "readonly": tc.readonly, "multi_issue_report": tc.multi, "done_when": []string{"Result reported"},
+			}}}
+			for _, preview := range []bool{true, false} {
+				args["preview_parents"] = preview
+				out, err := runToolJSON(t, s, "conv1", "task_plan", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if preview {
+					parseParentPreview(t, out)
+				}
+				if tc.findings == "" {
+					if strings.Contains(out, "findings") {
+						t.Fatalf("ordinary write received a findings requirement: %s", out)
+					}
+				} else {
+					for _, want := range []string{"report_to_supervisor(kind=done)", "id, summary, next, source", "findings: []"} {
+						if !strings.Contains(out, want) {
+							t.Fatalf("preview=%v missing %q: %s", preview, want, out)
+						}
+					}
+				}
+			}
+			_, sid := waitReadonlyWorker(t, s, hub, tc.name, 0)
+			report := func(fields string) proto.ToolResult {
+				return callAgentTool(t, s, "box", sid, "report_to_supervisor", json.RawMessage(`{"text":"Receipt checked",`+fields+`}`))
+			}
+			checkWorkerReport(t, report(`"kind":"progress"`), "")
+			if tc.findings != "" {
+				checkWorkerReport(t, report(`"kind":"done"`), "findings_required")
+			}
+			checkWorkerReport(t, report(`"kind":"done"`+tc.findings), "")
+		})
+	}
+}

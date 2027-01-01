@@ -196,7 +196,7 @@ func TestSelectRecentWorkersExclusions(t *testing.T) {
 }
 
 func TestParentPreviewReceiptSingleLineHeaderAndGuidance(t *testing.T) {
-	plain, err := dispatchmatch.ParentPreviewReceipt([]assistantwire.ParentPreview{{TaskNumber: 1}})
+	plain, err := dispatchmatch.ParentPreviewReceipt([]assistantwire.ParentPreview{{TaskNumber: 1}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestParentPreviewReceiptSingleLineHeaderAndGuidance(t *testing.T) {
 			MachineID: "box",
 			SessionID: "wrk00001",
 		}},
-	}})
+	}}, dispatchmatch.PlanFindingsHint(1, func(int) bool { return true }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestParentPreviewReceiptSingleLineHeaderAndGuidance(t *testing.T) {
 	if !found {
 		t.Fatalf("missing JSON payload line: %q", withWorker)
 	}
-	for _, want := range []string{"recent_workers", "agent_send", "create_only: true", "part_of", "prior accepted to-do closed"} {
+	for _, want := range []string{"recent_workers", "agent_send", "create_only: true", "part_of", "prior accepted to-do closed", "report_to_supervisor(kind=done)", "findings: []"} {
 		if !strings.Contains(header, want) {
 			t.Errorf("preview receipt header missing %q: %s", want, header)
 		}
