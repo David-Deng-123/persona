@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
+	"github.com/nwverse/persona/server/internal/assistant/task/manualreview"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/quiet"
 	"github.com/nwverse/persona/server/internal/assistant/task/reports"
@@ -193,6 +194,9 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 				return nil, err
 			}
 		}
+	}
+	if _, err := s.enforceReviewParentGate(ctx, p.Conversation, p.Tasks, true, map[string]rolePolicyLookup{}); err != nil {
+		return nil, planInvalid{err}
 	}
 	if settled, settledPlan, ovErr := s.resolvePlanStartOverlaps(ctx, p, from, retryVersion, opts); ovErr != nil {
 		return nil, ovErr
@@ -450,6 +454,14 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			continue
 		}
 		var todo Todo
+		if t.manualReview {
+			if err := s.startManualReview(ctx, t); err != nil {
+				t.Error = err.Error()
+				_ = s.patchPlanTask(ctx, p.ID, i, func(pt *PlanTask) { pt.Error = t.Error })
+				return nil, err
+			}
+			continue
+		}
 		createdWithBlockers := false
 		if t.ReuseTodo != "" {
 			// The todo is already there with its own title, notes and task card in the conversation's feed (a Lark topic
@@ -869,6 +881,37 @@ func (s *Service) todoHolderPhrase(ctx context.Context, t Todo) string {
 	return tododir.HolderPhrase(supervisorOf(t), t.DirectionID, t.Origin,
 		func(id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() },
 		func(id string) string { return s.conversationPhrase(ctx, id) })
+}
+
+func (s *Service) startManualReview(ctx context.Context, t *PlanTask) (err error) {
+	ref := manualreview.NewRef(t.ReuseTodo, randomHex(12))
+	return s.reviewHost().Start(ctx, ref, taskStartTimeout, taskFailTimeout, func(ctx context.Context, slotID string) error {
+		t.Readonly, t.Capability = true, "readonly"
+		r, _, fit, params, err := s.resolvePlanTask(ctx, t, nil, nil)
+		if err != nil {
+			return err
+		}
+		r = r.WithReadonlyMode("")
+		mid := string(r.Machine)
+		m, err := s.taskDevice(ctx, mid)
+		if err != nil {
+			return err
+		}
+		cwd := taskRunDir(*t)
+		if err = s.checkReplacement(ctx, t, m, r, fit, cwd); err != nil {
+			return err
+		}
+		if err = manualreview.LaunchParams(params, r, s.taskEntry(ctx, mid, fit), answerLanguage(s.hello(ctx).Locale), localTabName(t.Title), t.Prompt, t.Context, cwd, cmp.Or(t.WaitInputID, slotID), t.DoneWhen, t.BoundaryConstraints); err != nil {
+			return err
+		}
+		parent, ok := s.todoNow(t.ReuseTodo)
+		if !ok || parent.DoneAt != nil || parent.Supervision.RunningReview(slotID) == nil {
+			return db.ErrTodoSupervisionChanged
+		}
+		return s.reviewHost().Launch(ctx, &s.autoRuns.manual, parent, ref, s.canonical(mid), cwd, func() (proto.Session, error) {
+			return s.startResolved(ctx, r, params, launchCustodyMeta{ParentKind: db.CustodyParentConversation, ParentSession: parent.Supervision.Supervisor, Origin: todobook.SourceReview, TodoID: t.ReuseTodo})
+		})
+	})
 }
 
 // reusableTodo says whether a plan from conversation may run on todo id: same conversation, not closed for good
