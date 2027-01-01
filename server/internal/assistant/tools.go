@@ -567,16 +567,17 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolConversationSend(ctx, self, args)
 	case "agents_list":
 		var a struct {
-			State    string `json:"state"`
-			Machine  string `json:"machine"`
-			Query    string `json:"query"`
-			Scope    string `json:"scope"`
-			Limit    int    `json:"limit"`
-			Offset   int    `json:"offset"`
-			MaxBytes int    `json:"max_bytes"`
+			State      string `json:"state"`
+			Machine    string `json:"machine"`
+			Query      string `json:"query"`
+			Scope      string `json:"scope"`
+			Limit      int    `json:"limit"`
+			Offset     int    `json:"offset"`
+			MaxBytes   int    `json:"max_bytes"`
+			Contiguous bool   `json:"contiguous"`
 		}
 		_ = json.Unmarshal(args, &a)
-		return s.describeAgentsPage(ctx, machine, self, a.State, a.Machine, a.Query, a.Scope, a.Limit, a.Offset, a.MaxBytes), nil
+		return s.describeAgentsPage(ctx, machine, self, a.State, a.Machine, a.Query, a.Scope, a.Limit, a.Offset, a.MaxBytes, a.Contiguous), nil
 	case "agent_read":
 		var a struct {
 			Machine   string `json:"machine"`
@@ -2634,7 +2635,7 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 }
 
 func (s *Service) describeAgentsFor(ctx context.Context, callerMachine, self, state, machine, query, scopeArg string, spaces ...string) string {
-	return s.describeAgentsPage(ctx, callerMachine, self, state, machine, query, scopeArg, 0, 0, 0, spaces...)
+	return s.describeAgentsPage(ctx, callerMachine, self, state, machine, query, scopeArg, 0, 0, 0, false, spaces...)
 }
 
 const userNeedsYou = "user_needs_you"
@@ -2650,7 +2651,7 @@ func countedAgentRows(sessions []proto.Session, cards []proto.Interaction) map[[
 	return counted
 }
 
-func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, state, machine, query, scopeArg string, limit, offset, maxBytes int, spaces ...string) string {
+func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, state, machine, query, scopeArg string, limit, offset, maxBytes int, contiguous bool, spaces ...string) string {
 	explicitSpace := len(spaces) > 0
 	callerSpace := ""
 	if explicitSpace {
@@ -3022,6 +3023,9 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 	}
 	if machine == "" || wanted {
 		footer.WriteString(s.models().HealthLines(ctx, want.ID))
+	}
+	if contiguous {
+		return textfmt.FormatContiguousAgentsListPage(rowTexts, footer.String(), limit, offset, maxBytes)
 	}
 	return textfmt.FormatAgentsListPage(rowTexts, footer.String(), limit, offset, maxBytes)
 }

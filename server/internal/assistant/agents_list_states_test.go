@@ -45,6 +45,10 @@ func TestAgentsListUserNeedsYou(t *testing.T) {
 			if all := list(`{"state":"needs_you"}`); strings.Count(all, "session_id=") != 11 || strings.Count(all, "interaction_id=codex-held-") != 10 || list(`{}`) != all || strings.Count(all, "    等你：") != 0 || strings.Count(all, "    由督办审核中（非等你）：") != 10 || strings.Count(all, "[需要你]") != 1 || strings.Count(all, "[工作中（督办审核中）]") != 10 {
 				t.Fatalf("default and needs_you must keep waits and distinguish held cards:\n%s", all)
 			}
+			page := list(`{"state":"needs_you","limit":1,"offset":1,"contiguous":true}`)
+			if strings.Count(page, "session_id=") != 1 || !strings.Contains(page, "showing 2-2 of 11 agents; pass offset=2 contiguous=true") {
+				t.Fatalf("expected a contiguous page of waits:\n%s", page)
+			}
 			user := list(`{"state":"user_needs_you","limit":1}`)
 			if strings.Count(user, "session_id=") != 1 || !strings.Contains(user, "session_id=terminal ") || strings.Contains(user, "held-") {
 				t.Fatalf("expected just the terminal wait:\n%s", user)
