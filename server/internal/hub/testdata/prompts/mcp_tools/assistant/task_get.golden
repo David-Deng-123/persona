@@ -1,6 +1,6 @@
 {
   "name": "task_get",
-  "description": "id=\"a\", view=\"full\" (default summary)\nSummary: if_snapshot=\"\" requests snapshot. Reuse it for unchanged.\nids=[\"a\",\"b\"] compact, no view or if_snapshot",
+  "description": "id=\"a\" view=full\nids=[\"a\",\"b\"] no view",
   "input_schema": {
     "type": "object",
     "additionalProperties": false,
