@@ -51,6 +51,21 @@ describe("Codex queue revisions", () => {
   });
   const revised = { ...codex, capabilities: { ...codex.capabilities, queue_revision: "new" } };
 
+  it("honors an older assistant node's Send now capability only on its projected head", async () => {
+    vi.mocked(api).mockResolvedValueOnce({});
+    const legacy = { ...codex, capabilities: { queue_edit: true, queue_expected: true, queue_send_now: true } };
+    const pending = [{ id: "local", raw: "A", queued: true }];
+    render(<QueuePanel session={{ ...legacy, queued: [] }} draftKey="legacy-send" canEdit optimistic={pending} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...legacy, capabilities: { ...legacy.capabilities, queue_unverified: true } }} draftKey="legacy-send" canEdit />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={legacy} draftKey="legacy-send" canEdit />);
+    expect(host.querySelectorAll("[data-send-now]")).toHaveLength(1);
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
+  });
+
   it("sends the first actionable assistant head with its displayed revision", async () => {
     vi.mocked(api).mockResolvedValueOnce({});
     const pending = [{ id: "local", raw: "A", queued: true }];

@@ -329,9 +329,9 @@ function QueuePanelBody({
   const resumeInFlight = useRelayDeliverInFlight(session.session_id, "resume");
   const canSend = (row: Row) => {
     if (row.unconfirmed || sentNow.has(row.id) || isEchoedRow(row) || isOffline) return false;
-    // A local row can precede the assistant's queue push. Only the projected head owns the displayed revision.
+    // Wait for the projected head. Older nodes can offer Send now without a revision.
     if (session.assistant && session.agent === "codex" && !runtimeSource) {
-      return row.i === 0 && Boolean(session.capabilities?.queue_revision);
+      return row.i === 0 && (session.capabilities?.queue_send_now === true || Boolean(session.capabilities?.queue_revision));
     }
     return row.i >= 0 || row.queued === true || session.agent === "codex";
   };
