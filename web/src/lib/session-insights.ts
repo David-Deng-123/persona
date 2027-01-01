@@ -4,8 +4,7 @@
 // Unavailable metrics are returned as null so callers omit them honestly rather than displaying fake zeros.
 import { t } from "../i18n";
 import { contextUsage, type ContextUsage } from "./context-usage";
-import { isPureBackgroundWait } from "./conversation-subtask-status";
-import { sessionCan, stateOf, viewOf } from "./format";
+import { backgroundWaiting, sessionCan, stateOf, viewOf } from "./format";
 import { bareModel, replyModelName } from "./model-change";
 import { loadRateHistory, turnAverage, type RateHistory } from "./token-rate";
 import { itemUsage } from "./turn-usage";
@@ -627,8 +626,19 @@ function isConfirmedIdleStatus(status: string | undefined): boolean {
   return status === "idle" || status === "done";
 }
 
+function hasActiveBackgroundWork(session: Session): boolean {
+  return Boolean(
+    (session.children?.working ?? 0) > 0 ||
+    (session.running_subagents ?? 0) > 0 ||
+    (session.running_workflows ?? 0) > 0 ||
+    session.subagents?.some((a) => a.running) ||
+    session.workflows?.some((w) => w.running),
+  );
+}
+
 function hasBlockingBackgroundWork(session: Session): boolean {
   return Boolean(
+    hasActiveBackgroundWork(session) ||
     hasBlockingBackgroundCommand(session) ||
     session.background?.some(isBlockingBackground) ||
     (session.background_tasks_count ?? 0) > 0 ||
@@ -650,7 +660,7 @@ export function isCompactablePassiveBackgroundWait(session: Session | undefined,
   if (stateOf(session) !== "working") return false;
   if (session.starting || session.switching || session.pending_input || (session.queued?.length ?? 0) > 0) return false;
   if ((session.pending_interactions ?? 0) > 0) return false;
-  if (!isPureBackgroundWait(session)) return false;
+  if (!backgroundWaiting(session)) return false;
   if (hasBlockingBackgroundWork(session)) return false;
   return true;
 }

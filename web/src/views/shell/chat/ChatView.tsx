@@ -6282,13 +6282,14 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   const compactBlocked = isAssistant
     ? Boolean(gate.blocked || readOnlySession || archivedHere || session?.archived || session?.unlisted || !sessionCan(session, "send"))
     : agentCompactBlocked;
-  // Session-level passive-wait eligibility (idle/done runtime, blocking commands, unknown states) is enforced in
-  // session-insights.ts; backgroundState?.kind === "waiting" guarantees no streaming/outgoing/awaiting/foregroundPending.
+  // Session-level passive-wait eligibility (idle/done runtime, pure wait, blocking commands, unknown states) is
+  // enforced in session-insights.ts; backgroundEnded guarantees no streaming/outgoing/awaiting/foregroundPending
+  // without depending on shell-command wait lines (so daemon-only background rows stay eligible).
   const compactBusy = Boolean(
     outgoing > 0 ||
     hasQueue ||
     unverifiedRestored.length > 0 ||
-    (working && !(isAssistant && backgroundState?.kind === "waiting" && !(launching && !tr.items.length))),
+    (working && !(isAssistant && backgroundEnded && !subagents?.some((a) => a.running) && !(launching && !tr.items.length))),
   );
   const showComposerControls = !readOnlySession && !readOnlyContinue && !childReadOnly;
   // Move the same controls out of the hidden editor, not the draft or the queue. Respect More, hidden and bottom-bar placements.

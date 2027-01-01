@@ -438,8 +438,12 @@ describe("ChatView one-click /compact preconditions", () => {
     });
     expect(document.querySelector<HTMLButtonElement>("[data-insights-compact]")!.getAttribute("data-insights-compact-disabled-reason")).toBe("busy");
 
-    // Reconciling back to pure passive wait with explicit done status re-enables and sends a single POST request
-    mocks.session = { ...passiveWaitSession, status: "done" };
+    // Reconciling back to pure passive wait with explicit done status and daemon-only background entry re-enables and sends once
+    mocks.session = {
+      ...passiveWaitSession,
+      status: "done",
+      background: [{ id: "svc-1", kind: "shell", daemon: true }],
+    };
     await act(async () => {
       root.render(<ChatView mid="hub" sid="c1" assistant />);
     });
