@@ -14,6 +14,8 @@ import textwrap
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # scripts/test/, for fake_exe
+import fake_exe  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
 
@@ -25,7 +27,6 @@ NEW = "33333333-3333-3333-3333-333333333333"
 
 # The fakes read their world from $FAKE/state.json and append every call to $FAKE/calls.
 FAKE_XCRUN = textwrap.dedent('''\
-    #!/usr/bin/env python3
     import json, os, signal, sys
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("xcrun " + " ".join(sys.argv[1:]) + "\\n")
@@ -77,7 +78,6 @@ FAKE_XCRUN = textwrap.dedent('''\
     else: sys.exit("unexpected simctl " + " ".join(a))
     ''')
 FAKE_SIMSLIM = textwrap.dedent('''\
-    #!/usr/bin/env python3
     import json, os, sys
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("simslim " + " ".join(sys.argv[1:]) + "\\n")
@@ -95,7 +95,6 @@ FAKE_SIMSLIM = textwrap.dedent('''\
 
 
 FAKE_SAMPLE = textwrap.dedent('''\
-    #!/usr/bin/env python3
     import json, os, signal, sys, time
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("sample " + " ".join(sys.argv[1:]) + "\\n")
@@ -121,12 +120,13 @@ FAKE_SAMPLE = textwrap.dedent('''\
     ''')
 
 
-def fake_script(body):
-    # Skip /usr/bin/env lookup and site-packages scanning on POSIX so parallel CI load
+def write_fake(path, body):
+    # Skip site-packages scanning and bytecode writes on POSIX so parallel CI load
     # cannot starve fake xcrun/sample startup during short diagnostic windows.
+    header = fake_exe.PYTHON
     if os.name == "posix" and sys.executable and not any(ch.isspace() for ch in sys.executable):
-        return body.replace("#!/usr/bin/env python3\n", f"#!{sys.executable} -BS\n", 1)
-    return body
+        header = fake_exe.PYTHON.rstrip("\n") + " -BS\n"
+    return fake_exe.write(path, header + body)
 
 
 class SimBootTests(unittest.TestCase):
@@ -136,8 +136,7 @@ class SimBootTests(unittest.TestCase):
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         for name, body in (("xcrun", FAKE_XCRUN), ("simslim", FAKE_SIMSLIM), ("sample", FAKE_SAMPLE)):
-            (self.bin / name).write_text(fake_script(body))
-            (self.bin / name).chmod(0o755)
+            write_fake(self.bin / name, body)
         ios, watch = "com.apple.CoreSimulator.SimRuntime.iOS-27-0", "com.apple.CoreSimulator.SimRuntime.watchOS-26-5"
         phone_type = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
         self.state = {
@@ -176,8 +175,7 @@ class SimBootTests(unittest.TestCase):
         if not simslim:
             nobin = self.dir / "nosimslim"
             nobin.mkdir(exist_ok=True)
-            (nobin / "xcrun").write_text(fake_script(FAKE_XCRUN))
-            (nobin / "xcrun").chmod(0o755)
+            write_fake(nobin / "xcrun", FAKE_XCRUN)
             path = [str(nobin)]
         e = {"PATH": ":".join(path + ["/usr/bin", "/bin"]), "HOME": str(self.dir), "FAKE": str(self.dir), "SIM_BOOT_TIMEOUT": "20",
              "SIM_BOOT_LOCK_DIR": str(self.dir / "boot.lock")}
