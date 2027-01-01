@@ -4,11 +4,10 @@
 // start checks) loads with the lazy chunks that use it (the switch, New agent, the plan cards, the Agents chat list), not
 // on every first screen: a first-screen file that imports one name from a module ships all of it (#31625,
 // docs/lessons/web.md). lib/ultracode.ts re-exports all of it.
-import { ApiError, getToken, isWriteBlockedByCompat } from "./api";
+import { ApiError, getToken } from "./api";
 import { errorObjectHasTerminalStop, errorObjectIsNonRetryable } from "./api-errors";
-import { conversationDeleted } from "./conversation-deleted";
 import { activityOf } from "./format";
-import { currentSendScope } from "./message-send";
+import { currentSendScope, loadDelayedWriteGuard } from "./message-send";
 import { hasModes } from "./session-actions";
 import { getSession, hubHas } from "./store";
 import type { Session } from "./types";
@@ -53,35 +52,9 @@ export function isUltracodeQueued(e: unknown): boolean {
 /** Resolves true once the session has no change waiting for its turn (checked every `every` ms, not before `minMs`, so
  *  a push that has not come yet is not taken for "through"); false after `maxMs`, when the session stops or is gone,
  *  or when the originating login/manager changes. A turn may run long: the default waits up to half an hour. */
-export function ultracodeQueueDone(mid: string, sid: string, { minMs = 1500, maxMs = 30 * 60_000, every = 1000 }: { minMs?: number; maxMs?: number; every?: number } = {}): Promise<boolean> {
-  const start = Date.now();
-  const originScope = currentSendScope();
-  const originToken = getToken();
-  const initial = getSession(mid, sid);
-  const baseline = initial ? { ...initial, queued: initial.queued ? [...initial.queued] : undefined, work: initial.work ? { ...initial.work } : undefined } : undefined;
-  const guard = import("./delayed-write-guard").then((m) => m.sessionStopsDelayedWrite, () => undefined);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (done: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearInterval(tick);
-      resolve(done);
-    };
-    const tick = setInterval(() => {
-      const s = getSession(mid, sid);
-      const waited = Date.now() - start;
-      const retired = currentSendScope() !== originScope || getToken() !== originToken || isWriteBlockedByCompat()
-        || conversationDeleted(mid, sid);
-      if (!s || retired || waited >= maxMs) return finish(false);
-      void guard.then((stopCheck) => {
-        if (settled) return;
-        const cur = getSession(mid, sid);
-        if (!cur || stopCheck?.(cur, baseline, { allowCompletedTurn: true })) return finish(false);
-        if (Date.now() - start >= minMs && !cur.ultracode_pending) finish(true);
-      });
-    }, every);
-  });
+export function ultracodeQueueDone(mid: string, sid: string, opts?: { minMs?: number; maxMs?: number; every?: number }): Promise<boolean> {
+  const start = Date.now(), originScope = currentSendScope(), originToken = getToken(), initial = getSession(mid, sid);
+  return loadDelayedWriteGuard().then((m) => m.waitUltracodeQueue(mid, sid, originScope, originToken, initial, start, opts));
 }
 
 /** The resume notice is up: it was on before the agent resumed, and nothing turned it back on yet. */

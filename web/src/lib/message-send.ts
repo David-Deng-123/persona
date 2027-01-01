@@ -28,11 +28,6 @@ interface Flight {
   at?: string; receipt?: HubReceiptState; echoed?: boolean; tied?: boolean; withdrawn?: boolean; queuedAccepted?: boolean; settled?: boolean; stopped?: boolean; handoff?: boolean; retry?: boolean; retired?: boolean; text?: string; hasImages?: boolean;
   since?: string; state?: string; failure?: string; work?: string; baseSeq?: number; queued: string[]; baseline?: Session; timer?: ReturnType<typeof setTimeout>;
 }
-
-function cloneBaseline(mid: string, sid: string, row: Session | undefined): Session | undefined {
-  if (!row || (row.machine_id && row.machine_id !== mid) || (row.session_id && row.session_id !== sid)) return undefined;
-  return { ...row, queued: row.queued ? [...row.queued] : undefined, work: row.work ? { ...row.work } : undefined };
-}
 const observed = new Map<string, { scope: string; mid: string; sid: string; seq: number; done: boolean; wentIn?: boolean }>();
 const pages = new Map<string, { scope: string; seq: number }>();
 const claimedInputs = new Map<string, { scope: string; by: Map<string, string> }>();
@@ -61,6 +56,8 @@ export function currentSendScope(): string {
   listenOwners();
   return scope();
 }
+/** Single lazy-load entry for delayed-write stop/receipt guards so first-screen callers emit one preload stub. */
+export const loadDelayedWriteGuard = () => import("./delayed-write-guard");
 function scopedObservation(k: string, owner = scope()) {
   const item = observed.get(k);
   return item?.scope === owner ? item : undefined;
@@ -91,11 +88,11 @@ function create(mid: string, sid: string, id: string, old = flights.get(key(mid,
     clearTimeout(first.timer);
     flights.delete(key(first.mid, first.sid, first.id));
   }
-  const baseline = cloneBaseline(mid, sid, session ?? deps.getSession(mid, sid));
-  const e: Flight = { mid, sid, id, scope: scope(), token: getToken(), phase: "sending", feedback: "sending", since: baseline?.state_since, state: baseline && activityOf(baseline), queued: baseline?.queued ?? [], failure: baseline?.failure_reason, at: old?.at, retry: Boolean(old), baseline };
+  const row = session ?? deps.getSession(mid, sid);
+  const e: Flight = { mid, sid, id, scope: scope(), token: getToken(), phase: "sending", feedback: "sending", since: row?.state_since, state: row && activityOf(row), queued: row?.queued ? [...row.queued] : [], failure: row?.failure_reason, at: old?.at, retry: Boolean(old), baseline: row };
   const page = pages.get(key(mid, sid, ""));
   e.baseSeq = page?.scope === e.scope ? page.seq : undefined;
-  e.work = baseline?.work?.phase;
+  e.work = row?.work?.phase;
   if (scopedObservation(key(mid, sid, id), e.scope)?.done) { e.settled = true; e.feedback = ""; }
   flights.set(key(mid, sid, id), e);
   return e;
@@ -124,33 +121,12 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
   const manager = managerHeaderFor(sessionPath(mid, sid));
   let pending = true;
   const isCurrent = () => pending && owned(e) && getToken() === e.token;
-  const evidence = (requirePending: boolean): WriteEvidenceSnapshot => ({
-    mid,
-    sid,
-    id,
-    text: e.text,
+  const snap = (requirePending: boolean): WriteEvidenceSnapshot => ({
+    flight: e,
     alive: requirePending ? isCurrent() : (owned(e) && getToken() === e.token),
-    tied: Boolean(e.tied),
-    withdrawn: Boolean(e.withdrawn),
     obsDone: Boolean(scopedObservation(k, e.scope)?.done),
-    queuedAccepted: Boolean(e.queuedAccepted),
-    hasReceipt: Boolean(e.receipt),
-    stopped: Boolean(e.stopped),
-    baseline: e.baseline,
-    markWithdrawn() {
-      e.withdrawn = e.tied = e.stopped = e.settled = true;
-      end(e);
-    },
-    markQueued() {
-      e.queuedAccepted = true;
-    },
+    end: () => end(e),
   });
-  const checkEvidence = async (session: Session | undefined, optsCheck: { requirePending: boolean; allowCompletedTurn: boolean }): Promise<DelayedWriteVerdict> => {
-    const snap = evidence(optsCheck.requirePending);
-    if (!snap.alive) return "retired";
-    const { evaluateDelayedWrite } = await import("./delayed-write-guard");
-    return evaluateDelayedWrite(evidence(optsCheck.requirePending), session ?? deps.getSession(mid, sid), { allowCompletedTurn: optsCheck.allowCompletedTurn });
-  };
   return {
     current: isCurrent,
     echoed: () => Boolean(e.echoed),
@@ -165,9 +141,13 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
     hasReceipt: () => Boolean(e.receipt),
     isWithdrawn: () => Boolean(e.withdrawn),
     /** Recheck owner, manager generation, session, receipt and stop state immediately before any backoff retry. */
-    recheckRetry: (session?: Session): Promise<DelayedWriteVerdict> => checkEvidence(session, { requirePending: true, allowCompletedTurn: false }),
+    recheckRetry: async (lastError: unknown, session?: Session, entryOk = true): Promise<unknown> =>
+      (await loadDelayedWriteGuard()).retryGuardResult(snap(true), session ?? deps.getSession(mid, sid), lastError, entryOk),
     /** Recheck owner, manager generation, session, receipt and stop state immediately after an async mode-switch wait. */
-    recheckAfterWait: (session?: Session): Promise<DelayedWriteVerdict> => checkEvidence(session, { requirePending: false, allowCompletedTurn: true }),
+    recheckAfterWait: async (session?: Session): Promise<DelayedWriteVerdict> => {
+      if (!snap(false).alive) return "retired";
+      return (await loadDelayedWriteGuard()).evaluateDelayedWrite(snap(false), session ?? deps.getSession(mid, sid), { allowCompletedTurn: true });
+    },
     request: { token: e.token, tokenOwner: credentialOwner(), isAuthContextCurrent: isCurrent, headers: manager ? { [MANAGER_HEADER]: manager, ...SEND_HEADERS } : SEND_HEADERS },
     finish(phase?: "delivered" | "queued" | "failed" | "unknown") {
       pending = false;
