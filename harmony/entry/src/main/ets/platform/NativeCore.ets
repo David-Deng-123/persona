@@ -214,12 +214,47 @@ function buildNativeCoreHooks(): CoreProjectionHooks {
         }
       };
     }
+    if (typeof native.coreProjectCardActions === 'function') {
+      hooks.coreProjectCardActions = (input: string): string => {
+        try {
+          return native.coreProjectCardActions(input);
+        } catch (_) {
+          // Do not turn a failed replay into a successful result with no card.
+          return '';
+        }
+      };
+    }
     if (typeof native.coreProjectDeepLinks === 'function') {
       hooks.coreProjectDeepLinks = (input: string): string => {
         try {
           return native.coreProjectDeepLinks(input);
         } catch (_) {
           // Unavailable is distinct from a JSON refusal. This replay never navigates.
+          return '';
+        }
+      };
+    }
+    if (typeof native.coreProjectSideFold === 'function') {
+      hooks.coreProjectSideFold = (input: string): string => {
+        try {
+          return native.coreProjectSideFold(input);
+        } catch (_) {
+          // Signal the pure-TS fallback. A successful empty inventory is still JSON.
+          return '';
+        }
+      };
+    }
+  } catch (_) {
+    return hooks;
+  }
+  // Probe independently: an older native module may throw on access to an absent symbol.
+  try {
+    if (typeof native.coreProjectBackgroundFold === 'function') {
+      hooks.coreProjectBackgroundFold = (input: string): string => {
+        try {
+          return native.coreProjectBackgroundFold(input);
+        } catch (_) {
+          // No verdict: leave folding to the pure-TS reader, never hide a round on error.
           return '';
         }
       };
@@ -266,10 +301,13 @@ export function nativeCoreExportNames(hooks: CoreProjectionHooks = buildNativeCo
   if (hooks.coreProjectSidebarChats) names.push('coreProjectSidebarChats');
   if (hooks.coreProjectFoldChanges) names.push('coreProjectFoldChanges');
   if (hooks.coreProjectFoldSources) names.push('coreProjectFoldSources');
+  if (hooks.coreProjectBackgroundFold) names.push('coreProjectBackgroundFold');
   if (hooks.coreProjectSessionSearch) names.push('coreProjectSessionSearch');
   if (hooks.coreProjectChatSearch) names.push('coreProjectChatSearch');
   if (hooks.coreProjectInbox) names.push('coreProjectInbox');
   if (hooks.coreProjectDeepLinks) names.push('coreProjectDeepLinks');
+  if (hooks.coreProjectSideFold) names.push('coreProjectSideFold');
+  if (hooks.coreProjectCardActions) names.push('coreProjectCardActions');
   if (hooks.coreProjectAnswer) names.push('coreProjectAnswer');
   if (hooks.coreDisplayAnswer) names.push('coreDisplayAnswer');
   if (hooks.coreProjectStreamChunks) names.push('coreProjectStreamChunks');

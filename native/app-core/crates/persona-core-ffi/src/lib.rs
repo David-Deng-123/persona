@@ -444,6 +444,23 @@ pub unsafe extern "C" fn persona_core_project_sidebar_chats(input: *const u8, le
     .unwrap_or_else(|_| PersonaCoreBytes::empty())
 }
 
+/// Projects one settled background round. Not exported by Android Release.
+///
+/// # Safety
+/// `input` is valid for `length` bytes, or null with length zero.
+#[cfg(not(feature = "release-android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn persona_core_project_background_fold(input: *const u8, length: usize) -> PersonaCoreBytes {
+    catch_unwind(AssertUnwindSafe(|| {
+        let json = std::str::from_utf8(unsafe { slice(input, length) }).ok()?;
+        let result = persona_core_domain::background_fold::project_json(json).ok()?;
+        Some(PersonaCoreBytes::from_vec(result.into_bytes()))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(PersonaCoreBytes::empty)
+}
+
 /// Searches a caller-timed session snapshot. A successful query with no hits returns `[]`.
 ///
 /// # Safety
@@ -535,6 +552,41 @@ pub unsafe extern "C" fn persona_core_project_deep_links(input: *const u8, lengt
     catch_unwind(AssertUnwindSafe(|| {
         let json = std::str::from_utf8(unsafe { slice(input, length) }).ok()?;
         let result = persona_core_domain::deep_links::project_json(json).ok()?;
+        Some(PersonaCoreBytes::from_vec(result.into_bytes()))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_else(PersonaCoreBytes::empty)
+}
+
+/// Replays side-session placements, root states and card routes. Never shipped in Android Release.
+///
+/// # Safety
+/// `input` is valid for `length` bytes, or null with length zero.
+#[cfg(not(feature = "release-android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn persona_core_project_side_fold(input: *const u8, length: usize) -> PersonaCoreBytes {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(snapshot) = json_input(input, length) else {
+            return PersonaCoreBytes::empty();
+        };
+        persona_core_domain::side_fold::project(&snapshot)
+            .as_ref()
+            .map_or_else(|_| PersonaCoreBytes::empty(), json_output)
+    }))
+    .unwrap_or_else(|_| PersonaCoreBytes::empty())
+}
+
+/// Replays one pending card. A valid record with no card still returns an owned JSON object.
+///
+/// # Safety
+/// `input` is valid for `length` bytes, or null with length zero.
+#[cfg(not(feature = "release-android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn persona_core_project_card_actions(input: *const u8, length: usize) -> PersonaCoreBytes {
+    catch_unwind(AssertUnwindSafe(|| {
+        let json = std::str::from_utf8(unsafe { slice(input, length) }).ok()?;
+        let result = persona_core_domain::card_actions::project_json(json).ok()?;
         Some(PersonaCoreBytes::from_vec(result.into_bytes()))
     }))
     .ok()
