@@ -17,13 +17,13 @@ import { removeStoredValue, storedCredentials, storedValue, storeValue } from ".
 import { credentialEpoch } from "./credential-epoch";
 import { activityOf, sessionCan, uuid } from "./format";
 import { canResumeOnSend, resumeMessageBody } from "./stopped-resume";
-import { getState, setOutbox, subscribe } from "./store";
+import { getSession, getState, setOutbox, subscribe } from "./store";
 import { apiOp, isTransient, OP_OFFLINE_MS, OP_RETRY_MS } from "./ops";
 import { echoed, isEcho, type Seen, type Sent } from "./echo";
 import { parseUserText, type ChatLine, type UserMessage } from "./turns";
 import { isMeaningfulTime, MEANINGFUL_SINCE_MS } from "./times";
 import type { Item, Session, UndeliveredMessage } from "./types";
-import { beginMessageSend, messageDelivered, messageDeliveredWhileWorking, settleMessageEcho } from "./message-send";
+import { beginMessageSend, messageDelivered, messageDeliveredWhileWorking, sessionHasStop, settleMessageEcho } from "./message-send";
 import { assertDelivered, isKept, showKept, type KeptReply } from "./undelivered";
 import { clearPayloadImages, deletePayloadImages, flushPayloadImages, readPayloadImages, savePayloadImages } from "./payload-images";
 import { registerSignInPreserver } from "./sign-in-preservation";
@@ -1067,11 +1067,28 @@ export function relayNotice(reply?: DeliveryReply): string | undefined {
   return undefined;
 }
 
-export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0 }), previous?: OutboxEntry): Promise<boolean> {
+export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: getSession(mid, sid) }), previous?: OutboxEntry): Promise<boolean> {
   const key = outboxKey(mid, sid);
+  const beforeRetry = (lastError: unknown): unknown => {
+    if (isWriteBlockedByCompat()) return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
+    const currentEntry = list(key).find((x) => x.id === e.id);
+    if (!currentEntry || currentEntry.state !== "sending" || currentEntry.autoRetryBlocked) {
+      return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
+    }
+    const verdict = flight.recheckRetry(getSession(mid, sid));
+    if (verdict === "ok") return undefined;
+    if (verdict === "retired" || verdict === "settled" || verdict === "queued") {
+      return new DOMException(`Stopped retry (${verdict})`, "AbortError");
+    }
+    return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
+  };
   try {
     // stays sending through a gap (a hub restart); the client_msg_id is the op id
     const r = await inSendOrder(key, () => {
+      if (!flight.current()) return Promise.resolve(undefined);
+      if (flight.settled() || flight.queued() || flight.hasReceipt() || conversationDeleted(mid, sid)) {
+        throw new DOMException("Stopped before post", "AbortError");
+      }
       const st = getState();
       const row = st.sessions?.[mid]?.find((s) => s.session_id === sid);
       const machine = st.machines?.find((m) => m.id === mid);
@@ -1080,6 +1097,7 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
           ...flight.request,
           method: "POST",
           opId: e.id,
+          beforeRetry,
           json: resumeMessageBody(mid, sid, row, { text: e.text, images: e.images, id: e.id, model: e.model }),
         });
       }
@@ -1087,6 +1105,7 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
         ...flight.request,
         method: "POST",
         opId: e.id,
+        beforeRetry,
         json: {
           text: e.text,
           images: e.images.length ? e.images : undefined,
@@ -1101,7 +1120,7 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
     });
     assertDelivered(r); // a bare operation receipt is no delivery (#10194)
     if (!flight.current()) {
-      if (list(key).includes(e)) keepFailed(mid, sid, e, new ApiError(502, "", { delivered: "unknown" }));
+      if (list(key).includes(e)) keepFailed(mid, sid, e, new ApiError(502, "", { delivered: "unknown", retryable: false }));
       else doubtInChat(mid, sid, e.id);
       return true;
     }
@@ -1128,7 +1147,28 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
     if (relayed) toast(relayed, "info");
     return true;
   } catch (err) {
-    if (flight.current() && flight.settled()) return true;
+    if (flight.current() && flight.settled()) {
+      if (flight.isWithdrawn()) {
+        write(key, list(key).filter((x) => x.id !== e.id));
+        forgetOutgoing(key, e.id);
+      } else if (list(key).some((x) => x.id === e.id && x.state === "sending")) {
+        wentInIds.add(e.id);
+        write(key, list(key).filter((x) => x.id !== e.id));
+      }
+      return true;
+    }
+    if (flight.current() && flight.queued()) {
+      flight.finish("queued");
+      update(key, e.id, {
+        ...clearFailure,
+        state: "sent",
+        acceptedAt: Date.now(),
+        clearable: undefined,
+        queued: true as const,
+        queuedScope: queueEvidenceScope(key),
+      });
+      return true;
+    }
     if (isEdgeAuthError(err)) {
       if (flight.current()) flight.finish("failed");
       if (previous) {
@@ -1146,14 +1186,21 @@ export async function deliver(mid: string, sid: string, e: OutboxEntry, clearDra
       return false;
     }
     if (!flight.current()) {
-      if (list(key).includes(e)) keepFailed(mid, sid, e, err);
+      const retired = err instanceof DOMException && err.name === "AbortError"
+        ? new ApiError(502, "", { delivered: "unknown", retryable: false })
+        : err;
+      if (list(key).includes(e)) keepFailed(mid, sid, e, retired);
       else doubtInChat(mid, sid, e.id);
       return false;
     }
-    flight.finish("failed");
+    if (flight.hasReceipt()) flight.finish();
+    else flight.finish("failed");
+    const outcome = err instanceof DOMException && err.name === "AbortError"
+      ? new ApiError(502, "", { delivered: "unknown", retryable: false })
+      : err;
     // The try before had no answer, and this refusal is no word on it (docs/web/web.md "Bots kept to Orca").
-    if (previous && !previous.newId && !previous.code && err instanceof ApiError && err.code === "bot_blocked") err.body.delivered = "unknown";
-    update(key, e.id, failedWith(err));
+    if (previous && !previous.newId && !previous.code && outcome instanceof ApiError && outcome.code === "bot_blocked") outcome.body.delivered = "unknown";
+    update(key, e.id, failedWith(outcome));
     // The chat has its words: whoever sent it hears that it failed, and may send it again, only when the hub says so.
     if (!flight.echoed() || outboxEntry(mid, sid, e.id)?.newId) return false;
     return await readDelivery(mid, sid, e.id, false) !== "not_applied";
@@ -1322,7 +1369,7 @@ export function waitsForCompaction(e: Pick<OutboxEntry, "state" | "code" | "inDo
 
 /** Sends again every message of this conversation that waits for its compaction (waitsForCompaction). */
 export function retryCompactionWaiters(mid: string, sid: string): void {
-  if (isWriteBlockedByCompat()) return;
+  if (isWriteBlockedByCompat() || conversationDeleted(mid, sid) || sessionHasStop(getSession(mid, sid))) return;
   for (const e of list(outboxKey(mid, sid))) if (waitsForCompaction(e)) void retryOutbox(mid, sid, e.id);
 }
 
@@ -1367,7 +1414,7 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   const retryId = resend || e.newId ? uuid() : e.id;
   const selection = retryId !== e.id ? retrySelection(mid, sid, e) : { launcher: e.launcher, model: e.model };
   const next: OutboxEntry = { ...e, ...clearFailure, ...clearAutoCheck, ...selection, id: retryId, newId: false, inDoubt: undefined, delivered: undefined, freed: undefined, cancelled: undefined, takenAt: undefined, rowAt: undefined, before: undefined, unconfirmedEcho: undefined, queued: undefined, queuedScope: undefined, restoredAt: undefined, imageCount: undefined, inChat: retryId === e.id ? e.inChat : undefined, asked: undefined, checkFailed: undefined, state: "sending", acceptedAt: undefined, at: Date.now() };
-  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0 });
+  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0, session: getSession(mid, sid) });
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));
   return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight, e) };

@@ -3,6 +3,7 @@
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, isWriteBlockedByCompat, onCredentialChange, sessionPath, subscribeCredentialOwner } from "./api";
 import { errorObjectHasAccountRestriction } from "./api-errors";
+import { sessionHasStop } from "./message-send";
 import { isEcho, type Seen } from "./echo";
 import { activityOf, isUUID } from "./format";
 import { getSession, getState, onHubEvent, subscribe } from "./store";
@@ -266,7 +267,9 @@ export function judge(op: ClientOperation | undefined, missing: boolean, entry: 
   }
   const age = Date.now() - entry.at;
   // The hub keeps operations for 30 days, longer than a message is kept here, so none means it never got there.
-  if (missing && isUUID(entry.id) && age >= 0 && age < FAILED_RETENTION_MS && !entry.lostImages && !inDoubtReason(entry.code, entry.relay)) {
+  // Never turn an uncertain write blocked for review (or on a stopped session) into permission to reissue a write.
+  if (missing && isUUID(entry.id) && age >= 0 && age < FAILED_RETENTION_MS && !entry.lostImages && !inDoubtReason(entry.code, entry.relay)
+    && !entry.autoRetryBlocked && !stopsForReview(entry.code) && !sessionHasStop(getSession(mid, sid))) {
     // The hub claims UUID operations before sending. Reuse the ID so that a concurrent original send still wins once.
     return { result: "not_applied", patch: { ...clearFailure, ...clearAutoCheck, queued: undefined, queuedScope: undefined, restoredAt: undefined, state: "failed", error: t("lib-outbox.delivery_not_recorded"), inDoubt: false, newId: false, checkFailed: undefined, unconfirmedEcho: undefined, inChat: undefined } };
   }

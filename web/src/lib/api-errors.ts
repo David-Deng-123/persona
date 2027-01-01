@@ -219,15 +219,65 @@ export function errorObjectHasAccountRestriction(obj: Record<string, unknown>, d
   return false;
 }
 
-/** Whether a gateway error body directly reports a terminal model stop (a refusal or an account restriction) that a
- *  retry cannot undo. Only direct stop fields and a message that opens with the refusal count; quoted diagnostics and
- *  nested traces do not. */
-export function errorObjectHasTerminalStop(obj: Record<string, unknown>): boolean {
-  const stopType = (obj.stop_details as { type?: unknown } | undefined)?.type;
-  const message = (obj.error as { message?: unknown } | undefined)?.message;
-  const refusal = [obj.stop_reason, stopType].some(value => typeof value === "string" && value.trim().toLowerCase() === "refusal")
-    || (typeof message === "string" && /^(?:the model['’]s\s+)?safety classifier refused\b/i.test(message.trim()));
-  return refusal || errorObjectHasAccountRestriction(obj);
+const TERMINAL_STOP_TOKENS = new Set([
+  "safeguards_refusal",
+  "safeguards",
+  "account_hold",
+  "content_filter",
+  "refusal",
+  "model_refusal",
+  "unrecoverable",
+  "compaction_sealed",
+  "runtime_retry_stopped",
+]);
+
+const TERMINAL_STOP_KINDS = new Set([
+  "stopped",
+  "user_stopped",
+  "unrecoverable",
+  "model_refusal",
+  "usage_limit",
+]);
+
+function isTerminalStopToken(raw: unknown): boolean {
+  const token = normalizeAccountRestrictionToken(raw);
+  return token !== null && (ACCOUNT_RESTRICTION_TOKENS.has(token) || TERMINAL_STOP_TOKENS.has(token));
+}
+
+function isDirectRefusalMessage(raw: unknown): boolean {
+  return typeof raw === "string" && /^(?:the model['’]s\s+)?safety classifier refused\b/i.test(raw.trim());
+}
+
+/** Whether a gateway error body directly reports a terminal model stop (a refusal, an account restriction, or an
+ *  explicit non-retryable / nested terminal state) that a retry cannot undo. Only structured error/state envelopes and
+ *  a message that opens with the refusal count; quoted diagnostics and nested traces do not. */
+export function errorObjectHasTerminalStop(obj: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (obj.retryable === false || obj.turn_error_after_work === true || obj.updates_paused === true) return true;
+  const stopDetails = isPlainObject(obj.stop_details) ? obj.stop_details : undefined;
+  const refusal = [obj.stop_reason, stopDetails?.type].some(
+    (value) => typeof value === "string" && STOP_REFUSAL_REASONS.has(value.trim().toLowerCase()),
+  )
+    || (stopDetails ? isTerminalStopToken(stopDetails.reason) : false)
+    || isDirectRefusalMessage(obj.message);
+  if (refusal) return true;
+  const turnKind = normalizeAccountRestrictionToken(obj.turn_error_kind);
+  if (turnKind && TERMINAL_STOP_KINDS.has(turnKind)) return true;
+  for (const field of ["type", "code", "status", "reason", "error_code", "subcode", "turn_error_code"] as const) {
+    if (isTerminalStopToken(obj[field])) return true;
+  }
+  const errVal = obj.error;
+  if (typeof errVal === "string" && (isTerminalStopToken(errVal) || isDirectRefusalMessage(errVal))) return true;
+  if (isPlainObject(errVal) && errorObjectHasTerminalStop(errVal, depth + 1)) return true;
+  if (Array.isArray(errVal) && errVal.some((item) => isPlainObject(item) && errorObjectHasTerminalStop(item, depth + 1))) return true;
+  for (const key of ["response", "result", "session", "state", "detail"] as const) {
+    const child = obj[key];
+    if (isPlainObject(child) && errorObjectHasTerminalStop(child, depth + 1)) return true;
+    if ((key === "detail" || key === "state") && isTerminalStopToken(child)) return true;
+  }
+  if (isPlainObject(obj.details) && errorObjectHasTerminalStop(obj.details, depth + 1)) return true;
+  if (Array.isArray(obj.details) && obj.details.some((item) => isPlainObject(item) && errorObjectHasTerminalStop(item, depth + 1))) return true;
+  return errorObjectHasAccountRestriction(obj, depth);
 }
 
 /** Whether text carries a structured API error envelope explicitly reporting an account suspension or disablement

@@ -50,7 +50,13 @@ const realClock: RetryClock = {
  * once it is back instead of landing in the box again), and `limit` again from when it is back. `run` must send the same op every time: the caller makes its
  * ids once, outside.
  */
-export async function untilDelivered<T>(run: () => Promise<T>, clock: RetryClock = realClock, limit = OP_RETRY_MS, offlineLimit = OP_OFFLINE_MS): Promise<T> {
+export async function untilDelivered<T>(
+  run: () => Promise<T>,
+  clock: RetryClock = realClock,
+  limit = OP_RETRY_MS,
+  offlineLimit = OP_OFFLINE_MS,
+  beforeRetry?: (lastError: unknown) => unknown,
+): Promise<T> {
   const start = clock.now();
   let deadline = start + limit;
   let wasAway = false;
@@ -63,6 +69,8 @@ export async function untilDelivered<T>(run: () => Promise<T>, clock: RetryClock
         if (n > 1 && e instanceof ApiError && e.code === "bot_blocked") e.body.delivered = "unknown";
         throw e;
       }
+      const stopBeforeWait = beforeRetry?.(e);
+      if (stopBeforeWait !== undefined) throw stopBeforeWait;
       const now = clock.now();
       const away = clock.online ? !clock.online() : false;
       if (away) deadline = Math.max(deadline, start + offlineLimit);
@@ -72,13 +80,23 @@ export async function untilDelivered<T>(run: () => Promise<T>, clock: RetryClock
       const left = deadline - now;
       if (left <= 0) throw e;
       await clock.wait(Math.min(opDelay(n), left));
+      const stopAfterWait = beforeRetry?.(e);
+      if (stopAfterWait !== undefined) throw stopAfterWait;
     }
   }
 }
 
 /** A hub write with an op id (made here unless given), retried through a gap with that same id. */
-export function apiOp<T>(path: string, init: Parameters<typeof api>[1] & { opId?: string } = {}, clock?: RetryClock): Promise<T> {
-  const { opId = uuid(), ...rest } = init;
+export function apiOp<T>(
+  path: string,
+  init: Parameters<typeof api>[1] & { opId?: string; beforeRetry?: (lastError: unknown) => unknown } = {},
+  clock?: RetryClock,
+): Promise<T> {
+  const { opId = uuid(), beforeRetry, ...rest } = init;
+  const checkRetry = (lastError: unknown) => {
+    if (rest.isAuthContextCurrent && !rest.isAuthContextCurrent()) return new DOMException("Retired operation", "AbortError");
+    return beforeRetry?.(lastError);
+  };
   return untilDelivered(() => {
     if (rest.isAuthContextCurrent && !rest.isAuthContextCurrent()) throw new DOMException("Retired operation", "AbortError");
     const headers = new Headers(rest.headers);
@@ -86,5 +104,5 @@ export function apiOp<T>(path: string, init: Parameters<typeof api>[1] & { opId?
     // still keeps a message from going twice
     if (isUUID(opId)) headers.set(OP_HEADER, opId);
     return api<T>(path, { ...rest, headers });
-  }, clock);
+  }, clock, OP_RETRY_MS, OP_OFFLINE_MS, checkRetry);
 }
