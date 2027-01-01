@@ -6,13 +6,16 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 import uuid
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 import mock_process
+
+OPENER = build_opener(ProxyHandler({}))  # loopback, never through a proxy the shell names
 
 
 def start(env):
@@ -20,18 +23,21 @@ def start(env):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     log = tempfile.TemporaryFile()
-    process = subprocess.Popen(["python3", "-I", str(Path(__file__).with_name("mock_hub.py"))],
+    process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("mock_hub.py"))],
                                env=dict(os.environ, PORT=str(port), **env), stdout=log, stderr=log)
     base = f"http://127.0.0.1:{port}"
-    for _ in range(200):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         if process.poll() is not None:
+            log.seek(0)
+            tail = log.read().decode("utf-8", errors="replace")[-2000:]
             log.close()
-            raise RuntimeError("mock hub exited before startup")
+            raise RuntimeError(f"mock hub exited before startup (code {process.returncode}): {tail}")
         try:
             request = Request(base + "/api/v1/health", headers={"Authorization": "Bearer " + env.get("MOCK_DEVICE_TOKEN", "")})
-            with urlopen(request, timeout=1):
+            with OPENER.open(request, timeout=5):
                 break
-        except (URLError, TimeoutError):
+        except (URLError, TimeoutError, OSError):
             time.sleep(0.1)
     else:
         process.kill()
@@ -39,8 +45,10 @@ def start(env):
             process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             pass
+        log.seek(0)
+        tail = log.read().decode("utf-8", errors="replace")[-2000:]
         log.close()
-        raise RuntimeError("mock hub startup timed out")
+        raise RuntimeError(f"mock hub startup timed out: {tail}")
 
     def stop():
         mock_process.stop(process)
@@ -54,13 +62,14 @@ TITLED = {"name": "Design review", "name_source": "title"}
 
 class Hub:
     def call(self, method, path, body=None, headers=None):
-        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode("utf-8"))
         request = Request(self.base + path, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
         try:
-            with urlopen(request, timeout=10) as response:
+            with OPENER.open(request, timeout=30) as response:
                 return response.status, json.load(response)
         except HTTPError as e:
-            return e.code, json.load(e)
+            with e:
+                return e.code, json.load(e)
 
     def upload(self, rid, **fields):  # titled "Design review": every answer names it so (TITLED)
         body = {"revision": int(time.time() * 1000), "started_at": "2026-11-10T14:00:00+08:00", "device": "phone", "language": "en",
