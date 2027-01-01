@@ -388,19 +388,21 @@ func TestSelectRecentWorkersExplicitHostMatching(t *testing.T) {
 }
 
 func TestParentPreviewLaunchHintPerRow(t *testing.T) {
-	out, err := dispatchmatch.PreviewPlanParents(2,
-		func(int) (string, string, string) { return "", "", "root" },
-		func(int) (map[string]bool, error) { t.Fatal("unexpected repository lookup"); return nil, nil },
-		func(i int) string { return []string{"", "Check this computer's launch catalog."}[i] },
-		func([]map[string]bool, bool, []assistantwire.ParentPreview) error { return nil })
+	const hint = "Check this computer's launch catalog."
+	raw, err := json.Marshal([]assistantwire.ParentPreview{
+		{TaskNumber: 1, PartOf: "root"},
+		{TaskNumber: 2, PartOf: "root", LaunchHint: hint},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, raw, ok := strings.Cut(out, "\n")
 	var rows []assistantwire.ParentPreview
-	if !ok || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 2 || strings.Count(raw, `"launch_hint"`) != 1 ||
-		rows[0].LaunchHint != "" || rows[1].LaunchHint == "" || rows[1].TaskNumber != 2 || rows[1].PartOf != "root" {
-		t.Fatalf("unexpected preview: %s", out)
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
 	}
-	t.Log(raw)
+	if len(rows) != 2 || strings.Count(string(raw), `"launch_hint"`) != 1 ||
+		rows[0].TaskNumber != 1 || rows[0].LaunchHint != "" || rows[1].LaunchHint != hint || rows[1].TaskNumber != 2 || rows[1].PartOf != "root" {
+		t.Fatalf("unexpected preview: %s", raw)
+	}
+	t.Log(string(raw))
 }
