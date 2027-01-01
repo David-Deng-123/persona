@@ -322,7 +322,7 @@ func (s *Store) currentSummaryLocked(ref kbwire.DurableSourceRef) (kbwire.Retain
 	// Recheck embedded links before dispatch without rewriting the digest.
 	kind, _, _ := SummarySourceEntity(string(ref.SourceID))
 	if len(text) > kbwire.RetainContentMost || !utf8.ValidString(text) || strings.TrimSpace(text) == "" ||
-		kind == KindPerson && filterPersonSummary(text, nil, s.hiddenSummaryLink) != text {
+		kind == KindPerson && filterPersonSummary(text, nil, s.hiddenSummaryLink, nil) != text {
 		return kbwire.RetainMaterial{}, nil
 	}
 	return material, nil

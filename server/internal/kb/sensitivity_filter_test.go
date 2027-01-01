@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -549,6 +550,59 @@ func TestFilterDetailScrubsPersonSummaryProfileSourcesAndLinkedEntities(t *testi
 			}
 		}
 	})
+}
+
+func TestFilterDetailPersonSummaryOmitsCappedGroupWithoutHidingDM(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{
+		Store:         st,
+		OwnerLanguage: func() i18n.Lang { return i18n.En },
+		Owner:         "Example Owner",
+	}
+	const pid = "person-capped-groups"
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+	// More groups than the person-summary chat cap; the oldest one is omitted from the rendered list.
+	chatIDs := make([]string, 0, 32)
+	for i := 0; i < 31; i++ {
+		id := fmt.Sprintf("grp-%02d", i)
+		chatIDs = append(chatIDs, id)
+		if err := st.PutChat(&Chat{ID: id, Name: fmt.Sprintf("Group %02d", i), Kind: "group",
+			LastAt: base.Add(time.Duration(i) * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutChat(&Chat{ID: "dm-public", Name: "Visible DM", Kind: "dm", OneLine: "Public DM headline"}); err != nil {
+		t.Fatal(err)
+	}
+	chatIDs = append(chatIDs, "dm-public")
+	if err := st.PutSummary(KindChat, "dm-public", "# Visible DM\n\nVisible direct context\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutPerson(&Person{ID: pid, Name: "Example Contact", Chats: chatIDs}); err != nil {
+		t.Fatal(err)
+	}
+	e.WritePersonSummary(pid)
+
+	d, err := e.Get(KindPerson, pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hide the oldest group, which the 30-chat cap leaves out of summary.md.
+	FilterDetailWithChatKinds(d, func(kind, id string) bool {
+		return kind == KindChat && id == "grp-00"
+	}, st.ChatKind)
+	for _, want := range []string{"dm-public", "Public DM headline", "Visible direct context"} {
+		if !strings.Contains(d.Summary, want) {
+			t.Fatalf("capped hidden group removed visible DM content %q:\n%s", want, d.Summary)
+		}
+	}
+	if strings.Contains(d.Summary, "grp-00") {
+		t.Fatalf("summary leaked the hidden capped group id:\n%s", d.Summary)
+	}
 }
 
 func TestFilterDetailPersonSummarySensitivityRapid(t *testing.T) {

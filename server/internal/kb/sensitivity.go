@@ -507,6 +507,17 @@ func VisibleParent(parent, kind string, hidden func(kind, id string) bool) strin
 // batches, Profiles, Summary, and raw Meta JSON fields so RPC, HTTP, and outward-rendered entity views do not leak
 // hidden linked or excluded entities.
 func FilterDetail(d *Detail, hidden func(kind, id string) bool) {
+	filterDetail(d, hidden, nil)
+}
+
+// FilterDetailWithChatKinds is FilterDetail with a resolver for a linked chat's kind. Person summaries cap their chat
+// list (#51528), so a hidden group omitted from the rendered bullets must still be recognized as a group instead of
+// being treated as a private chat and redacting the visible DM/mail section.
+func FilterDetailWithChatKinds(d *Detail, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) {
+	filterDetail(d, hidden, chatKind)
+}
+
+func filterDetail(d *Detail, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) {
 	if d == nil || hidden == nil {
 		return
 	}
@@ -517,7 +528,7 @@ func FilterDetail(d *Detail, hidden func(kind, id string) bool) {
 	d.Points = filterDetailPoints(d.Points, hidden)
 	d.Organizing = filterDetailOrganizing(d.Organizing, hidden)
 	d.Profiles = filterDetailProfiles(d.Profiles, hidden)
-	d.Summary = filterDetailSummary(d.Kind, d.Summary, d.Meta, hidden)
+	d.Summary = filterDetailSummary(d.Kind, d.Summary, d.Meta, hidden, chatKind)
 	d.Meta = filterDetailMeta(d.Kind, d.Meta, hidden)
 }
 
@@ -653,11 +664,11 @@ const (
 	summaryChatComma        = "，"          // i18n-ignore: matches renderPersonSummary output
 )
 
-func filterDetailSummary(kind, summary string, rawMeta json.RawMessage, hidden func(kind, id string) bool) string {
+func filterDetailSummary(kind, summary string, rawMeta json.RawMessage, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) string {
 	if kind != KindPerson || summary == "" {
 		return summary
 	}
-	return filterPersonSummary(summary, rawMeta, hidden)
+	return filterPersonSummary(summary, rawMeta, hidden, chatKind)
 }
 
 func isPersonSummarySectionHeading(line, key string) bool {
@@ -756,12 +767,12 @@ func parsePersonSummaryChatRef(line string) (id, chatKind string, ok bool) {
 	}
 }
 
-func personSummaryHasHiddenPrivateChat(lines []string, rawMeta json.RawMessage, hidden func(kind, id string) bool) bool {
+func personSummaryHasHiddenPrivateChat(lines []string, rawMeta json.RawMessage, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) bool {
 	seenChatKinds := make(map[string]string)
 	for _, line := range lines {
-		if cid, chatKind, ok := parsePersonSummaryChatRef(line); ok {
-			seenChatKinds[cid] = chatKind
-			if hidden(KindChat, cid) && chatKind != "group" {
+		if cid, kind, ok := parsePersonSummaryChatRef(line); ok {
+			seenChatKinds[cid] = kind
+			if hidden(KindChat, cid) && kind != "group" {
 				return true
 			}
 		}
@@ -775,20 +786,31 @@ func personSummaryHasHiddenPrivateChat(lines []string, rawMeta json.RawMessage, 
 				if cid == "" || !hidden(KindChat, cid) {
 					continue
 				}
-				if kind, seen := seenChatKinds[cid]; !seen || kind != "group" {
-					return true
+				if kind, seen := seenChatKinds[cid]; seen {
+					if kind != "group" {
+						return true
+					}
+					continue
 				}
+				// The chat is not in the rendered list (it may have been capped out, #51528). Resolve its kind
+				// from the store when available: only a group is safe to omit; an unresolved chat stays private.
+				if chatKind != nil {
+					if kind, ok := chatKind(cid); ok && kind == "group" {
+						continue
+					}
+				}
+				return true
 			}
 		}
 	}
 	return false
 }
 
-func filterPersonSummary(summary string, rawMeta json.RawMessage, hidden func(kind, id string) bool) string {
+func filterPersonSummary(summary string, rawMeta json.RawMessage, hidden func(kind, id string) bool, chatKind func(id string) (string, bool)) string {
 	hasTrailingNL := strings.HasSuffix(summary, "\n")
 	body := strings.TrimSuffix(summary, "\n")
 	lines := strings.Split(body, "\n")
-	hidePrivateChats := personSummaryHasHiddenPrivateChat(lines, rawMeta, hidden)
+	hidePrivateChats := personSummaryHasHiddenPrivateChat(lines, rawMeta, hidden, chatKind)
 
 	out := make([]string, 0, len(lines))
 	changed := false
