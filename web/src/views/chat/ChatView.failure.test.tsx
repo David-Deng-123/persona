@@ -87,10 +87,16 @@ vi.mock("../assistant/Tasks", () => ({
 }));
 
 // the wait for an ultracode change to go through (#3428): the test says when
-const ultra = vi.hoisted(() => ({ release: undefined as ((through: boolean) => void) | undefined }));
+const ultra = vi.hoisted(() => ({
+  release: undefined as ((through: boolean) => void) | undefined,
+  reject: undefined as ((err: unknown) => void) | undefined,
+}));
 vi.mock("../../lib/ultracode-reads", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/ultracode-reads")>(),
-  ultracodeQueueDone: () => new Promise<boolean>((resolve) => (ultra.release = resolve)),
+  ultracodeQueueDone: () => new Promise<boolean>((resolve, reject) => {
+    ultra.release = resolve;
+    ultra.reject = reject;
+  }),
 }));
 
 // The kept message's status line, Retry and Delete are a chunk of their own (#10357): held back until a test lets it in,
@@ -1528,6 +1534,24 @@ describe("a message the node held back for an ultracode change (#3428)", () => {
       await flush();
       expect(bodies.map((b) => b.text)).toEqual(["Normal mode switch", "Normal mode switch"]);
       expect(bodies[1].client_msg_id).not.toBe(bodies[0].client_msg_id);
+
+      // If the wait or delayed-write guard chunk rejects, the held bubble clears and fails cleanly with no second POST.
+      bodies.length = 0;
+      ultra.release = undefined;
+      ultra.reject = undefined;
+      setOutbox("hub/c1", []);
+      captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "working", state: "working", ultracode_pending: true } as Session;
+      act(() => root.render(<ChatView mid="hub" sid="c1" />));
+      await flush();
+      reply = () => json(HELD, 409);
+      await act(async () => void (await captured.onSend!({ text: "Chunk fails while held", images: [] })));
+      await flush();
+      const heldId = bodies[0].client_msg_id;
+      await act(async () => ultra.reject!(new Error("chunk unavailable")));
+      await flush();
+      expect(bodies).toHaveLength(1);
+      expect(getState().outbox["hub/c1"]).toMatchObject([{ id: heldId, text: "Chunk fails while held", state: "failed", code: "ultracode_pending" }]);
+      expect(host.querySelector('[data-user-bubble][data-send-state="sending"]')).toBeNull();
     } finally {
       captured.session = previous;
     }

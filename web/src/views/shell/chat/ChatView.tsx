@@ -98,7 +98,7 @@ import { acceptOutgoing, canRecoverEdgeAuthToDraft, checkOutbox, claimedLines, d
 import { useSessionLiveRetry } from "../../../lib/live";
 import { effectiveRequestedModel } from "../../../lib/model-change";
 import { apiOp } from "../../../lib/ops";
-import { beginMessageSend, loadDelayedWriteGuard, markMessageQueued, messageFeedback, messageOpen, messageWentIn, observeMessageItems, resumeMessageHandoff, settleMessageEcho, settleMessageWithdrawn, useMessageFeedback, useMessageFeedbackDelivered, useMessageFeedbackFlightId } from "../../../lib/message-send";
+import { beginMessageSend, loadDelayedWriteGuard, markMessageQueued, messageFeedback, messageOpen, messageWentIn, observeMessageItems, resumeMessageHandoff, settleMessageEcho, settleMessageWithdrawn, unknownWriteError, useMessageFeedback, useMessageFeedbackDelivered, useMessageFeedbackFlightId } from "../../../lib/message-send";
 import { claimRestore, noteOwnSend, ownSend, withdrawnOwnSend } from "../../../lib/own-sends";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../../lib/assistant-chat";
 import { splitSkillDraft } from "../../../lib/skill-mentions";
@@ -3323,7 +3323,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
           cancelBeforePost.current.delete(id);
           if (!flight.current()) return Promise.resolve(undefined);
           if (flight.settled() || flight.queued() || flight.hasReceipt() || conversationDeleted(mid, sid)) {
-            throw new DOMException("Stopped before post", "AbortError");
+            throw new DOMException("", "AbortError");
           }
           const latest = getSession(mid, sid);
           const target = latest ?? row;
@@ -3426,23 +3426,24 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
         }
         if (flight.hasReceipt()) flight.finish();
         else flight.finish("failed");
-        const outcome = e instanceof DOMException && e.name === "AbortError"
-          ? new ApiError(502, "", { delivered: "unknown", retryable: false })
-          : e;
+        const outcome = e instanceof DOMException && e.name === "AbortError" ? unknownWriteError() : e;
         // An ultracode change waits for the turn (docs/protocol/protocol.md "Claude Code ultracode"): the node holds messages back
         // so the next turn cannot overtake it. The bubble stays and says so, the box is free (and its stop button there),
         // and the message goes again once the change is through, with a new id (the hub keeps its answer to this one).
         if (!assistant && isUltracodeQueued(outcome) && attempt < ULTRACODE_SEND_TRIES) {
           takeFromChat(mid, sid, id);
           setPending((ps) => [...ps.filter((x) => x.id !== id), { ...(ps.find((x) => x.id === id) ?? p), waits: true }]);
-          void ultracodeQueueDone(mid, sid).then(async (through) => (await loadDelayedWriteGuard()).finishUltracodeWait({
-            through, mid, sid, id, key, held: outcome as ApiError, flight,
-            stillMounted: () => chatNow.current === `${mid}/${sid}`,
-            canSendOrResume: (s) => sessionCan(s, "send") || canResume(s),
-            onQueued: markQueued, onDropPending: dropPending,
-            onResend: () => void deliver(out, uuid(), clearDraft, attempt + 1, false, meta),
-            onFail: (err) => failed(err, out, p, meta),
-          }));
+          void ultracodeQueueDone(mid, sid).then((through) => loadDelayedWriteGuard().then((m) => m.finishUltracodeWait(
+            through, mid, sid, id, key, outcome as ApiError, flight,
+            () => chatNow.current === `${mid}/${sid}`,
+            (s) => sessionCan(s, "send") || canResume(s),
+            markQueued, dropPending,
+            () => void deliver(out, uuid(), clearDraft, attempt + 1, false, meta),
+            (err) => failed(err, out, p, meta),
+          ))).catch(() => {
+            if (chatNow.current === `${mid}/${sid}`) dropPending();
+            if (flight.request.tokenOwner === credentialOwner()) failed(outcome, out, p, meta);
+          });
           return true;
         }
         dropPending();

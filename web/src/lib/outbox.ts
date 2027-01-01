@@ -506,10 +506,7 @@ export function settleOutbox(mid: string, sid: string, users: Seen[], composer: 
     for (const e of before) if (e.inChat && after.some((x) => x.id === e.id && x.inChat !== e.inChat)) claimedLines(mid, sid).add(e.inChat);
   }
   for (const e of after) if (e.delivered && e.takenAt) {
-    void import("./outbox-receipts").then(({ takenAfter }) => takenAfter(mid, sid, e, users)).then((before) => {
-      const now = list(key).find((x) => x.id === e.id);
-      if (now?.delivered && before && (now.before ?? []).join() !== before.join()) update(key, e.id, { before });
-    }, () => {}); // without it the clocks' slack places the bubble, and the next change asks again
+    void loadDelayedWriteGuard().then((m) => m.syncTakenAfter(mid, sid, e, users), () => {});
   }
 }
 
@@ -568,9 +565,12 @@ export function degradePendingToUnconfirmed(
   write(key, [...existing.filter((e) => e.id !== sent.id), degraded]);
 }
 
-export const clearFailure = { error: undefined, code: undefined, autoRetryBlocked: undefined, terminalStop: undefined, dialog: undefined, dialogMachine: undefined, dialogSession: undefined };
-export const clearAutoCheck = { autoCheckStopped: undefined, autoCheckCount: undefined, nextAutoCheckAt: undefined };
-type FailureDetails = Pick<OutboxEntry, keyof typeof clearFailure>;
+export const clearFailure = {
+  error: undefined, code: undefined, autoRetryBlocked: undefined, terminalStop: undefined,
+  dialog: undefined, dialogMachine: undefined, dialogSession: undefined,
+  autoCheckStopped: undefined, autoCheckCount: undefined, nextAutoCheckAt: undefined,
+};
+type FailureDetails = Pick<OutboxEntry, "error" | "code" | "autoRetryBlocked" | "terminalStop" | "dialog" | "dialogMachine" | "dialogSession">;
 
 export function failureDetails(err: unknown): FailureDetails {
   const apiError = err instanceof ApiError ? err : undefined;
@@ -794,7 +794,7 @@ export function acceptOutgoing(key: string, id: string, acceptedAt = Date.now(),
     ? { queued: true as const, queuedScope: scope }
     : opts?.queued === false ? clearQueued : {};
   const accepted = <T extends { state?: string; acceptedAt?: number }>(e: T) => ({
-    ...e, ...clearFailure, ...clearAutoCheck, ...queuedPatch, state: "sent" as const,
+    ...e, ...clearFailure, ...queuedPatch, state: "sent" as const,
     acceptedAt: e.state === "sent" && opts?.queued === true ? (e.acceptedAt ?? acceptedAt) : acceptedAt,
     clearable: undefined, newId: undefined, inDoubt: undefined,
   });
@@ -1038,32 +1038,9 @@ export function outboxSession(mid: string, sid: string): Session | undefined {
     ?? st.assistant?.conversations?.find((s) => s.machine_id === mid && s.session_id === sid);
 }
 
-// A new send supplies the sender. Only a retry on a fresh page needs to load it.
+// A loaded sender registers itself so retries on the same page skip another dynamic import.
 let sender: typeof import("./outbox-ask").sendEntry | undefined;
-
-export async function deliver(mid: string, sid: string, e: OutboxEntry, flight: ReturnType<typeof beginMessageSend>,
-  send = sender, previous?: OutboxEntry, clearDraft?: string): Promise<boolean> {
-  const key = outboxKey(mid, sid);
-  try {
-    const sent = await inSendOrder(key, async () => {
-      if (!send) {
-        try {
-          send = (await import("./outbox-ask")).sendEntry;
-        } catch (err) {
-          flight.finish("failed");
-          if (list(key).includes(e)) update(key, e.id, { ...failedWith(err), newId: false });
-          return false;
-        }
-      }
-      sender = send;
-      return send(mid, sid, e, flight, previous, clearDraft);
-    });
-    // Release the send queue before checking a message already visible in the transcript.
-    return sent === "check" ? await readDelivery(mid, sid, e.id, false) !== "not_applied" : sent;
-  } finally {
-    flight.finish();
-  }
-}
+export function bindSender(send: typeof import("./outbox-ask").sendEntry) { sender = send; }
 
 /** One entry of a conversation's outbox, as it stands. */
 export function outboxEntry(mid: string, sid: string, id: string): OutboxEntry | undefined {
@@ -1133,14 +1110,6 @@ export const neverAnswered = (e: OutboxEntry): boolean => !e.inDoubt && !e.newId
 const awaitsReceipt = (e: OutboxEntry): boolean =>
   e.state === "failed" ? Boolean(e.inDoubt) || neverAnswered(e) : e.state === "sent" && Boolean(e.restored) && !e.wordsOnly && (!e.delivered || !e.queued);
 const asked = new Set<string>();
-
-export function confirmDelivery(mid: string, sid: string, id: string) {
-  const key = outboxKey(mid, sid);
-  receiptRefreshes.add(key);
-  wentInIds.add(id);
-  settleMessageEcho(mid, sid, id);
-  write(key, list(key).filter((e) => e.id !== id));
-}
 
 export function unconfirmedReceipt(key: string, entry: OutboxEntry, at: number, result: OutboxCheck, ok: boolean): OutboxCheck {
   if (entry.state === "sent") return "unknown";
@@ -1221,7 +1190,7 @@ export function retryCompactionWaiters(mid: string, sid: string): void {
   };
   if (!list(outboxKey(mid, sid)).some(waitsForCompaction)) return;
   if (!outboxSession(mid, sid)) return retry();
-  void loadDelayedWriteGuard().then(({ sessionHasStop }) => { if (!sessionHasStop(outboxSession(mid, sid))) retry(); });
+  void loadDelayedWriteGuard().then(({ sessionHasStop }) => { if (!sessionHasStop(outboxSession(mid, sid))) retry(); }, () => {});
 }
 
 export function retryOutbox(mid: string, sid: string, id: string, clearDraft?: string): Promise<boolean> {
@@ -1248,7 +1217,22 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0, session: outboxSession(mid, sid) });
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));
-  return { id: next.id, sent: deliver(mid, sid, next, flight, undefined, e, clearDraft) };
+  const sent = inSendOrder(key, async () => {
+    let send = sender;
+    if (!send) {
+      try {
+        send = (await import("./outbox-ask")).sendEntry;
+      } catch (err) {
+        flight.finish("failed");
+        if (list(key).includes(next)) update(key, next.id, { ...failedWith(err), newId: false });
+        return false;
+      }
+    }
+    return send(mid, sid, next, flight, e, clearDraft);
+  }).then(
+    (outcome) => outcome === "check" ? readDelivery(mid, sid, next.id, false).then((r) => r !== "not_applied") : outcome,
+  ).finally(() => flight.finish());
+  return { id: next.id, sent };
 }
 
 /** Drops one message from the conversation's outbox, and its copy kept for reloads; nothing is sent. A failed one is

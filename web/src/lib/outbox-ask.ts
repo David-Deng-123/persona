@@ -8,10 +8,10 @@ import { conversationDeleted } from "./conversation-deleted";
 import type { Seen } from "./echo";
 import { sessionCan, uuid } from "./format";
 import { chosenManager, noteConversation, otherManager } from "./manager-choice";
-import { beginMessageSend } from "./message-send";
+import { beginMessageSend, unknownWriteError } from "./message-send";
 import { apiOp } from "./ops";
 import {
-  clearFailure, deliver, doubtInChat, failedWith, failureText, forgetOutgoing, homes, keepFailed, lastUsers, list, noteWritten,
+  bindSender, checkOutbox, clearFailure, doubtInChat, failedWith, failureText, forgetOutgoing, homes, inSendOrder, keepFailed, lastUsers, list, noteWritten,
   outboxEntry, outboxKey, outboxSession, queueEvidenceScope, recoverEdgeAuthToDraft, relayNotice, update, wentInIds, write,
   type DeliveryReply, type OutboxImage, type OutboxEntry,
 } from "./outbox";
@@ -122,7 +122,7 @@ export async function sendEntry(mid: string, sid: string, e: OutboxEntry, flight
     return true;
   } catch (err) {
     if (flight.current() && flight.settled()) {
-      if (flight.isWithdrawn()) {
+      if (flight.snapshot().flight.withdrawn) {
         write(key, list(key).filter((x) => x.id !== e.id));
         forgetOutgoing(key, e.id);
       } else if (list(key).some((x) => x.id === e.id && x.state === "sending")) {
@@ -160,18 +160,14 @@ export async function sendEntry(mid: string, sid: string, e: OutboxEntry, flight
       return false;
     }
     if (!flight.current()) {
-      const retired = err instanceof DOMException && err.name === "AbortError"
-        ? new ApiError(502, "", { delivered: "unknown", retryable: false })
-        : err;
+      const retired = err instanceof DOMException && err.name === "AbortError" ? unknownWriteError() : err;
       if (list(key).includes(e)) keepFailed(mid, sid, e, retired);
       else doubtInChat(mid, sid, e.id);
       return false;
     }
     if (flight.hasReceipt()) flight.finish();
     else flight.finish("failed");
-    const outcome = err instanceof DOMException && err.name === "AbortError"
-      ? new ApiError(502, "", { delivered: "unknown", retryable: false })
-      : err;
+    const outcome = err instanceof DOMException && err.name === "AbortError" ? unknownWriteError() : err;
     // The try before had no answer, and this refusal is no word on it (docs/web/web.md "Bots kept to Orca").
     if (previous && !previous.newId && !previous.code && outcome instanceof ApiError && outcome.code === "bot_blocked") outcome.body.delivered = "unknown";
     update(key, e.id, failedWith(outcome));
@@ -180,6 +176,8 @@ export async function sendEntry(mid: string, sid: string, e: OutboxEntry, flight
     return "check";
   }
 }
+
+bindSender(sendEntry);
 
 /** What the chat showed last of its user messages, for a receipt check (outbox-receipts.ts). */
 export const usersShown = (mid: string, sid: string): Seen[] => lastUsers.get(outboxKey(mid, sid)) ?? [];
@@ -196,7 +194,10 @@ export function queueToSession(mid: string, sid: string, out: { text: string; im
   const flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0, session: outboxSession(mid, sid) });
   noteWritten(e.id, e.at);
   write(key, [...list(key), e]);
-  return { id: e.id, sent: deliver(mid, sid, e, flight, sendEntry) };
+  const sent = inSendOrder(key, () => sendEntry(mid, sid, e, flight))
+    .then((outcome) => outcome === "check" ? checkOutbox(mid, sid, e.id).then((r) => r !== "not_applied") : outcome)
+    .finally(() => flight.finish());
+  return { id: e.id, sent };
 }
 
 /** Shows an accepted Inbox turn until its manager confirms delivery. */

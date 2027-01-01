@@ -5,7 +5,7 @@ import { accountRestrictedError, errorObjectHasAccountRestriction, parseRetryAPI
 import { conversationDeleted } from "./conversation-deleted";
 import { sameMessage } from "./echo";
 import { activityOf } from "./format";
-import { currentSendScope, type beginMessageSend } from "./message-send";
+import { currentSendScope, unknownWriteError, type beginMessageSend } from "./message-send";
 import { acceptOutgoing, forgetOutgoing } from "./outbox";
 import { getSession } from "./store";
 import type { Session } from "./types";
@@ -151,15 +151,13 @@ export function retryGuardResult(
   lastError: unknown,
   entryOk = true,
 ): unknown {
-  if (isWriteBlockedByCompat() || !entryOk) {
-    return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
-  }
+  if (isWriteBlockedByCompat() || !entryOk) return unknownWriteError(lastError);
   const verdict = evaluateDelayedWrite(evidence, session, { allowCompletedTurn: false });
   if (verdict === "ok") return undefined;
   if (verdict === "retired" || verdict === "settled" || verdict === "queued") {
     return new DOMException(`Stopped retry (${verdict})`, "AbortError");
   }
-  return new ApiError(lastError instanceof ApiError ? lastError.status : 502, "", { delivered: "unknown", retryable: false });
+  return unknownWriteError(lastError);
 }
 
 /** Polls until a session's queued ultracode change finishes, stopping early on owner/manager/session/stop changes. */
@@ -221,41 +219,41 @@ export function decideUltracodeResume(args: {
 }
 
 /** Executes the post-wait ultracode decision and state updates for `ChatView`. */
-export function finishUltracodeWait(args: {
-  through: boolean;
-  mid: string;
-  sid: string;
-  id: string;
-  key: string;
-  held: ApiError;
-  flight: ReturnType<typeof beginMessageSend>;
-  stillMounted: () => boolean;
-  canSendOrResume: (s: Session) => boolean;
-  onQueued: () => void;
-  onDropPending: () => void;
-  onResend: () => void;
-  onFail: (error: ApiError) => void;
-}): void {
-  const latest = getSession(args.mid, args.sid);
-  const verdict = evaluateDelayedWrite(args.flight.snapshot(), latest, { allowCompletedTurn: true });
-  const mounted = args.stillMounted();
+export function finishUltracodeWait(
+  through: boolean,
+  mid: string,
+  sid: string,
+  id: string,
+  key: string,
+  held: ApiError,
+  flight: ReturnType<typeof beginMessageSend>,
+  stillMounted: () => boolean,
+  canSendOrResume: (s: Session) => boolean,
+  onQueued: () => void,
+  onDropPending: () => void,
+  onResend: () => void,
+  onFail: (error: ApiError) => void,
+): void {
+  const latest = getSession(mid, sid);
+  const verdict = evaluateDelayedWrite(flight.snapshot(), latest, { allowCompletedTurn: true });
+  const mounted = stillMounted();
   const decision = decideUltracodeResume({
-    through: args.through,
+    through,
     verdict,
     stillMounted: mounted,
-    sameOwner: args.flight.request.tokenOwner === credentialOwner(),
+    sameOwner: flight.request.tokenOwner === credentialOwner(),
     latest,
-    canSendOrResume: Boolean(latest && args.canSendOrResume(latest)),
-    held: args.held,
-    hasReceipt: args.flight.hasReceipt(),
+    canSendOrResume: Boolean(latest && canSendOrResume(latest)),
+    held,
+    hasReceipt: flight.hasReceipt(),
   });
   if (decision.action === "queued") {
-    acceptOutgoing(args.key, args.id, Date.now(), { queued: true });
-    if (mounted) args.onQueued();
+    acceptOutgoing(key, id, Date.now(), { queued: true });
+    if (mounted) onQueued();
     return;
   }
-  if (mounted) args.onDropPending();
-  if (decision.action === "settled" || decision.action === "resend") forgetOutgoing(args.key, args.id);
-  if (decision.action === "resend") args.onResend();
-  else if (decision.action === "fail") args.onFail(decision.error);
+  if (mounted) onDropPending();
+  if (decision.action === "settled" || decision.action === "resend") forgetOutgoing(key, id);
+  if (decision.action === "resend") onResend();
+  else if (decision.action === "fail") onFail(decision.error);
 }

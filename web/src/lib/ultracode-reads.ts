@@ -54,7 +54,7 @@ export function isUltracodeQueued(e: unknown): boolean {
  *  or when the originating login/manager changes. A turn may run long: the default waits up to half an hour. */
 export function ultracodeQueueDone(mid: string, sid: string, opts?: { minMs?: number; maxMs?: number; every?: number }): Promise<boolean> {
   const start = Date.now(), originScope = currentSendScope(), originToken = getToken(), initial = getSession(mid, sid);
-  return loadDelayedWriteGuard().then((m) => m.waitUltracodeQueue(mid, sid, originScope, originToken, initial, start, opts));
+  return loadDelayedWriteGuard().then((m) => m.waitUltracodeQueue(mid, sid, originScope, originToken, initial, start, opts), () => false);
 }
 
 /** The resume notice is up: it was on before the agent resumed, and nothing turned it back on yet. */

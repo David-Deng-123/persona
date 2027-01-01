@@ -1,7 +1,7 @@
 import { onConversationDeleted } from "./conversation-deleted";
 // Per-message transport feedback. It never changes session state, list ordering or counts.
 import { useSyncExternalStore } from "react";
-import { credentialOwner, getToken, onCredentialChange, sessionPath } from "./api";
+import { ApiError, credentialOwner, getToken, onCredentialChange, sessionPath } from "./api";
 import { BASE } from "./base";
 import type { WriteEvidenceSnapshot } from "./delayed-write-guard";
 import { activityOf } from "./format";
@@ -58,6 +58,9 @@ export function currentSendScope(): string {
 }
 /** Single lazy-load entry for delayed-write stop/receipt guards, reusing the on-demand receipt chunk. */
 export const loadDelayedWriteGuard = () => import("./outbox-receipts");
+/** Fail-closed uncertain-delivery outcome when a delayed write stops without a definitive refusal. */
+export const unknownWriteError = (err?: unknown) =>
+  new ApiError(err instanceof ApiError ? err.status : 502, "", { delivered: "unknown", retryable: false });
 function scopedObservation(k: string, owner = scope()) {
   const item = observed.get(k);
   return item?.scope === owner ? item : undefined;
@@ -120,10 +123,11 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
   reconcile(e, true); // the target must be subscribed before POST, including sends from another page
   const manager = managerHeaderFor(sessionPath(mid, sid));
   let pending = true;
-  const isCurrent = () => pending && owned(e) && getToken() === e.token;
+  const alive = () => owned(e) && getToken() === e.token;
+  const isCurrent = () => pending && alive();
   const snap = (requirePending: boolean): WriteEvidenceSnapshot => ({
     flight: e,
-    alive: requirePending ? isCurrent() : (owned(e) && getToken() === e.token),
+    alive: requirePending ? isCurrent() : alive(),
     obsDone: Boolean(scopedObservation(k, e.scope)?.done),
     end: () => end(e),
   });
@@ -135,14 +139,16 @@ export function beginMessageSend(mid: string, sid: string, id: string, text?: st
     settled: () => Boolean(e.tied),
     /** Another assistant or account was chosen while it was open: this page does not hear how it ends. Not one ended
      *  here (taken out of the queue). */
-    unheard: () => pending && !e.retired && (e.scope !== scope() || getToken() !== e.token),
+    unheard: () => pending && !e.retired && !alive(),
     queued: () => Boolean(e.queuedAccepted),
     accepted: () => Boolean(e.echoed || e.queuedAccepted),
     hasReceipt: () => Boolean(e.receipt),
-    isWithdrawn: () => Boolean(e.withdrawn),
     /** Recheck owner, manager generation, session, receipt and stop state immediately before any backoff retry. */
-    recheckRetry: async (lastError: unknown, session?: Session, entryOk = true): Promise<unknown> =>
-      (await loadDelayedWriteGuard()).retryGuardResult(snap(true), session ?? deps.getSession(mid, sid), lastError, entryOk),
+    recheckRetry: (lastError: unknown, session?: Session, entryOk = true): Promise<unknown> =>
+      loadDelayedWriteGuard().then(
+        (m) => m.retryGuardResult(snap(true), session ?? deps.getSession(mid, sid), lastError, entryOk),
+        () => unknownWriteError(lastError),
+      ),
     /** Captures owner, manager generation, receipt, and stop evidence for async wait rechecks. */
     snapshot: () => snap(false),
     request: { token: e.token, tokenOwner: credentialOwner(), isAuthContextCurrent: isCurrent, headers: manager ? { [MANAGER_HEADER]: manager, ...SEND_HEADERS } : SEND_HEADERS },
@@ -378,11 +384,8 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
     const over = Boolean(item.queued || item.withdrawn);
     observed.set(id, { scope: owner, mid, sid, seq: known ? Math.min(known.seq, item.seq) : item.seq, done: known?.done || over || assistant > item.seq,
       wentIn: item.withdrawn ? false : known?.wentIn || !item.queued || assistant > item.seq || undefined }); // undefined: queued, no work after it yet
-    if (item.withdrawn) {
-      const target = requests.get(id) ?? flights.get(id);
-      if (target && owned(target)) { target.withdrawn = true; target.stopped = true; }
-    }
-    settleMessageEcho(mid, sid, item.client_msg_id, over);
+    if (item.withdrawn) settleMessageWithdrawn(mid, sid, [item.client_msg_id]);
+    else settleMessageEcho(mid, sid, item.client_msg_id, over);
   }
   for (const known of observed.values()) if (known.scope === owner && known.mid === mid && known.sid === sid && assistant > known.seq) { known.done = true; known.wentIn ??= known.seq > 0; }
   while (observed.size > 256) observed.delete(observed.keys().next().value!);

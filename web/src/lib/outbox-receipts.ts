@@ -8,9 +8,10 @@ import { sessionHasStop } from "./delayed-write-guard";
 export { evaluateDelayedWrite, finishUltracodeWait, retryGuardResult, sessionHasStop, waitUltracodeQueue } from "./delayed-write-guard";
 import { isEcho, type Seen } from "./echo";
 import { activityOf, isUUID } from "./format";
+import { settleMessageEcho } from "./message-send";
 import { readPayloadImages } from "./payload-images";
 import { getSession, getState, onHubEvent, subscribe } from "./store";
-import { bindAutomaticReceiptChecks, checkOutbox, claimedLines, confirmDelivery, refreshOutboxTranscript, unconfirmedReceipt, clearAutoCheck, clearFailure, CLOCK_SLACK_MS, FAILED_RETENTION_MS, failureDetails, heldOnComputer, inDoubtReason, isFastSettleCommand, neverAnswered, outboxEntry, outboxKey, outboxSent, receiptRefreshes, retryOutboxEntry, update, type ClientOperation, type OutboxCheck, type OutboxEntry, type ReceiptGate } from "./outbox";
+import { bindAutomaticReceiptChecks, checkOutbox, claimedLines, list, refreshOutboxTranscript, unconfirmedReceipt, clearFailure, CLOCK_SLACK_MS, FAILED_RETENTION_MS, failureDetails, heldOnComputer, inDoubtReason, isFastSettleCommand, neverAnswered, outboxEntry, outboxKey, outboxSent, receiptRefreshes, retryOutboxEntry, update, wentInIds, write, type ClientOperation, type OutboxCheck, type OutboxEntry, type ReceiptGate } from "./outbox";
 import { usersShown } from "./outbox-ask";
 import { timeNs, timeOrNaN } from "./times";
 import { isKept, type KeptReply } from "./undelivered";
@@ -181,6 +182,16 @@ export async function hydrateRestoredImages(mid: string, sid: string, items: rea
       hydratingImages.delete(storageKey);
     }
   }
+}
+
+const clearAutoCheck = { autoCheckStopped: undefined, autoCheckCount: undefined, nextAutoCheckAt: undefined };
+
+function confirmDelivery(mid: string, sid: string, id: string) {
+  const key = outboxKey(mid, sid);
+  receiptRefreshes.add(key);
+  wentInIds.add(id);
+  settleMessageEcho(mid, sid, id);
+  write(key, list(key).filter((e) => e.id !== id));
 }
 
 /** Apply the receipt only to the original draft and credential owner. */
@@ -595,4 +606,11 @@ export async function takenAfter(mid: string, sid: string, e: Pick<OutboxEntry, 
     const other = timeNs(times[i]);
     return mine !== null && other !== null && other > mine;
   });
+}
+
+export async function syncTakenAfter(mid: string, sid: string, e: Pick<OutboxEntry, "id" | "at" | "takenAt">, users: Seen[]): Promise<void> {
+  const before = await takenAfter(mid, sid, e, users);
+  const key = outboxKey(mid, sid);
+  const now = list(key).find((x) => x.id === e.id);
+  if (now?.delivered && before && (now.before ?? []).join() !== before.join()) update(key, e.id, { before });
 }
