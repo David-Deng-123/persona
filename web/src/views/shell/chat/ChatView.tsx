@@ -238,6 +238,7 @@ import { ApprovalHostChat, ChatContext, collaborationRolesEnabled, LiveClockCont
 import { addFreshWords, resetFreshWords } from "../../chat/fresh-words";
 import { activeBackgroundCommands, backgroundCount, backgroundLine, backgroundWaitLine, heldBackgroundCommands, workflowAgentFor, workflowCalls, workflowCallsKey } from "../../../lib/workflow-reads";
 import { backgroundTurn, waitingOnSubagents } from "../../../lib/background-work";
+import { isCompactablePassiveBackgroundWait } from "../../../lib/session-insights";
 import { doneOverviewSubagentsAsk, doneSubagentLink, doneSubagentPanelAsk, splitSubagentLink, useOverviewSubagentsAsk, useSubagentLink, useSubagentPanelAsk } from "../../../lib/subagent-link";
 import { childCall, childCardKey, childOfCall, childPlaces, childRefOfCall, exchangeStarts, placeChildren, type ChildPlace } from "../../../lib/child-cards";
 import { useChildRow, useChildSessions } from "../../../lib/use-child-sessions";
@@ -6282,7 +6283,26 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   const compactBlocked = isAssistant
     ? Boolean(gate.blocked || readOnlySession || archivedHere || session?.archived || session?.unlisted || !sessionCan(session, "send"))
     : agentCompactBlocked;
-  const compactBusy = Boolean(working || outgoing > 0);
+  const compactLaunching = Boolean(launching) && !tr.items.length && !tr.streaming;
+  const compactQueueHandoff = Boolean(
+    hasQueue ||
+    unverifiedRestored.length > 0 ||
+    pending.some((p) => !p.removing) ||
+    session?.pending_input,
+  );
+  const compactForegroundBusy = Boolean(
+    streaming ||
+    outgoing > 0 ||
+    awaiting ||
+    foregroundWorkPending ||
+    compactLaunching ||
+    compactQueueHandoff ||
+    subagents?.some((a) => a.running),
+  );
+  const compactBusy = Boolean(
+    compactForegroundBusy ||
+    (working && !isCompactablePassiveBackgroundWait(session, isAssistant)),
+  );
   const showComposerControls = !readOnlySession && !readOnlyContinue && !childReadOnly;
   // Move the same controls out of the hidden editor, not the draft or the queue. Respect More, hidden and bottom-bar placements.
   const foldedSettings = session?.agent === "claude" || session?.agent === "codex";
