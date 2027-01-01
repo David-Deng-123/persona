@@ -1224,16 +1224,7 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 		if o.Key == settings.UIPlacementsUsageKey {
 			return s.layoutSetting().GetUsage(ctx, value)
 		}
-		// The large layout and launcher catalogs accept an optional exact
-		// selector in value; absent value keeps the full read. The same read-only
-		// authorization and byte paging apply to both.
-		if o.Key == settings.UIPlacementsKey {
-			return s.layoutSetting().GetScoped(ctx, value)
-		}
-		if o.Key == models.DiscoveredOptInKey {
-			return s.models().GetDiscoveredOptInSettingScoped(ctx, value)
-		}
-		return o.get(ctx)
+		return o.get(assistantwire.WithPersonaSettingsGetInput(ctx, value))
 	}
 	change, err := s.prepareOwnSettingAction(ctx, o, action, value)
 	if err != nil {

@@ -135,8 +135,14 @@ func layoutEnvelope(p *layoutProjection) map[string]any {
 	}
 }
 
-// Get returns the complete, unfiltered layout catalog.
+// Get returns the catalog, narrowed when the assistant root attached a get
+// selector through the shared settings input context.
 func (s Setting) Get(ctx context.Context) (string, error) {
+	return s.GetScoped(ctx, w.PersonaSettingsGetInput(ctx))
+}
+
+// getFull marshals the complete, unfiltered catalog.
+func (s Setting) getFull(ctx context.Context) (string, error) {
 	projection, err := s.projectLayout(ctx)
 	if err != nil {
 		return "", err
@@ -193,7 +199,7 @@ func (s Setting) GetScoped(ctx context.Context, raw json.RawMessage) (string, er
 		return "", err
 	}
 	if !filtered {
-		return s.Get(ctx)
+		return s.getFull(ctx)
 	}
 	projection, err := s.projectLayout(ctx)
 	if err != nil {

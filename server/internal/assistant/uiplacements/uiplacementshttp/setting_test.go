@@ -378,6 +378,11 @@ func TestLayoutSettingGetScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetScoped target: %v", err)
 	}
+	// The registered get entry receives the selector through the settings input context.
+	viaCtx, err := s.Get(w.WithPersonaSettingsGetInput(ctx, json.RawMessage(headerTarget)))
+	if err != nil || viaCtx != scoped {
+		t.Fatalf("Get through input context err=%v same=%v", err, viaCtx == scoped)
+	}
 	if len(scoped) >= len(full) {
 		t.Fatalf("scoped read %d bytes must be smaller than full %d", len(scoped), len(full))
 	}

@@ -224,6 +224,13 @@ func TestDiscoveredOptInSettingGetScoped(t *testing.T) {
 		t.Fatalf("scoped %d bytes must be smaller than full %d", len(scoped), len(full))
 	}
 	t.Logf("discovered bytes full=%d scoped=%d", len(full), len(scoped))
+
+	// The registered get entry receives the selector through the settings input context.
+	viaCtx, err := c.GetDiscoveredOptInSetting(assistantwire.WithPersonaSettingsGetInput(ctx,
+		json.RawMessage(`{"machine":"Workstation A","launcher":"custom-wrap"}`)))
+	if err != nil || viaCtx != scoped {
+		t.Fatalf("GetDiscoveredOptInSetting through input context err=%v same=%v", err, viaCtx == scoped)
+	}
 	var view discoveredSettingGetView
 	if err := json.Unmarshal([]byte(scoped), &view); err != nil {
 		t.Fatal(err)

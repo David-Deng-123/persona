@@ -116,6 +116,11 @@ type discoveredSettingGetView struct {
 
 // GetDiscoveredOptInSetting implements persona_settings get for execution.discovered_opt_in.
 func (c *Component) GetDiscoveredOptInSetting(ctx context.Context) (string, error) {
+	return c.GetDiscoveredOptInSettingScoped(ctx, assistantwire.PersonaSettingsGetInput(ctx))
+}
+
+// discoveredOptInSettingJSON marshals the complete read view.
+func (c *Component) discoveredOptInSettingJSON(ctx context.Context) (string, error) {
 	out := c.discoveredOptInGetView(ctx)
 	raw, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
@@ -192,7 +197,7 @@ var errDiscoveredOptInSelector = errors.New(`use get with value {"machine":...,"
 func (c *Component) GetDiscoveredOptInSettingScoped(ctx context.Context, raw json.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return c.GetDiscoveredOptInSetting(ctx)
+		return c.discoveredOptInSettingJSON(ctx)
 	}
 	var sel discoveredOptInGetSelector
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
