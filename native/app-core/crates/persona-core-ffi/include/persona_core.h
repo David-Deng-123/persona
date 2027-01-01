@@ -86,6 +86,9 @@ PersonaCoreBytes persona_core_project_triage(const uint8_t *input, size_t length
 // Projects sidebar_chats::Input off the UI thread into {directions, pinned, groups, waiting, recent}.
 // A successful empty sidebar has five empty arrays. Not exported by Android Release.
 PersonaCoreBytes persona_core_project_sidebar_chats(const uint8_t *input, size_t length);
+// Projects {items} for one settled background round into {folds, lock?, marked?} off the UI thread.
+// A failed call is not permission to fold. Not exported by Android Release.
+PersonaCoreBytes persona_core_project_background_fold(const uint8_t *input, size_t length);
 // Searches a session_search::Input off the UI thread. Returns an ordered JSON array of
 // {machine_id, session_id, score}, including [] for no hits. Not exported by Android Release.
 PersonaCoreBytes persona_core_project_session_search(const uint8_t *input, size_t length);
@@ -108,6 +111,11 @@ PersonaCoreBytes persona_core_project_side_fold(const uint8_t *input, size_t len
 // Projects a card_actions::Input off the UI thread. No card returns {}, not an empty buffer.
 // Does not execute any action. Not exported by Android Release.
 PersonaCoreBytes persona_core_project_card_actions(const uint8_t *input, size_t length);
+// Display only, never model selection. JSON operation: display {id} -> {name,context},
+// same {picked,answered} -> boolean, compact {input} -> string (including ""). No Android Release export.
+PersonaCoreBytes persona_core_project_model_names(const uint8_t *input, size_t length);
+// JSON {name} -> {kind,color}. A null color inherits its surroundings. No Android Release export.
+PersonaCoreBytes persona_core_project_file_kinds(const uint8_t *input, size_t length);
 // Applies one question-answer operation (answer::Input) and returns the complete Transition JSON. An operation that
 // cannot produce a transition (invalid page, out-of-range option) returns an empty buffer.
 PersonaCoreBytes persona_core_project_answer(const uint8_t *input, size_t length);
