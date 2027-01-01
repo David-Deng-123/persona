@@ -26,7 +26,7 @@ WATCH = "22222222-2222-2222-2222-222222222222"
 NEW = "33333333-3333-3333-3333-333333333333"
 
 # The fakes read their world from $FAKE/state.json and append every call to $FAKE/calls.
-FAKE_XCRUN = textwrap.dedent('''\
+FAKE_XCRUN = fake_exe.PYTHON + textwrap.dedent('''\
     import json, os, signal, sys
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("xcrun " + " ".join(sys.argv[1:]) + "\\n")
@@ -77,7 +77,7 @@ FAKE_XCRUN = textwrap.dedent('''\
         sys.exit(st.get("bootstatus_rc", 0 if dev(a[1])["state"] == "Booted" else 1))
     else: sys.exit("unexpected simctl " + " ".join(a))
     ''')
-FAKE_SIMSLIM = textwrap.dedent('''\
+FAKE_SIMSLIM = fake_exe.PYTHON + textwrap.dedent('''\
     import json, os, sys
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("simslim " + " ".join(sys.argv[1:]) + "\\n")
@@ -94,7 +94,7 @@ FAKE_SIMSLIM = textwrap.dedent('''\
     ''')
 
 
-FAKE_SAMPLE = textwrap.dedent('''\
+FAKE_SAMPLE = fake_exe.PYTHON + textwrap.dedent('''\
     import json, os, signal, sys, time
     d = os.environ["FAKE"]; st = json.load(open(d + "/state.json"))
     open(d + "/calls", "a").write("sample " + " ".join(sys.argv[1:]) + "\\n")
@@ -123,10 +123,10 @@ FAKE_SAMPLE = textwrap.dedent('''\
 def write_fake(path, body):
     # Skip site-packages scanning and bytecode writes on POSIX so parallel CI load
     # cannot starve fake xcrun/sample startup during short diagnostic windows.
-    header = fake_exe.PYTHON
-    if os.name == "posix" and sys.executable and not any(ch.isspace() for ch in sys.executable):
-        header = fake_exe.PYTHON.rstrip("\n") + " -BS\n"
-    return fake_exe.write(path, header + body)
+    if (os.name == "posix" and sys.executable and not any(ch.isspace() for ch in sys.executable)
+            and body.startswith(fake_exe.PYTHON)):
+        body = fake_exe.PYTHON.rstrip("\n") + " -BS\n" + body[len(fake_exe.PYTHON):]
+    return fake_exe.write(path, body)
 
 
 class SimBootTests(unittest.TestCase):
