@@ -1092,12 +1092,62 @@ printf 'catalog placeholders preserved in all languages\n'
             stalled.write_text(
                 '#!/bin/sh\n'
                 'curl -fsSL "$PERSONA_DL/SHA256SUMS" -o /dev/null\n'
-                'echo "installer stdout progress"\n'
-                'echo "installer stderr progress" >&2\n'
-                'sleep 5\n'
+                'printf "installer stdout progress\\n"\n'
+                'printf "installer stderr progress\\n" >&2\n'
+                'exec sleep 60\n'
             )
-            with self.assertRaises(subprocess.TimeoutExpired) as ctx:
-                self.run_install(home, script=stalled, timeout=0.5)
+
+            def run_and_timeout_after_output(cmd, *, env, capture_output, text, timeout):
+                # Synchronize on the real HTTP request and output lines before starting the short
+                # timeout so runner startup/scheduling stalls cannot race with the assertions.
+                with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    out_fd = proc.stdout.fileno()
+                    err_fd = proc.stderr.fileno()
+                    out_buf = bytearray()
+                    err_buf = bytearray()
+                    open_fds = [out_fd, err_fd]
+                    deadline = time.monotonic() + timeout
+                    while (b'installer stdout progress\n' not in out_buf
+                           or b'installer stderr progress\n' not in err_buf):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            proc.kill()
+                            tail_out, tail_err = proc.communicate()
+                            self.fail(
+                                f'stalled fixture did not emit expected output within {timeout}s: '
+                                f'stdout={bytes(out_buf) + tail_out!r} stderr={bytes(err_buf) + tail_err!r}'
+                            )
+                        if not open_fds:
+                            code = proc.wait(timeout=remaining)
+                            self.fail(
+                                f'stalled fixture exited early ({code}): '
+                                f'stdout={bytes(out_buf)!r} stderr={bytes(err_buf)!r}'
+                            )
+                        ready, _, _ = select.select(open_fds, [], [], min(remaining, 0.2))
+                        for fd in ready:
+                            chunk = os.read(fd, 4096)
+                            if not chunk:
+                                open_fds.remove(fd)
+                            elif fd == out_fd:
+                                out_buf.extend(chunk)
+                            else:
+                                err_buf.extend(chunk)
+                    try:
+                        proc.communicate(timeout=0.05)
+                    except subprocess.TimeoutExpired as exc:
+                        proc.kill()
+                        tail_out, tail_err = proc.communicate()
+                        raise subprocess.TimeoutExpired(
+                            cmd,
+                            0.05,
+                            output=bytes(out_buf) + (exc.output or b'') + (tail_out or b''),
+                            stderr=bytes(err_buf) + (exc.stderr or b'') + (tail_err or b''),
+                        ) from None
+                    self.fail('stalled fixture exited instead of timing out')
+
+            with patch.object(subprocess, 'run', side_effect=run_and_timeout_after_output):
+                with self.assertRaises(subprocess.TimeoutExpired) as ctx:
+                    self.run_install(home, script=stalled)
             message = str(ctx.exception)
             self.assertIn('GET /SHA256SUMS -> 200', message)
             self.assertIn('installer stdout progress', message)
