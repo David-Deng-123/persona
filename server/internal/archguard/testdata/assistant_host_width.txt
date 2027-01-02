@@ -70,7 +70,7 @@ tonecards             8    # embeds nothing
 infotag               7    # embeds platform.Base, platform.SessionLookup
 managedworkspace      7    # embeds platform.Base
 missingreply          7    # embeds platform.Base, platform.SessionLookup
-spaceborrow           7    # embeds nothing
+spaceborrow           0    # embeds platform.Base
 spacereview           7    # embeds nothing
 skillimport           7    # embeds platform.Base
 entries               7    # embeds nothing

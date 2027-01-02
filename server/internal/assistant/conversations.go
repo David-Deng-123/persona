@@ -1247,35 +1247,33 @@ func (s *Service) confirmCrossSpaceMutation(ctx context.Context, self string, ta
 	return s.confirmOutboundOrErr(ctx, "", self, target.MachineID, target.SessionID, tool, text, summary, args, nothing)
 }
 
-// borrowHost is spaceborrow's Host: a private space's one-time, read-only borrow by the owner's own main turn (#29609).
-type borrowHost struct{ s *Service }          // a named field: an embedded *Service makes the compiler write a wrapper per Service method
-func (s *Service) borrow() spaceborrow.Borrow { return spaceborrow.New(borrowHost{s}) }
-func (h borrowHost) Call(ctx context.Context, device, method string, params, out any) error {
-	return h.s.Call(ctx, device, method, params, out)
-}
-func (h borrowHost) Lang(ctx context.Context) i18n.Lang { return h.s.Lang(ctx) }
-func (h borrowHost) Enabled(ctx context.Context) bool {
-	return *cmp.Or(h.s.settings(ctx).CrossSpaceBorrow, new(false))
-}
-func (h borrowHost) MainCaller(ctx context.Context, self string) (string, bool) {
-	cfg := h.s.settings(ctx)
-	_, aside := ctx.Value(asideCallerKey{}).(asideCallerRef)
-	if self == "" || self != cfg.Main || aside || toolSetOf(ctx) != "" || interactionOrigin(ctx) == conversationhistory.OriginInbox || isOutwardReader(ctx) {
-		return "", false
-	}
-	machine := h.s.directionMachine(ctx, cfg, self)
-	_, guest, err := h.s.guestOf(ctx, machine, self)
-	return machine, machine != "" && err == nil && !guest
-}
-func (h borrowHost) Isolated(ctx context.Context, space string) bool {
-	return h.s.trackPolicy(ctx, space).DeniesMainRead()
-}
-func (h borrowHost) Conversations(ctx context.Context, space string) []proto.Session {
-	list, _ := h.s.conversations(ctx, false, space)
-	return list
-}
-func (h borrowHost) Ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
-	return h.s.Ask(withCard(ctx, cardSecretForm), ix)
+// borrow wires spaceborrow: a private space's one-time, read-only borrow by the owner's own main turn (#29609).
+func (s *Service) borrow() spaceborrow.Borrow {
+	return spaceborrow.New(s,
+		spaceborrow.WithPolicy(
+			func(ctx context.Context) bool { return *cmp.Or(s.settings(ctx).CrossSpaceBorrow, new(false)) },
+			func(ctx context.Context, self string) (string, bool) {
+				cfg := s.settings(ctx)
+				_, aside := ctx.Value(asideCallerKey{}).(asideCallerRef)
+				if self == "" || self != cfg.Main || aside || toolSetOf(ctx) != "" || interactionOrigin(ctx) == conversationhistory.OriginInbox || isOutwardReader(ctx) {
+					return "", false
+				}
+				machine := s.directionMachine(ctx, cfg, self)
+				_, guest, err := s.guestOf(ctx, machine, self)
+				return machine, machine != "" && err == nil && !guest
+			},
+			func(ctx context.Context, space string) bool { return s.trackPolicy(ctx, space).DeniesMainRead() },
+		),
+		spaceborrow.WithSpaceAccess(
+			func(ctx context.Context, space string) []proto.Session {
+				list, _ := s.conversations(ctx, false, space)
+				return list
+			},
+			func(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
+				return s.Ask(withCard(ctx, cardSecretForm), ix)
+			},
+		),
+	)
 }
 func (s *Service) accessibleConversation(ctx context.Context, self, id string) (proto.Session, error) {
 	return s.accessibleConversationOnMachine(ctx, "", self, id)

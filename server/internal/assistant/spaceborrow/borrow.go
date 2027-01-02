@@ -24,11 +24,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -61,41 +63,150 @@ var (
 	// ErrKBBorrow is a shared knowledge base write in a turn that holds a borrow.
 	ErrKBBorrow = errors.New("this turn holds a one-time read of a private space: nothing is written to the shared knowledge base " +
 		"until the user's next message. Nothing was saved")
-	spaceRe = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	errHostCallUnavailable = errors.New("spaceborrow host call unavailable")
+	errAskUnavailable      = errors.New("spaceborrow confirmation prompt unavailable")
+	spaceRe                = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
-// Host is what borrowing takes from the rest of the assistant. The root's adapter (conversations.go) implements it.
+// Host is what borrowing takes from the rest of the assistant beyond its construction-time collaborators: the
+// platform's base (device calls and owner language). The root *Service satisfies it directly.
 type Host interface {
-	// Call asks a computer (platform.Base.Call).
-	Call(ctx context.Context, device, method string, params, out any) error
-	// Lang is the owner's language, for the card.
-	Lang(ctx context.Context) i18n.Lang
-	// Enabled is assistant.cross_space_borrow_enabled: false unless the owner turned it on.
-	Enabled(ctx context.Context) bool
-	// MainCaller is the computer that holds conversation self when self is the main conversation called from its own
-	// turn: not through a side conversation, the Inbox, a narrowed tool set (a supervision round), an outward reader or
-	// a guest. ok is false for every other caller.
-	MainCaller(ctx context.Context, self string) (machine string, ok bool)
-	// Isolated says whether space keeps its conversations from the main conversation (its track's DenyMainRead).
-	Isolated(ctx context.Context, space string) bool
-	// Conversations are space's own conversations.
-	Conversations(ctx context.Context, space string) []proto.Session
-	// Ask shows the owner card ix and waits for its answer.
-	Ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, error)
+	platform.Base
 }
 
-// Borrow is borrowing on its Host. The zero Borrow has no Host and is never used.
+// Option configures explicit construction-time collaborators on a Borrow.
+type Option func(*Borrow)
+
+// WithPolicy wires the privacy-boundary policy collaborators for borrowing:
+//   - enabled: assistant.cross_space_borrow_enabled; unwired or nil fails closed to false;
+//   - mainCaller: computer holding conversation self when called from the owner's own live main turn; unwired or nil
+//     fails closed to ("", false);
+//   - isolated: whether space denies reads from the main conversation (track DenyMainRead); unwired or nil fails closed
+//     to false.
+func WithPolicy(
+	enabled func(ctx context.Context) bool,
+	mainCaller func(ctx context.Context, self string) (machine string, ok bool),
+	isolated func(ctx context.Context, space string) bool,
+) Option {
+	return func(b *Borrow) {
+		b.enabledFn = enabled
+		b.mainCallerFn = mainCaller
+		b.isolatedFn = isolated
+	}
+}
+
+// WithSpaceAccess wires the space-listing and phone-confirmation collaborators for borrowing:
+//   - conversations: space's own conversations; unwired or nil returns nil;
+//   - ask: shows the owner confirmation card ix and waits for its answer; unwired or nil fails closed with a non-nil
+//     error and never approves a borrow.
+func WithSpaceAccess(
+	conversations func(ctx context.Context, space string) []proto.Session,
+	ask func(ctx context.Context, ix proto.Interaction) (proto.Resolution, error),
+) Option {
+	return func(b *Borrow) {
+		b.conversationsFn = conversations
+		b.askFn = ask
+	}
+}
+
+// Borrow is borrowing on its Host. The zero Borrow has no Host or collaborators and fails closed without panicking.
 type Borrow struct {
 	host Host
 	now  func() time.Time
+
+	enabledFn       func(ctx context.Context) bool
+	mainCallerFn    func(ctx context.Context, self string) (machine string, ok bool)
+	isolatedFn      func(ctx context.Context, space string) bool
+	conversationsFn func(ctx context.Context, space string) []proto.Session
+	askFn           func(ctx context.Context, ix proto.Interaction) (proto.Resolution, error)
 }
 
-// New is borrowing on h.
-func New(h Host) Borrow { return Borrow{host: h, now: time.Now} }
+// New is borrowing on h with optional construction-time collaborators. Omitted or nil collaborators and nil/typed-nil
+// Host values fail closed without panicking.
+func New(h Host, opts ...Option) Borrow {
+	if isNilValue(h) {
+		h = nil
+	}
+	b := Borrow{host: h, now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&b)
+		}
+	}
+	return b
+}
 
-// Args is withArgs with the Host's switch: tools with borrow_space added to conversation_read while borrowing is on.
+func (b Borrow) call(ctx context.Context, device, method string, params, out any) error {
+	if isNilValue(b.host) {
+		return errHostCallUnavailable
+	}
+	return b.host.Call(ctx, device, method, params, out)
+}
+
+func (b Borrow) lang(ctx context.Context) i18n.Lang {
+	if isNilValue(b.host) {
+		return i18n.Default
+	}
+	return b.host.Lang(ctx)
+}
+
+func (b Borrow) currentTime() time.Time {
+	if b.now == nil {
+		return time.Now()
+	}
+	return b.now()
+}
+
+func (b Borrow) enabled(ctx context.Context) bool {
+	if b.enabledFn == nil {
+		return false
+	}
+	return b.enabledFn(ctx)
+}
+
+func (b Borrow) mainCaller(ctx context.Context, self string) (string, bool) {
+	if b.mainCallerFn == nil {
+		return "", false
+	}
+	return b.mainCallerFn(ctx, self)
+}
+
+func (b Borrow) isolated(ctx context.Context, space string) bool {
+	if b.isolatedFn == nil {
+		return false
+	}
+	return b.isolatedFn(ctx, space)
+}
+
+func (b Borrow) conversations(ctx context.Context, space string) []proto.Session {
+	if b.conversationsFn == nil {
+		return nil
+	}
+	return b.conversationsFn(ctx, space)
+}
+
+func (b Borrow) ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
+	if b.askFn == nil {
+		return proto.Resolution{}, errAskUnavailable
+	}
+	return b.askFn(ctx, ix)
+}
+
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// Args is withArgs with the configured switch: tools with borrow_space added to conversation_read while borrowing is on.
 func (b Borrow) Args(ctx context.Context, tools []proto.Tool) []proto.Tool {
-	return withArgs(tools, b.host.Enabled(ctx))
+	return withArgs(tools, b.enabled(ctx))
 }
 
 type readArgs struct {
@@ -122,11 +233,11 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 	if space != "" && (a.Segment != "" || a.Query != "") {
 		return "", true, errors.New("borrow_space only supports recent turns, without segment or query")
 	}
-	if space == "" || !spaceRe.MatchString(space) || !b.host.Enabled(ctx) {
+	if space == "" || !spaceRe.MatchString(space) || !b.enabled(ctx) {
 		return "", false, nil
 	}
-	machine, ok := b.host.MainCaller(ctx, self)
-	if !ok || !b.host.Isolated(ctx, space) {
+	machine, ok := b.mainCaller(ctx, self)
+	if !ok || !b.isolated(ctx, space) {
 		return "", false, nil
 	}
 	start, ok := b.ownerTurn(ctx, machine, self)
@@ -141,24 +252,24 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 	if !b.confirm(ctx, machine, self, space, id, turns) {
 		return "", true, ErrDeclined
 	}
-	if !b.host.Enabled(ctx) { // turned off while the card waited
+	if !b.enabled(ctx) { // turned off while the card waited
 		return "", true, ErrDeclined
 	}
-	c, ok := pick(b.host.Conversations(ctx, space), space, id)
+	c, ok := pick(b.conversations(ctx, space), space, id)
 	if !ok {
 		return "", true, ErrNotFound
 	}
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
-	if err := b.host.Call(ctx, c.MachineID, assistantwire.DeviceSessionItems,
+	if err := b.call(ctx, c.MachineID, assistantwire.DeviceSessionItems,
 		map[string]any{"session_id": c.SessionID, "turns": turns}, &res); err != nil {
 		return "", true, errors.New("that space's conversation could not be read: nothing was read")
 	}
 	head := conversationTitle(c) + " " + c.SessionID
 	body := textfmt.FormatTranscriptRead(head, res.Items, a.IncludeTools, a.MaxBytes, textfmt.TranscriptOffset(a.Offset), a.Mode, nil, nil)
 	ref := newID()
-	book.add(record{id: ref, session: self, machine: machine, space: space, start: start.Seq, at: b.now()})
+	book.add(record{id: ref, session: self, machine: machine, space: space, start: start.Seq, at: b.currentTime()})
 	return Envelope(ref, space, turns, body), true, nil
 }
 
@@ -180,20 +291,20 @@ func Envelope(id, space string, turns int, body string) string {
 // confirm asks the phone with a fresh card: no cached approval, no "always allow". Only the owner's own valid
 // approval lets the borrow go on.
 func (b Borrow) confirm(ctx context.Context, machine, self, space, id string, turns int) bool {
-	l := b.host.Lang(ctx)
+	l := b.lang(ctx)
 	scope := i18n.T(l, "assistant-health.borrow_scope_recent", i18n.Args{"turns": turns})
 	if id != "" {
 		scope = i18n.T(l, "assistant-health.borrow_scope_chosen", i18n.Args{"turns": turns})
 	}
 	input, _ := json.Marshal(map[string]any{Arg: space, "id": id, "turns": turns, "read_only": true})
-	now := b.now().UTC()
+	now := b.currentTime().UTC()
 	ix := proto.Interaction{ID: "ix_" + newID(), MachineID: machine, SessionID: self, Kind: proto.IxPermission,
 		ToolName: tool, ToolInput: input, SessionTitle: "Persona", OwnerProposal: true,
 		Summary:   i18n.T(l, "assistant-health.borrow_card", i18n.Args{"space": space, "scope": scope}),
 		Reason:    "only_owner_knows: a one-time, read-only read of a private space from the main conversation",
 		CreatedAt: now, ExpiresAt: now.Add(cardTTL)}
-	r, err := b.host.Ask(ctx, ix)
-	return err == nil && cardpolicy.ValidInternalAnswer(ix, r, b.now())
+	r, err := b.ask(ctx, ix)
+	return err == nil && cardpolicy.ValidInternalAnswer(ix, r, b.currentTime())
 }
 
 // ownerTurn is the owner's message that started conversation self's current turn, read from its last turn; ok is false
@@ -215,7 +326,7 @@ func (b Borrow) lastTurn(ctx context.Context, machine, self string) ([]proto.Ite
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
-	err := b.host.Call(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": self, "turns": 1}, &res)
+	err := b.call(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": self, "turns": 1}, &res)
 	return res.Items, err
 }
 

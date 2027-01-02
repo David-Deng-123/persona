@@ -79,7 +79,7 @@ func (s *Service) mcpCatalog(ctx context.Context, assistant bool) ([]proto.Tool,
 	} else {
 		tools = append(tools, s.Tools(ctx)...)
 		tools = append(tools, assistantOnly...)
-		tools = s.borrow().Args(ctx, tools) // conversation_read's borrow_space, while it is on (spaceborrow; the switch is borrowHost.Enabled)
+		tools = s.borrow().Args(ctx, tools) // conversation_read's borrow_space, while it is on (spaceborrow)
 		if s.externalRunSupervisionEnabled(ctx) {
 			tools = withClubAgentTodoArgs(tools) // todo_id / todo_title on club_agent_start and club_agent_send (club_agent_runs.go)
 		}

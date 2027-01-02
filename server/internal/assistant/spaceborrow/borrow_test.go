@@ -9,13 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// fakeHost is a Host over fixed answers that counts every card and every read it is asked for.
+// fakeHost is a test fixture over platformtest.FakeBase that counts every card and every read it is asked for.
 type fakeHost struct {
+	*platformtest.FakeBase
 	mu        sync.Mutex
 	enabled   bool
 	main      bool // MainCaller's answer
@@ -31,49 +33,33 @@ type fakeHost struct {
 	offAfterAsk bool
 }
 
-func (h *fakeHost) Call(_ context.Context, device, method string, params, out any) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if method != assistantwire.DeviceSessionItems {
-		return errors.New("unexpected method " + method)
-	}
-	p := params.(map[string]any)
-	h.reads = append(h.reads, p)
-	id := p["session_id"].(string)
-	if err := h.readErr[id]; err != nil {
-		return err
-	}
-	raw, _ := json.Marshal(map[string]any{"items": h.items[id]})
-	return json.Unmarshal(raw, out)
-}
-
-func (h *fakeHost) Lang(context.Context) i18n.Lang { return i18n.En }
-
-func (h *fakeHost) Enabled(context.Context) bool {
+func (h *fakeHost) enabledFn(context.Context) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.enabled
 }
 
-func (h *fakeHost) MainCaller(_ context.Context, self string) (string, bool) {
-	if !h.main || self != "main" {
-		return "", false
+func (h *fakeHost) mainCallerFn(main string) func(context.Context, string) (string, bool) {
+	return func(_ context.Context, self string) (string, bool) {
+		if !h.main || self != main {
+			return "", false
+		}
+		return "mac", true
 	}
-	return "mac", true
 }
 
-func (h *fakeHost) Isolated(_ context.Context, space string) bool {
+func (h *fakeHost) isolatedFn(_ context.Context, space string) bool {
 	return h.isolated && space == "health"
 }
 
-func (h *fakeHost) Conversations(context.Context, string) []proto.Session {
+func (h *fakeHost) conversationsFn(context.Context, string) []proto.Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.listCalls++
 	return h.convs
 }
 
-func (h *fakeHost) Ask(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+func (h *fakeHost) askFn(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
 	h.mu.Lock()
 	h.cards = append(h.cards, ix)
 	if h.offAfterAsk {
@@ -95,7 +81,9 @@ const secretWord = "hypertension-reading-162"
 // test uses its own, as the ledger is the process's.
 func newHost(t *testing.T, main string) (*fakeHost, Borrow) {
 	t.Helper()
-	h := &fakeHost{enabled: true, main: true, isolated: true, readErr: map[string]error{},
+	base := platformtest.NewBase(t)
+	base.SetHello(assistantwire.Hello{Locale: string(i18n.En)})
+	h := &fakeHost{FakeBase: base, enabled: true, main: true, isolated: true, readErr: map[string]error{},
 		items: map[string][]proto.Item{
 			main: {{Seq: 40, Role: "user", Kind: proto.KindText, Text: "what did I note about my blood pressure?"}},
 			"health-1": {
@@ -108,28 +96,25 @@ func newHost(t *testing.T, main string) (*fakeHost, Borrow) {
 			{MachineID: "mac", SessionID: "health-0", Title: "Older", Assistant: true, Space: "health", UpdatedAt: time.Unix(100, 0)},
 			{MachineID: "mac", SessionID: "other-1", Title: "Main topic", Assistant: true, UpdatedAt: time.Unix(300, 0)},
 		}}
-	b := New(h)
-	b = b.withSelf(main)
+	base.HandleCalls(func(_ context.Context, _, method string, params any) (any, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if method != assistantwire.DeviceSessionItems {
+			return nil, errors.New("unexpected method " + method)
+		}
+		p := params.(map[string]any)
+		h.reads = append(h.reads, p)
+		id := p["session_id"].(string)
+		if err := h.readErr[id]; err != nil {
+			return nil, err
+		}
+		return map[string]any{"items": h.items[id]}, nil
+	})
+	b := New(h,
+		WithPolicy(h.enabledFn, h.mainCallerFn(main), h.isolatedFn),
+		WithSpaceAccess(h.conversationsFn, h.askFn),
+	)
 	return h, b
-}
-
-// withSelf maps the fake's "main" caller to the test's own main id.
-func (b Borrow) withSelf(main string) Borrow {
-	h := b.host.(*fakeHost)
-	b.host = selfHost{h, main}
-	return b
-}
-
-type selfHost struct {
-	*fakeHost
-	main string
-}
-
-func (h selfHost) MainCaller(ctx context.Context, self string) (string, bool) {
-	if self != h.main {
-		return "", false
-	}
-	return h.fakeHost.MainCaller(ctx, "main")
 }
 
 func args(t *testing.T, v map[string]any) json.RawMessage {
