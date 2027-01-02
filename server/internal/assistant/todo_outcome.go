@@ -820,7 +820,7 @@ func (s *Service) projectContextSlugs(ctx context.Context, machine, dir string) 
 		return "", nil
 	}
 	cfg := s.settings(ctx)
-	return s.renderProjectContexts(ctx, e, e.ProjectsForWork(machine, dir), cfg.Prompt.WorkerSlim())
+	return s.renderProjectContexts(ctx, e, e.ProjectsForWork(machine, dir), cfg.Prompt.WorkerSlim(), knowledge.NewWorkerKnowledgeSeen())
 }
 
 // projectContextForTodoSlugs applies task ownership before directory inference. It is the read counterpart of the
@@ -831,10 +831,10 @@ func (s *Service) projectContextForTodoSlugs(ctx context.Context, machine, dir s
 		return "", nil
 	}
 	cfg := s.settings(ctx)
-	return s.renderProjectContexts(ctx, e, s.projectsForTask(ctx, e, t, machine, dir), cfg.Prompt.WorkerSlim())
+	return s.renderProjectContexts(ctx, e, s.projectsForTask(ctx, e, t, machine, dir), cfg.Prompt.WorkerSlim(), knowledge.NewWorkerKnowledgeSeen())
 }
 
-func (s *Service) renderProjectContexts(ctx context.Context, e *kb.Engine, projects []*kb.Project, slimIndex bool) (string, []string) {
+func (s *Service) renderProjectContexts(ctx context.Context, e *kb.Engine, projects []*kb.Project, slimIndex bool, seen *knowledge.WorkerKnowledgeSeen) (string, []string) {
 	if len(projects) == 0 {
 		return "", nil
 	}
@@ -847,7 +847,7 @@ func (s *Service) renderProjectContexts(ctx context.Context, e *kb.Engine, proje
 	memoryOn, backgroundOn := s.workerMemoryEnabled(ctx), s.settings(ctx).Knowledge.BackgroundSearch()
 	var blocks []string
 	for _, p := range projects {
-		block := s.knowledge.RenderProjectBackground(e, p, language, fromExtensions[p.Slug], memoryOn, backgroundOn, slimIndex, len(blocks) > 0)
+		block := s.knowledge.RenderProjectBackground(e, p, language, fromExtensions[p.Slug], memoryOn, backgroundOn, slimIndex, seen)
 		if lessons := s.renderProjectLessons(ctx, e, p, language); lessons != "" {
 			block = strings.TrimSpace(block + "\n\n" + lessons)
 		}
@@ -909,16 +909,15 @@ func (s *Service) projectHandoffContextForTodoMode(ctx context.Context, machine,
 		lead = id
 	}
 	var parts []string
-	var block string
-	var slugs []string
+	block, slugs, seen := "", []string{}, knowledge.NewWorkerKnowledgeSeen()
 	if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
 		if t.ID != "" || t.Project != "" || t.Supervision != nil {
-			block, slugs = s.renderProjectContexts(ctx, e, s.projectsForTask(ctx, e, t, machine, dir), slimIndex)
+			block, slugs = s.renderProjectContexts(ctx, e, s.projectsForTask(ctx, e, t, machine, dir), slimIndex, seen)
 		} else if strings.TrimSpace(dir) != "" {
-			block, slugs = s.renderProjectContexts(ctx, e, e.ProjectsForWork(machine, dir), slimIndex)
+			block, slugs = s.renderProjectContexts(ctx, e, e.ProjectsForWork(machine, dir), slimIndex, seen)
 		}
 	}
-	if d := s.directionContext(ctx, lead, slugs, block != ""); d != "" {
+	if d := s.directionContext(ctx, lead, slugs, seen); d != "" {
 		parts = append(parts, d)
 	}
 	if block != "" {

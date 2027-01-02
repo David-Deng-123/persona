@@ -201,18 +201,27 @@ func BuildTaskBackground(extraRepos []string, mode ProjectMemoryMode, skipProjec
 
 // RenderProjectBackground renders a project's Turn-1 background block (modern memory.jsonl or legacy log.md fallback)
 // using WorkerLookup guidance from #49321. When slimIndex is true, it emits progressive index disclosure instead of
-// full summaries and historical outcome/decision lists. omitKnowledge suppresses the shared worker_knowledge
-// paragraph when another block of the same worker prompt already carries it.
-func (c *Component) RenderProjectBackground(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, memoryOn, backgroundOn, slimIndex bool, omitKnowledge ...bool) string {
-	omit := len(omitKnowledge) > 0 && omitKnowledge[0]
+// full summaries and historical outcome/decision lists. The optional seen tracker suppresses the shared
+// worker_knowledge paragraph only when an earlier block already rendered the same WorkerLookup; a project-specific
+// agent-notes path differs and stays.
+func (c *Component) RenderProjectBackground(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, memoryOn, backgroundOn, slimIndex bool, seen ...*WorkerKnowledgeSeen) string {
 	if e == nil || p == nil {
 		return ""
 	}
 	lookup := c.WorkerLookup(p.Slug, memoryOn, backgroundOn)
-	if block := RenderProjectMemory(e, p, language, extensions, lookup, slimIndex, omit); block != "" {
-		return block
+	var tracker *WorkerKnowledgeSeen
+	if len(seen) > 0 {
+		tracker = seen[0]
 	}
-	return RenderLegacyProject(e, p, language, extensions, lookup, slimIndex, omit)
+	omit := tracker.Omit(lookup)
+	block := RenderProjectMemory(e, p, language, extensions, lookup, slimIndex, omit)
+	if block == "" {
+		block = RenderLegacyProject(e, p, language, extensions, lookup, slimIndex, omit)
+	}
+	if block != "" {
+		tracker.Mark(lookup)
+	}
+	return block
 }
 
 // RenderProjectMemory renders a project backed by usable memory.jsonl records. When slimIndex is false it preserves

@@ -13,6 +13,7 @@ import (
 
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -184,8 +185,8 @@ func (s *Service) directionRolesChanged(ctx context.Context, before, after []str
 
 // directionContext is the block a new Agent gets for the directions its work belongs to: the direction of lead (the
 // leader conversation supervising or starting it; "" none) and those filed under one of the projects slugs. Only
-// directions with notes, current ones, each once, the lead's first; at most projectContextMost of them.
-func (s *Service) directionContext(ctx context.Context, lead string, slugs []string, suppressKnowledge bool) string {
+// directions with notes, current ones, each once, the lead's first; at most projectContextMost of them; seen suppresses only an equivalent already-rendered worker_knowledge lookup.
+func (s *Service) directionContext(ctx context.Context, lead string, slugs []string, seen *knowledge.WorkerKnowledgeSeen) string {
 	cfg := s.settings(ctx)
 	var ids []string
 	if lead != "" && (slices.Contains(cfg.Leaders, lead) || s.hasActiveConversationNotes(ctx, lead)) {
@@ -207,8 +208,8 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 			continue
 		}
 		d := s.directionPrompt(ctx, id)
-		d.Lookup, d.OmitWorkerKnowledge = s.knowledge.WorkerLookup(d.ProjectSlug, s.workerMemoryEnabled(ctx), cfg.Knowledge.BackgroundSearch()), suppressKnowledge || len(blocks) > 0
-		if block := prompts.RenderTodoDirection(d); block != "" {
+		d.Lookup = s.knowledge.WorkerLookup(d.ProjectSlug, s.workerMemoryEnabled(ctx), cfg.Knowledge.BackgroundSearch())
+		if block := knowledge.RenderDirectionWithKnowledgeSeen(d, seen); block != "" {
 			blocks = append(blocks, block)
 		}
 		if len(blocks) == projectContextMost {
