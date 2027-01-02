@@ -3,6 +3,7 @@
 Each case builds a throwaway repository: main with both baselines, a branch named change from it, and sometimes more
 commits on main after the branch. It then checks change merged onto main.
 """
+import atexit
 import contextlib
 import io
 import json
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -114,38 +116,91 @@ def tsx(sizes):
     return "export function Demo() {\n  return (<>\n" + spans + "  </>);\n}\n"
 
 
+GIT_TEST_TIMEOUT = 90
+_GIT_CONFIG_FLAGS = ("-c", "core.fsync=none", "-c", "gc.auto=0")
+_SEED_LOCK = threading.Lock()
+_SEED_TEMP = None
+_SEED_REPO = None
+
+
+def _isolated_git_env(base_env=None):
+    env = dict(os.environ if base_env is None else base_env)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
+
+
+def _run_git(repo, *args):
+    return subprocess.run(
+        ["git", *_GIT_CONFIG_FLAGS, "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        env=_isolated_git_env(),
+        timeout=GIT_TEST_TIMEOUT,
+    ).stdout.strip()
+
+
+def _write_repo_file(repo, path, text):
+    file = repo / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+def _seed_repository():
+    """Build the immutable base synthetic repository once per process."""
+    global _SEED_TEMP, _SEED_REPO
+    if _SEED_REPO is not None:
+        return _SEED_REPO
+    with _SEED_LOCK:
+        if _SEED_REPO is not None:
+            return _SEED_REPO
+        seed_temp = tempfile.TemporaryDirectory(prefix="changed-ratchets-seed-")
+        try:
+            repo = Path(seed_temp.name)
+            _run_git(repo, "init", "-q", "-b", "main")
+            _run_git(repo, "config", "user.email", "t@example.com")
+            _run_git(repo, "config", "user.name", "t")
+            _run_git(repo, "config", "commit.gpgSign", "false")
+            _run_git(repo, "config", "core.fsync", "none")
+            _run_git(repo, "config", "gc.auto", "0")
+            _write_repo_file(repo, GO, go(1))
+            _write_repo_file(repo, WEB, tsx(2))
+            _write_repo_file(repo, placement.BASELINE_REL, "{}")
+            _write_repo_file(repo, slots.PATH, (ROOT / slots.PATH).read_text(encoding="utf-8"))
+            for path in (discovery.CLASSIFICATION, web.LOCK):
+                _write_repo_file(repo, path, (ROOT / path).read_text(encoding="utf-8"))
+            # The page policy is audited production data that grows real records and roots whose source
+            # files do not exist in this synthetic repository. Fixtures own their policy through
+            # register()/register_roots(), so seed the neutral empty contract rather than copying the
+            # production manifest and contaminating "new root in this change" scenarios.
+            _write_repo_file(repo, pages.PATH, json.dumps({"pages": []}))
+            _write_repo_file(repo, sleep_ratchet.BASELINE_REL, sleep_ratchet.render({GO: 1}))
+            _write_repo_file(repo, web_font_ratchet.BASELINE_REL, web_font_ratchet.render({WEB: 2}))
+            _run_git(repo, "add", "-A")
+            _run_git(repo, "commit", "-q", "-m", "main")
+            _run_git(repo, "checkout", "-q", "-b", "change")
+        except BaseException:
+            seed_temp.cleanup()
+            raise
+        atexit.register(seed_temp.cleanup)
+        _SEED_TEMP = seed_temp
+        _SEED_REPO = repo
+        return _SEED_REPO
+
+
 class RepositoryCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="changed-ratchets-")
         self.addCleanup(temp.cleanup)
-        self.repo = Path(temp.name)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "t@example.com")
-        self.git("config", "user.name", "t")
-        self.git("config", "commit.gpgSign", "false")
-        self.write(GO, go(1))
-        self.write(WEB, tsx(2))
-        self.write(placement.BASELINE_REL, "{}")
-        self.write(slots.PATH, (ROOT / slots.PATH).read_text(encoding="utf-8"))
-        for path in (discovery.CLASSIFICATION, web.LOCK):
-            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
-        # The page policy is audited production data that grows real records and roots whose source
-        # files do not exist in this synthetic repository. Fixtures own their policy through
-        # register()/register_roots(), so seed the neutral empty contract rather than copying the
-        # production manifest and contaminating "new root in this change" scenarios.
-        self.write(pages.PATH, json.dumps({"pages": []}))
-        self.baselines(sleeps={GO: 1}, fonts={WEB: 2})
-        self.commit("main")
-        self.git("checkout", "-q", "-b", "change")
+        self.repo = Path(temp.name) / "repo"
+        shutil.copytree(_seed_repository(), self.repo)
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, encoding="utf-8",
-                              timeout=30).stdout.strip()
+        return _run_git(self.repo, *args)
 
     def write(self, path, text):
-        file = self.repo / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text, encoding="utf-8")
+        _write_repo_file(self.repo, path, text)
 
     def baselines(self, sleeps=None, fonts=None):
         if sleeps is not None:
@@ -390,6 +445,38 @@ class CheckTests(RepositoryCase):
         self.write(NEW_WEB, tsx(2))
         self.commit("sleeps and sizes")
         self.assertEqual(self.check(), ([], []))
+
+    def test_seeded_repository_base_state_has_no_stale_template_paths(self):
+        seed = _seed_repository()
+        self.assertNotEqual(self.repo.resolve(), seed.resolve())
+        self.assertEqual(self.git("branch", "--show-current"), "change")
+        self.assertEqual(self.git("rev-parse", "main"), self.git("rev-parse", "change"))
+        self.assertEqual(self.git("config", "--local", "core.fsync"), "none")
+        self.assertEqual(self.git("config", "--local", "gc.auto"), "0")
+        self.assertEqual(self.git("config", "--local", "commit.gpgSign"), "false")
+        self.assertEqual(self.git("config", "--local", "user.email"), "t@example.com")
+        self.assertEqual(self.git("config", "--local", "user.name"), "t")
+        seed_bytes = str(seed).encode("utf-8")
+        for path in (self.repo / ".git").rglob("*"):
+            if path.is_file():
+                self.assertNotIn(seed_bytes, path.read_bytes(), f"stale seed path in {path}")
+
+    def test_seeded_repository_copies_are_isolated_across_cases(self):
+        seed = _seed_repository()
+        seed_head = _run_git(seed, "rev-parse", "HEAD")
+        self.write("docs/isolated-case.md", "case-local change\n")
+        self.git("config", "test.isolation", "mutated")
+        self.commit("mutate isolated copy")
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), seed_head)
+        self.assertFalse((seed / "docs/isolated-case.md").exists())
+        self.assertEqual(_run_git(seed, "rev-parse", "HEAD"), seed_head)
+        with tempfile.TemporaryDirectory(prefix="changed-ratchets-sibling-") as sibling_dir:
+            sibling = Path(sibling_dir) / "repo"
+            shutil.copytree(seed, sibling)
+            self.assertEqual(self.git("-C", str(sibling), "rev-parse", "HEAD"), seed_head)
+            self.assertFalse((sibling / "docs/isolated-case.md").exists())
+            self.assertEqual(self.git("-C", str(sibling), "config", "--get", "--default", "unset", "test.isolation"),
+                             "unset")
 
 
 ROUND = "server/internal/demo/demo_review3_test.go"
@@ -3460,14 +3547,14 @@ class CoreUIGovernanceTests(CommandCase):
             mode = "--no-cone" if inputs.get("sparse-checkout-cone-mode") == "false" else "--cone"
             self.git("-C", str(checkout), "sparse-checkout", "set", mode, inputs["sparse-checkout"])
             self.git("-C", str(checkout), "checkout", "-q", "--detach", "HEAD")
-            env = dict(os.environ, GITHUB_WORKSPACE=str(checkout), RUNNER_TEMP=runner, GITHUB_EVENT_NAME="pull_request",
-                       PR_HEAD=pr_head)
+            env = _isolated_git_env(dict(os.environ, GITHUB_WORKSPACE=str(checkout), RUNNER_TEMP=runner,
+                                         GITHUB_EVENT_NAME="pull_request", PR_HEAD=pr_head))
             if web_mount:
                 env["PERSONA_UI_TYPESCRIPT"] = str(WEB_TS)
             else:
                 env["PERSONA_UI_FETCH_TYPESCRIPT"] = step["env"]["PERSONA_UI_FETCH_TYPESCRIPT"]
             result = subprocess.run([host_bash.bash(), "-c", step["run"]], cwd=checkout, env=env, capture_output=True,
-                                    encoding="utf-8", timeout=30)
+                                    encoding="utf-8", timeout=GIT_TEST_TIMEOUT)
             self.assertFalse((checkout / "web").exists())
             self.assertFalse((checkout / slots.PATH).exists())
             self.assertFalse((checkout / pages.PATH).exists())
