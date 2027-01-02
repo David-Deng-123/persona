@@ -52,7 +52,8 @@ func TestManagedAgyProfileEnrichmentSubagentStopAndCompactionRecovery(t *testing
 	if err := os.MkdirAll(remLogsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	// Long enough ago that the silent subagent counts as ended, and within the day an ended one stays listed.
+	at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	ts := func(sec int) string { return at.Add(time.Duration(sec) * time.Second).Format(time.RFC3339) }
 
 	transcriptPath := filepath.Join(logsDir, "transcript.jsonl")
