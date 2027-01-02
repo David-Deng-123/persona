@@ -131,8 +131,48 @@ class TimedOut(Exception):
 
 
 class OverallTimedOut(TimedOut):
-    """Raised by the process-wide SIGALRM deadline; never swallowed as a transient probe timeout."""
+    """Raised when the process-wide check deadline expires; never swallowed as a transient probe timeout."""
     pass
+
+
+# Async-signal-safe (lock-free) process-wide deadline state so worker threads abort retries and cap probe budgets
+# promptly when main()'s SIGALRM fires instead of blocking ThreadPoolExecutor.__exit__ past the outer CI kill limit.
+_OVERALL_EXPIRED = False
+_OVERALL_DEADLINE = None
+_OVERALL_MESSAGE = None
+
+
+def _set_overall_deadline(seconds, *, clock=time.monotonic):
+    global _OVERALL_EXPIRED, _OVERALL_DEADLINE, _OVERALL_MESSAGE
+    _OVERALL_EXPIRED = False
+    _OVERALL_MESSAGE = f"the whole check ({seconds}s)"
+    _OVERALL_DEADLINE = clock() + seconds
+
+
+def _trigger_overall_timeout():
+    global _OVERALL_EXPIRED
+    _OVERALL_EXPIRED = True
+
+
+def _clear_overall_deadline():
+    global _OVERALL_EXPIRED, _OVERALL_DEADLINE, _OVERALL_MESSAGE
+    _OVERALL_EXPIRED = False
+    _OVERALL_DEADLINE = None
+    _OVERALL_MESSAGE = None
+
+
+def _overall_remaining(clock=time.monotonic):
+    """Return seconds left before the process-wide deadline (or None if unset); raise OverallTimedOut if expired."""
+    message = _OVERALL_MESSAGE or "the whole check"
+    if _OVERALL_EXPIRED:
+        raise OverallTimedOut(message)
+    deadline = _OVERALL_DEADLINE
+    if deadline is None:
+        return None
+    remaining = deadline - clock()
+    if remaining <= 0:
+        raise OverallTimedOut(message)
+    return remaining
 
 
 def check(ok, what):
@@ -179,24 +219,30 @@ def wait_for(what, seconds, probe, interval=0.3, *, on_timeout=None, pass_remain
     probe_timeouts = 0
     last_timeout = None
     while True:
-        remaining = deadline - clock()
-        if attempts > 0 and remaining <= 0:
+        overall_rem = _overall_remaining(clock)
+        local_rem = deadline - clock()
+        if attempts > 0 and local_rem <= 0:
             break
+        effective_rem = local_rem if overall_rem is None else min(local_rem, overall_rem)
         attempts += 1
         try:
-            got = probe(max(0.1, remaining)) if pass_remaining else probe()
+            got = probe(max(0.1, effective_rem)) if pass_remaining else probe()
         except OverallTimedOut:
             raise
         except TimedOut as exc:
+            _overall_remaining(clock)
             probe_timeouts += 1
             last_timeout = str(exc)
             got = None
         if got:
             return got
-        remaining = deadline - clock()
-        if remaining <= 0:
+        overall_rem = _overall_remaining(clock)
+        local_rem = deadline - clock()
+        if local_rem <= 0:
             break
-        sleep(min(interval, remaining))
+        wait_rem = local_rem if overall_rem is None else min(local_rem, overall_rem)
+        sleep(min(interval, wait_rem))
+    _overall_remaining(clock)
     msg = what
     if probe_timeouts:
         msg = f"{what} (after {attempts} attempts, {probe_timeouts} probe timeouts, last timeout: {last_timeout})"
@@ -214,11 +260,14 @@ def wait_for(what, seconds, probe, interval=0.3, *, on_timeout=None, pass_remain
 
 def _docker_logs_tail(container, lines=50, timeout=15):
     """Best-effort tail of a container's logs for timeout diagnostics; never raises except on OverallTimedOut."""
+    overall_rem = _overall_remaining()
+    effective_timeout = timeout if overall_rem is None else max(0.1, min(timeout, overall_rem))
     try:
-        r = docker("logs", "--tail", str(lines), container, timeout=timeout)
+        r = docker("logs", "--tail", str(lines), container, timeout=effective_timeout)
     except OverallTimedOut:
         raise
     except (TimedOut, OSError) as exc:
+        _overall_remaining()
         return f"<docker logs failed: {exc}>"
     out = (r.stdout + r.stderr).strip()
     if r.returncode != 0:
@@ -541,11 +590,14 @@ class Machine:
         return to
 
     def log(self, timeout=30):
+        overall_rem = _overall_remaining()
+        effective_timeout = timeout if overall_rem is None else max(0.1, min(timeout, overall_rem))
         try:
-            return self.sh("cat ~/.persona/hub.log 2>/dev/null || true", timeout=timeout).stdout[-4000:]
+            return self.sh("cat ~/.persona/hub.log 2>/dev/null || true", timeout=effective_timeout).stdout[-4000:]
         except OverallTimedOut:
             raise
         except TimedOut as exc:
+            _overall_remaining()
             return f"<hub.log timed out: {exc}>"
 
 
@@ -680,8 +732,10 @@ def main():
     args = parser.parse_args()
 
     def alarm(*_):
+        _trigger_overall_timeout()
         raise OverallTimedOut(f"the whole check ({args.timeout}s)")
 
+    _set_overall_deadline(args.timeout)
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(args.timeout)
 
@@ -742,13 +796,17 @@ def main():
             except OverallTimedOut:
                 raise
             except TimedOut as exc:
+                _overall_remaining()
                 tail = last_output[0] if last_output else ""
                 if not tail:
+                    overall_rem = _overall_remaining()
+                    diag_timeout = 15 if overall_rem is None else max(0.1, min(15, overall_rem))
                     try:
-                        tail = documented_checks(machine, head_script, expect_core, timeout=15).stderr[-800:]
+                        tail = documented_checks(machine, head_script, expect_core, timeout=diag_timeout).stderr[-800:]
                     except OverallTimedOut:
                         raise
                     except TimedOut as diag_exc:
+                        _overall_remaining()
                         tail = f"<diagnostic check timed out: {diag_exc}>"
                 raise Failed(f"{what} never passed ({exc}):\n{tail}\n{machine.log()}")
 
@@ -933,6 +991,7 @@ def main():
         print(f"core-install: timed out waiting for {e}", file=sys.stderr)
     finally:
         signal.alarm(0)
+        _clear_overall_deadline()
         if site:
             site.close()
         if args.keep:

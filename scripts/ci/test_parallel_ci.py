@@ -1022,6 +1022,78 @@ class ServerBuildSubLanesTests(unittest.TestCase):
             self.assertIsInstance(pass_rem, ast.Constant, f"wait_for at line {call.lineno} must set pass_remaining=True")
             self.assertTrue(pass_rem.value, f"wait_for at line {call.lineno} must set pass_remaining=True")
 
+    def test_core_install_overall_deadline_cancels_worker_thread_retries_and_caps_probe_budget(self):
+        import concurrent.futures
+        import threading
+        spec = importlib.util.spec_from_file_location("core_install_overall_test", ROOT / "scripts/ci/core-install.py")
+        ci_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci_mod)
+
+        # Case 1: shared overall deadline caps probe budgets below the local wait_for deadline and skips diagnostics.
+        now = [0.0]
+        seen_timeouts = []
+        diag_called = []
+
+        def fake_docker(*args, timeout=120):
+            if args[:1] == ("exec",):
+                seen_timeouts.append(timeout)
+                now[0] += timeout
+                raise ci_mod.TimedOut("docker exec pg psql")
+            diag_called.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        ci_mod._set_overall_deadline(25.0, clock=lambda: now[0])
+        try:
+            with mock.patch.object(ci_mod, "docker", side_effect=fake_docker):
+                with self.assertRaises(ci_mod.OverallTimedOut):
+                    ci_mod.wait_for_postgres(
+                        "pg-overall",
+                        timeout=150.0,
+                        probe_timeout=20.0,
+                        interval=1.0,
+                        clock=lambda: now[0],
+                        sleep=lambda dt: now.__setitem__(0, now[0] + dt),
+                    )
+        finally:
+            ci_mod._clear_overall_deadline()
+        self.assertEqual(seen_timeouts, [20.0, 4.0])
+        self.assertEqual(now[0], 25.0)
+        self.assertEqual(diag_called, [])
+
+        # Case 2: SIGALRM trigger on the main thread stops a worker-thread retry loop immediately without diagnostics.
+        entered = threading.Event()
+        release = threading.Event()
+        attempts = []
+        worker_diag = []
+
+        def worker_probe(remaining):
+            attempts.append(remaining)
+            entered.set()
+            self.assertTrue(release.wait(timeout=5.0))
+            raise ci_mod.TimedOut("docker exec worker psql")
+
+        ci_mod._set_overall_deadline(840.0)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(
+                    ci_mod.wait_for,
+                    "worker readiness",
+                    180.0,
+                    worker_probe,
+                    interval=1.0,
+                    on_timeout=lambda: worker_diag.append("called") or "diag",
+                    pass_remaining=True,
+                )
+                self.assertTrue(entered.wait(timeout=5.0))
+                ci_mod._trigger_overall_timeout()
+                release.set()
+                with self.assertRaises(ci_mod.OverallTimedOut):
+                    fut.result(timeout=5.0)
+        finally:
+            ci_mod._clear_overall_deadline()
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(worker_diag, [])
+
 
 if __name__ == "__main__":
     unittest.main()
