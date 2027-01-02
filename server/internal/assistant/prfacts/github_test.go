@@ -1380,6 +1380,60 @@ func TestReadGitHubPRStatusReviewerBotCaseDeletedAndOrder(t *testing.T) {
 			t.Fatalf("Review() = %q, want changes_requested", got.Review())
 		}
 	})
+
+	t.Run("submittedReview filters self-COMMENTED and empty-body bot COMMENTED", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			reviews   string
+			wantID    int64
+			wantState string
+		}{
+			{
+				name:    "PR author self-COMMENTED ignored regardless of case or body",
+				reviews: `[{"id":31,"state":"COMMENTED","body":"Addressed feedback","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"author","type":"User"}}]`,
+			},
+			{
+				name:    "bot empty-body COMMENTED ignored (e.g. auto-resolved thread reply)",
+				reviews: `[{"id":32,"state":"COMMENTED","body":"   ","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"personaside-bot[bot]","type":"Bot"}}]`,
+			},
+			{
+				name: "later non-qualifying COMMENTED does not overwrite earlier qualifying review",
+				reviews: `[
+					{"id":33,"state":"APPROVED","body":"","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"alice","type":"User"}},
+					{"id":34,"state":"COMMENTED","body":"","commit_id":"deadbeef","submitted_at":"2026-12-27T10:05:00Z","user":{"login":"personaside-bot[bot]","type":"Bot"}},
+					{"id":35,"state":"COMMENTED","body":"Thanks","commit_id":"deadbeef","submitted_at":"2026-12-27T10:06:00Z","user":{"login":"Author","type":"User"}}
+				]`,
+				wantID:    33,
+				wantState: "APPROVED",
+			},
+			{
+				name:      "bot non-empty COMMENTED still qualifies",
+				reviews:   `[{"id":36,"state":"COMMENTED","body":"MA Review found 1 issue(s) on deadbeef","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"personaside-bot[bot]","type":"Bot"}}]`,
+				wantID:    36,
+				wantState: "COMMENTED",
+			},
+			{
+				name:      "bot CHANGES_REQUESTED with empty body still qualifies",
+				reviews:   `[{"id":37,"state":"CHANGES_REQUESTED","body":"","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"personaside-bot[bot]","type":"Bot"}}]`,
+				wantID:    37,
+				wantState: "CHANGES_REQUESTED",
+			},
+			{
+				name:      "human reviewer empty-body COMMENTED still qualifies for inline findings",
+				reviews:   `[{"id":38,"state":"COMMENTED","body":"","commit_id":"deadbeef","submitted_at":"2026-12-27T10:00:00Z","user":{"login":"alice","type":"User"}}]`,
+				wantID:    38,
+				wantState: "COMMENTED",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := serve(t, tc.reviews)
+				sr := got.SubmittedReview()
+				if sr.ID() != tc.wantID || sr.State() != tc.wantState {
+					t.Fatalf("SubmittedReview() = {id:%d state:%q}, want {id:%d state:%q}", sr.ID(), sr.State(), tc.wantID, tc.wantState)
+				}
+			})
+		}
+	})
 }
 
 func TestReadGitHubChecksWorkflowRunIDFromQueryFragmentAndPathCollisionURLs(t *testing.T) {
