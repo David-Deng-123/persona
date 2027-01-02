@@ -111,14 +111,18 @@ func managedExcerpt(dir, runtime string, s PluginSkill, hash string) string {
 
 // AppendWorkspaceSections adds the same validated excerpts to the selected
 // instructions and the complete fallbacks without enabling absent variants.
-func AppendWorkspaceSections(dir string, workspace nodeproto.WorkspaceInstructions, skills []PluginSkill, pins assistantwire.PinnedSkillSelection, selection Selection, variants ...*string) string {
+// It returns the shared excerpts (the live snapshot's Workspace operating
+// rules body) and the complete sections appended to every instruction
+// variant (baseline + shared excerpts + pinned section), which is the exact
+// suffix frozen into a conversation's opening fixed instructions.
+func AppendWorkspaceSections(dir string, workspace nodeproto.WorkspaceInstructions, skills []PluginSkill, pins assistantwire.PinnedSkillSelection, selection Selection, variants ...*string) (shared, sections string) {
 	pinned, _ := PinnedSection(pins, selection)
-	shared := WorkspaceSections(dir, workspace.WorkspaceLanguage, skills, workspace.WorkspaceRules)
-	sections := workspace.WorkspaceBaseline + shared + pinned
+	shared = WorkspaceSections(dir, workspace.WorkspaceLanguage, skills, workspace.WorkspaceRules)
+	sections = workspace.WorkspaceBaseline + shared + pinned
 	for _, v := range variants {
 		if *v != "" {
 			*v += sections
 		}
 	}
-	return shared
+	return shared, sections
 }

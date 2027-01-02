@@ -847,7 +847,7 @@ func (s *Service) renderProjectContexts(ctx context.Context, e *kb.Engine, proje
 	memoryOn, backgroundOn := s.workerMemoryEnabled(ctx), s.settings(ctx).Knowledge.BackgroundSearch()
 	var blocks []string
 	for _, p := range projects {
-		block := s.knowledge.RenderProjectBackground(e, p, language, fromExtensions[p.Slug], memoryOn, backgroundOn, slimIndex)
+		block := s.knowledge.RenderProjectBackground(e, p, language, fromExtensions[p.Slug], memoryOn, backgroundOn, slimIndex, len(blocks) > 0)
 		if lessons := s.renderProjectLessons(ctx, e, p, language); lessons != "" {
 			block = strings.TrimSpace(block + "\n\n" + lessons)
 		}
@@ -918,7 +918,7 @@ func (s *Service) projectHandoffContextForTodoMode(ctx context.Context, machine,
 			block, slugs = s.renderProjectContexts(ctx, e, e.ProjectsForWork(machine, dir), slimIndex)
 		}
 	}
-	if d := s.directionContext(ctx, lead, slugs); d != "" {
+	if d := s.directionContext(ctx, lead, slugs, block != ""); d != "" {
 		parts = append(parts, d)
 	}
 	if block != "" {

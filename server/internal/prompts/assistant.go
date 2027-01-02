@@ -1481,6 +1481,9 @@ func RenderRouteAgent() string { return render("assistant/route_agent", nil) }
 type DirectionNotes struct {
 	Lang, Name, Notes, ProjectName, ProjectGoal, ProjectSlug string
 	Lookup                                                   WorkerLookup
+	// OmitWorkerKnowledge suppresses the shared todo/worker_knowledge paragraph when another block of the same
+	// worker prompt already carries it.
+	OmitWorkerKnowledge bool
 }
 
 // Empty: nothing the owner wrote and no project goal, so nothing is added to the leader's policy.

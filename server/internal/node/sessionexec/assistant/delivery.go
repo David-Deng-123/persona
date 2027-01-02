@@ -10,12 +10,20 @@ import "github.com/nwverse/persona/server/internal/prompts"
 // the locks and commits the returned next baseline only after the message is
 // sent.
 func DeliveryBlock(seen map[string]string, openTodoIndex, snapshot string) (block string, next map[string]string, full bool) {
+	return DeliveryBlockOpening(seen, openTodoIndex, snapshot, "")
+}
+
+// DeliveryBlockOpening is DeliveryBlock with the conversation's frozen
+// supervision policy. A full delivery skips a direction-notes section whose
+// exact body the frozen policy already carries.
+func DeliveryBlockOpening(seen map[string]string, openTodoIndex, snapshot, supervision string) (block string, next map[string]string, full bool) {
 	full = seen == nil
 	history := seen
 	if full && openTodoIndex != "" {
 		history = map[string]string{OpenTodoIndexKey: openTodoIndex}
 	}
-	block, next = ContextDeltaMode(history, full, snapshot)
+	frozen := frozenDirectionNotesKeys(snapshot, supervision)
+	block, next = contextDeltaMode(history, full, snapshot, frozen)
 	return block, next, full
 }
 

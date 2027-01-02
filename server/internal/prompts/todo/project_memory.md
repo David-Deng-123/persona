@@ -1,6 +1,6 @@
 {{if eq .Language "日本語"}}{{if .IndexOnly}}<persona-context kind="context" title="プロジェクト · {{attr .Name}} · 方向メモリー" url="">
 プロジェクトメモリーの段階的インデックス（概要と確認済みの注意点のみ。詳細履歴は下の共有ナレッジ検索で必要時に取得してください）。
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 プロジェクト（{{ctx $.Owner}} 保守）：{{ctx .}}
 {{end}}{{if .Pitfalls}}
 確認済みの注意点（新しい順）：
@@ -12,7 +12,7 @@
 {{ctx .Text}}
 {{end}}</persona-context>{{else}}<persona-context kind="context" title="プロジェクト · {{attr .Name}} · 方向メモリー" url="">
 このタスクの明示されたプロジェクトと方向の記録です。要約、結果、決定と理由、失敗からの教訓の順に読んでください。agent_reported はスーパーバイザーがまだ承認していない報告であることを意味します。
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 プロジェクト要約：
 この記録は {{ctx $.Owner}} が保守しています。要約に残る「私」はすべて {{ctx $.Owner}} を指します。
 {{ctx .}}
@@ -30,7 +30,7 @@
 {{ctx .Text}}
 {{end}}</persona-context>{{end}}{{else if .Language}}{{if .IndexOnly}}<persona-context kind="context" title="Project · {{attr .Name}} · Direction memory" url="">
 Progressive project memory index (overview and verified pitfalls only; pull deeper history on demand via the shared KB lookup below).
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 Project (maintained by {{ctx $.Owner}}): {{ctx .}}
 {{end}}{{if .Pitfalls}}
 Verified pitfalls (newest first):
@@ -42,7 +42,7 @@ Project background from extension “{{ctx .Name}}”:
 {{ctx .Text}}
 {{end}}</persona-context>{{else}}<persona-context kind="context" title="Project · {{attr .Name}} · Direction memory" url="">
 This is the record of the task's explicit project and direction. Read the summary, outcomes, decisions with reasons, and pitfalls in that order. agent_reported means the supervisor has not accepted the report.
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 Project summary:
 This record is maintained by {{ctx $.Owner}}; any “I” left in the summary refers to {{ctx $.Owner}}.
 {{ctx .}}
@@ -60,7 +60,7 @@ Project background from extension “{{ctx .Name}}”:
 {{ctx .Text}}
 {{end}}</persona-context>{{end}}{{else}}{{if .IndexOnly}}<persona-context kind="context" title="项目 · {{attr .Name}} · 方向记忆" url="">
 项目记忆精简索引（首轮仅提供定位与已验证踩坑红线；如需完整历史，请按下方共享知识库方式按需检索）。
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 项目（由 {{ctx $.Owner}} 维护）：{{ctx .}}
 {{end}}{{if .Pitfalls}}
 已验证踩坑红线（新的在前）：
@@ -72,7 +72,7 @@ Project background from extension “{{ctx .Name}}”:
 {{ctx .Text}}
 {{end}}</persona-context>{{else}}<persona-context kind="context" title="项目 · {{attr .Name}} · 方向记忆" url="">
 这是这件事明确所属项目和方向的记录。按顺序先看摘要，再看结果、决定和原因，最后看踩过的坑。agent_reported 表示主管还没有验收。
-{{template "todo/worker_knowledge" .Lookup}}{{with .Summary}}
+{{if not .OmitWorkerKnowledge}}{{template "todo/worker_knowledge" .Lookup}}{{end}}{{with .Summary}}
 项目摘要：
 该档案由 {{ctx $.Owner}} 维护；摘要中若残留「我」，均指 {{ctx $.Owner}}。
 {{ctx .}}

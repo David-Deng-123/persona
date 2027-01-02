@@ -21,7 +21,10 @@ import (
 )
 
 type Preparation struct {
-	workspace         string
+	workspace string
+	// workspaceSections is the exact suffix (baseline + shared excerpts + pinned) appended to the prepared
+	// instructions of the latest prepare. It is the baseline a frozen opening already carries.
+	workspaceSections string
 	connectors        []string
 	workGuide         bool
 	workGuideFeatures nodeproto.WorkGuideFeatures

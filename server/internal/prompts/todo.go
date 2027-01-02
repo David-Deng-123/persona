@@ -234,6 +234,9 @@ type TodoProject struct {
 	Slug           string
 	RecentOutcomes int
 	HasFullSummary bool
+	// OmitWorkerKnowledge suppresses the shared todo/worker_knowledge paragraph when another block of the same
+	// worker prompt already carries it.
+	OmitWorkerKnowledge bool
 }
 
 // ExtensionContext is one extension's text for a prompt: Name is the extension's, Text what it wrote (cleaned and
@@ -264,6 +267,9 @@ type TodoProjectMemory struct {
 	ActiveDecisions int
 	RecentOutcomes  int
 	HasFullSummary  bool
+	// OmitWorkerKnowledge suppresses the shared todo/worker_knowledge paragraph when another block of the same
+	// worker prompt already carries it.
+	OmitWorkerKnowledge bool
 }
 
 type TodoProjectMemoryOutcome struct {

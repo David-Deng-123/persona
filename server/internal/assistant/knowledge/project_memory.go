@@ -201,39 +201,42 @@ func BuildTaskBackground(extraRepos []string, mode ProjectMemoryMode, skipProjec
 
 // RenderProjectBackground renders a project's Turn-1 background block (modern memory.jsonl or legacy log.md fallback)
 // using WorkerLookup guidance from #49321. When slimIndex is true, it emits progressive index disclosure instead of
-// full summaries and historical outcome/decision lists.
-func (c *Component) RenderProjectBackground(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, memoryOn, backgroundOn, slimIndex bool) string {
+// full summaries and historical outcome/decision lists. omitKnowledge suppresses the shared worker_knowledge
+// paragraph when another block of the same worker prompt already carries it.
+func (c *Component) RenderProjectBackground(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, memoryOn, backgroundOn, slimIndex bool, omitKnowledge ...bool) string {
+	omit := len(omitKnowledge) > 0 && omitKnowledge[0]
 	if e == nil || p == nil {
 		return ""
 	}
 	lookup := c.WorkerLookup(p.Slug, memoryOn, backgroundOn)
-	if block := RenderProjectMemory(e, p, language, extensions, lookup, slimIndex); block != "" {
+	if block := RenderProjectMemory(e, p, language, extensions, lookup, slimIndex, omit); block != "" {
 		return block
 	}
-	return RenderLegacyProject(e, p, language, extensions, lookup, slimIndex)
+	return RenderLegacyProject(e, p, language, extensions, lookup, slimIndex, omit)
 }
 
 // RenderProjectMemory renders a project backed by usable memory.jsonl records. When slimIndex is false it preserves
 // the exact full rendering; when slimIndex is true it emits a concise overview, verified pitfalls only, and an
 // on-demand index line referencing lookup.
-func RenderProjectMemory(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup, slimIndex bool) string {
+func RenderProjectMemory(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup, slimIndex, omitKnowledge bool) string {
 	if e == nil || p == nil {
 		return ""
 	}
 	if slimIndex {
-		return renderSlimProjectMemory(e, p, language, extensions, lookup)
+		return renderSlimProjectMemory(e, p, language, extensions, lookup, omitKnowledge)
 	}
 	memory, ok := e.ProjectMemoryForDispatch(p.Slug, projectOutcomesMost, projectDecisionsMost, projectPitfallsMost)
 	if !ok {
 		return ""
 	}
 	d := prompts.TodoProjectMemory{
-		Language:   language,
-		Lookup:     lookup,
-		Name:       prompts.ContextItem(textfmt.OneLine(p.Name)),
-		Owner:      e.Owner,
-		Summary:    e.Store.ProjectSummary(p.Slug, ProjectSummaryRunes(p)),
-		Extensions: extensions,
+		Language:            language,
+		Lookup:              lookup,
+		Name:                prompts.ContextItem(textfmt.OneLine(p.Name)),
+		Owner:               e.Owner,
+		Summary:             e.Store.ProjectSummary(p.Slug, ProjectSummaryRunes(p)),
+		Extensions:          extensions,
+		OmitWorkerKnowledge: omitKnowledge,
 	}
 	if strings.TrimSpace(d.Summary) == "" {
 		d.Summary = prompts.ContextItem(textfmt.OneLine(p.OneLine))
@@ -272,24 +275,25 @@ func RenderProjectMemory(e *kb.Engine, p *kb.Project, language string, extension
 	return prompts.RenderTodoProjectMemory(d)
 }
 
-func renderSlimProjectMemory(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup) string {
+func renderSlimProjectMemory(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup, omitKnowledge bool) string {
 	memory, ok := e.ProjectMemoryForDispatchBounded(p.Slug, projectIndexScanCap, projectIndexScanCap, projectIndexScanCap, projectIndexScanCap)
 	if !ok {
 		return ""
 	}
 	overview, hasFullSummary := slimProjectOverview(e, p)
 	d := prompts.TodoProjectMemory{
-		Language:        language,
-		Lookup:          lookup,
-		Name:            prompts.ContextItem(textfmt.OneLine(p.Name)),
-		Owner:           e.Owner,
-		Summary:         overview,
-		Extensions:      extensions,
-		IndexOnly:       true,
-		Slug:            prompts.ContextItem(textfmt.OneLine(p.Slug)),
-		ActiveDecisions: len(memory.Decisions),
-		RecentOutcomes:  len(memory.Outcomes),
-		HasFullSummary:  hasFullSummary,
+		Language:            language,
+		Lookup:              lookup,
+		Name:                prompts.ContextItem(textfmt.OneLine(p.Name)),
+		Owner:               e.Owner,
+		Summary:             overview,
+		Extensions:          extensions,
+		IndexOnly:           true,
+		Slug:                prompts.ContextItem(textfmt.OneLine(p.Slug)),
+		ActiveDecisions:     len(memory.Decisions),
+		RecentOutcomes:      len(memory.Outcomes),
+		HasFullSummary:      hasFullSummary,
+		OmitWorkerKnowledge: omitKnowledge,
 	}
 	for _, r := range memory.Pitfalls {
 		if !IsVerifiedProjectMemory(r) {
@@ -312,7 +316,7 @@ func renderSlimProjectMemory(e *kb.Engine, p *kb.Project, language string, exten
 // RenderLegacyProject renders a project without usable memory.jsonl records. When slimIndex is false it preserves
 // the exact legacy OneLine + recent outcomes rendering; when slimIndex is true it emits a concise overview and
 // on-demand index counts instead of eagerly listing past tasks.
-func RenderLegacyProject(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup, slimIndex bool) string {
+func RenderLegacyProject(e *kb.Engine, p *kb.Project, language string, extensions []prompts.ExtensionContext, lookup prompts.WorkerLookup, slimIndex, omitKnowledge bool) string {
 	if e == nil || p == nil {
 		return ""
 	}
@@ -320,23 +324,25 @@ func RenderLegacyProject(e *kb.Engine, p *kb.Project, language string, extension
 		overview, hasFullSummary := slimProjectOverview(e, p)
 		outcomes := e.Store.TodoOutcomes(p.Slug, projectIndexScanCap)
 		return prompts.RenderTodoProject(prompts.TodoProject{
-			Language:       language,
-			Lookup:         lookup,
-			Name:           prompts.ContextItem(textfmt.OneLine(p.Name)),
-			OneLine:        overview,
-			Extensions:     extensions,
-			IndexOnly:      true,
-			Slug:           prompts.ContextItem(textfmt.OneLine(p.Slug)),
-			RecentOutcomes: len(outcomes),
-			HasFullSummary: hasFullSummary,
+			Language:            language,
+			Lookup:              lookup,
+			Name:                prompts.ContextItem(textfmt.OneLine(p.Name)),
+			OneLine:             overview,
+			Extensions:          extensions,
+			IndexOnly:           true,
+			Slug:                prompts.ContextItem(textfmt.OneLine(p.Slug)),
+			RecentOutcomes:      len(outcomes),
+			HasFullSummary:      hasFullSummary,
+			OmitWorkerKnowledge: omitKnowledge,
 		})
 	}
 	d := prompts.TodoProject{
-		Language:   language,
-		Lookup:     lookup,
-		Name:       prompts.ContextItem(textfmt.OneLine(p.Name)),
-		OneLine:    prompts.ContextItem(textfmt.OneLine(p.OneLine)),
-		Extensions: extensions,
+		Language:            language,
+		Lookup:              lookup,
+		Name:                prompts.ContextItem(textfmt.OneLine(p.Name)),
+		OneLine:             prompts.ContextItem(textfmt.OneLine(p.OneLine)),
+		Extensions:          extensions,
+		OmitWorkerKnowledge: omitKnowledge,
 	}
 	for _, o := range e.Store.TodoOutcomes(p.Slug, projectOutcomesMost) {
 		d.Outcomes = append(d.Outcomes, prompts.TodoProjectOutcome{

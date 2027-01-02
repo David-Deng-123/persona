@@ -410,13 +410,19 @@ func turnSectionLen(s prompts.TurnSection) int {
 // its count and todo_list guidance are already a section of their own. Other sections are sent whole; a block of
 // changes keeps the existing row and inline deltas, the time always, and the names of sections that are gone.
 func contextDelta(seen map[string]string, snapshot string) (string, map[string]string) {
-	return contextDeltaMode(seen, seen == nil, snapshot)
+	return contextDeltaMode(seen, seen == nil, snapshot, nil)
 }
 
 // contextDeltaMode is contextDelta with full stated separately: after a compaction seen can hold only the last open
 // to-do index, kept as a comparison baseline even though the model no longer has the old blocks. next always retains
-// the raw index so a later block of changes can still be compared with it.
-func contextDeltaMode(seen map[string]string, full bool, snapshot string) (string, map[string]string) {
+// the raw index so a later block of changes can still be compared with it. frozen names sections whose exact body is
+// already carried by the conversation's frozen opening layer; a full delivery skips them but still records their text
+// in next so a later real edit is compared against the current snapshot.
+func contextDeltaMode(seen map[string]string, full bool, snapshot string, frozen ...map[string]bool) (string, map[string]string) {
+	var frozenSections map[string]bool
+	if len(frozen) > 0 {
+		frozenSections = frozen[0]
+	}
 	sections := snapshotSections(snapshot)
 	if len(sections) == 0 {
 		return "", seen
@@ -433,6 +439,9 @@ func contextDeltaMode(seen map[string]string, full bool, snapshot string) (strin
 					c.Sections = append(c.Sections, delta)
 				}
 			}
+		case full && frozenSections[s.Key]:
+			// The frozen system layer already contains this exact block (direction notes in the supervision policy,
+			// workspace rules in the fixed instructions); turn 1 and post-compaction full snapshots must not repeat it.
 		case full || !known:
 			c.Sections = append(c.Sections, prompts.TurnSection{Text: s.Text})
 		case old != s.Text:
@@ -467,7 +476,7 @@ func contextDeltaMode(seen map[string]string, full bool, snapshot string) (strin
 // turnContext delivery state: full states a restart/compaction baseline,
 // otherwise seen is the conversation's last delivered section map.
 func ContextDeltaMode(seen map[string]string, full bool, snapshot string) (string, map[string]string) {
-	return contextDeltaMode(seen, full, snapshot)
+	return contextDeltaMode(seen, full, snapshot, nil)
 }
 
 // SectionKey is the exported subject classifier.

@@ -185,7 +185,7 @@ func (s *Service) directionRolesChanged(ctx context.Context, before, after []str
 // directionContext is the block a new Agent gets for the directions its work belongs to: the direction of lead (the
 // leader conversation supervising or starting it; "" none) and those filed under one of the projects slugs. Only
 // directions with notes, current ones, each once, the lead's first; at most projectContextMost of them.
-func (s *Service) directionContext(ctx context.Context, lead string, slugs []string) string {
+func (s *Service) directionContext(ctx context.Context, lead string, slugs []string, suppressKnowledge bool) string {
 	cfg := s.settings(ctx)
 	var ids []string
 	if lead != "" && (slices.Contains(cfg.Leaders, lead) || s.hasActiveConversationNotes(ctx, lead)) {
@@ -207,7 +207,7 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 			continue
 		}
 		d := s.directionPrompt(ctx, id)
-		d.Lookup = s.knowledge.WorkerLookup(d.ProjectSlug, s.workerMemoryEnabled(ctx), cfg.Knowledge.BackgroundSearch())
+		d.Lookup, d.OmitWorkerKnowledge = s.knowledge.WorkerLookup(d.ProjectSlug, s.workerMemoryEnabled(ctx), cfg.Knowledge.BackgroundSearch()), suppressKnowledge || len(blocks) > 0
 		if block := prompts.RenderTodoDirection(d); block != "" {
 			blocks = append(blocks, block)
 		}

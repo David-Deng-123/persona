@@ -75,6 +75,55 @@ func TestDeliveryOpenIndexBaselineSurvivesCompaction(t *testing.T) {
 	}
 }
 
+func TestDeliveryFrozenDirectionNotesNotRepeated(t *testing.T) {
+	notes := prompts.DirectionNotes{Lang: "en", Name: "Weather", Notes: "Always run full CI before merge."}
+	block := prompts.RenderDirectionNotes(notes)
+	supervision := prompts.RenderSupervisionInstructions() + "\n\n" + block
+	snapshot := "- 现在：10:00\n- Direction notes:\n" + indentForTest("  ", block) + "- Agents：需要你 1 个\n"
+
+	// Turn 1 (full delivery): the notes are already in the frozen supervision policy.
+	first, next, full := DeliveryBlockOpening(nil, "", snapshot, supervision)
+	if !full || strings.Contains(first, "Always run full CI") {
+		t.Fatalf("turn 1 repeated frozen direction notes:\n%s", first)
+	}
+	seenMap, _ := CommitDelivery(map[string]map[string]string{}, nil, "c", next)
+
+	// Unchanged incremental turn stays deduplicated.
+	second, next2, _ := DeliveryBlockOpening(seenMap["c"], "", snapshot, supervision)
+	if strings.Contains(second, "Always run full CI") {
+		t.Fatalf("unchanged notes repeated:\n%s", second)
+	}
+	seenMap, _ = CommitDelivery(seenMap, nil, "c", next2)
+
+	// Post-compaction (seen reset) with the same frozen policy still omits them.
+	afterCompact, _, full2 := DeliveryBlockOpening(nil, "", snapshot, supervision)
+	if !full2 || strings.Contains(afterCompact, "Always run full CI") {
+		t.Fatalf("post-compaction repeated frozen direction notes:\n%s", afterCompact)
+	}
+
+	// A genuine live edit differs from the frozen block and is delivered.
+	edited := prompts.RenderDirectionNotes(prompts.DirectionNotes{Lang: "en", Name: "Weather", Notes: "Only ship after smoke test."})
+	editedSnapshot := "- 现在：10:00\n- Direction notes:\n" + indentForTest("  ", edited) + "- Agents：需要你 1 个\n"
+	changed, _, _ := DeliveryBlockOpening(nil, "", editedSnapshot, supervision)
+	if !strings.Contains(changed, "Only ship after smoke test.") {
+		t.Fatalf("edited direction notes not delivered:\n%s", changed)
+	}
+
+	// Without a frozen policy (legacy/unfrozen opening) the full snapshot carries the section as before.
+	legacy, _, _ := DeliveryBlockOpening(nil, "", snapshot, "")
+	if !strings.Contains(legacy, "Always run full CI") {
+		t.Fatalf("legacy opening without supervision baseline lost notes:\n%s", legacy)
+	}
+}
+
+func indentForTest(by, s string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+		b.WriteString(by + line + "\n")
+	}
+	return b.String()
+}
+
 func TestSupervisionDeliveryRequiresBothReceipts(t *testing.T) {
 	text := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{{
 		ID: "task", Kind: "ask", Decisions: prompts.RenderTodoDecisions(prompts.TodoDecisions{

@@ -149,7 +149,13 @@ func (o *Owner) SettledCompactions() *SettledCompactions { return &o.settledComp
 // leaves both the revision and the sections unchanged.
 func (o *Owner) TurnContext(id string, st record.View, snapshot, recoveryID, recovery, viewErrors string, revision int64) (string, func(*record.Store)) {
 	seen, openIndex := o.TurnContextBaseline(id)
-	block, next, _ := sessionassistant.DeliveryBlock(seen, openIndex, snapshot)
+	// The frozen supervision policy already carries unchanged direction notes; let the leaf skip that section on a
+	// full (turn 1 / post-compaction) delivery while still recording it for later change detection.
+	var supervision string
+	if opening := st.Opening(); opening != nil {
+		_, supervision, _, _, _ = opening.Inputs().Parts()
+	}
+	block, next, _ := sessionassistant.DeliveryBlockOpening(seen, openIndex, snapshot, supervision)
 	delivered := block != ""
 	block, recoveryID, recovery = RecoveryBlock(st, block, recoveryID, recovery)
 	if viewErrors != "" {

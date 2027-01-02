@@ -126,9 +126,9 @@ func (a preparationRequest[D]) Apply(p *Preparations, owner *nodeassistant.Owner
 			nonClaudeMD = cmp.Or(a.NonClaude.WorkGuide, nonClaudeMD)
 		}
 	}
-	shared := assistantskills.AppendWorkspaceSections(dir, a.WorkspaceInstructions, a.PluginSkills,
+	shared, sections := assistantskills.AppendWorkspaceSections(dir, a.WorkspaceInstructions, a.PluginSkills,
 		a.PinnedSkills, p.Selection(dir), &a.ClaudeMD, &fullClaudeMD, &nonClaudeMD, &fullNonClaudeMD)
-	p.SetWorkspace(dir, a.WorkspaceBaseline, shared)
+	p.SetWorkspace(dir, a.WorkspaceBaseline, shared, sections)
 	if a.Space != nil {
 		spaceMD, err := nodeassistant.PrepareSpaceDir(dir, a.Space.Slug, a.Space.InitialSpaceMD)
 		if err != nil {
