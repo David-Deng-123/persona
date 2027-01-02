@@ -42,11 +42,19 @@ func newHost(t *testing.T) *fakeHost {
 	return &fakeHost{FakeBase: platformtest.NewBase(t), unavailable: errUnavailable}
 }
 
-func (h *fakeHost) TasksKernelEnabled(context.Context) bool { return !h.kernelOff }
+func (h *fakeHost) component(managerID string) *Component {
+	return New(h, managerID,
+		WithAccessGates(h.tasksKernelEnabled, h.scopeTodo, h.extensionSeesTask),
+		WithTaskBook(h.ensureTodosLoaded, h.editTask, h.taskFound),
+		WithErrorHandlers(h.todosUnavailable, h.writeRepositoriesError),
+	)
+}
 
-// ScopeTodo decides as the root's does for an extension's token: on the to-do the route names, with whether the book
+func (h *fakeHost) tasksKernelEnabled(context.Context) bool { return !h.kernelOff }
+
+// scopeTodo decides as the root's does for an extension's token: on the to-do the route names, with whether the book
 // keeps it.
-func (h *fakeHost) ScopeTodo(fn http.HandlerFunc, allowed func(http.ResponseWriter, *http.Request, string, bool) bool) http.HandlerFunc {
+func (h *fakeHost) scopeTodo(fn http.HandlerFunc, allowed func(http.ResponseWriter, *http.Request, string, bool) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(assistantwire.RoleHeader) == "extension" {
 			id := r.PathValue("id")
@@ -60,7 +68,7 @@ func (h *fakeHost) ScopeTodo(fn http.HandlerFunc, allowed func(http.ResponseWrit
 	}
 }
 
-func (h *fakeHost) ExtensionSeesTask(_ context.Context, w http.ResponseWriter, id string) bool {
+func (h *fakeHost) extensionSeesTask(_ context.Context, w http.ResponseWriter, id string) bool {
 	h.asked = append(h.asked, "sees "+id)
 	if h.hidden {
 		w.WriteHeader(http.StatusTeapot) // the root writes its refusal; the routes only stop
@@ -69,9 +77,9 @@ func (h *fakeHost) ExtensionSeesTask(_ context.Context, w http.ResponseWriter, i
 	return true
 }
 
-func (h *fakeHost) EnsureTodosLoaded(context.Context) error { return h.loadErr }
+func (h *fakeHost) ensureTodosLoaded(context.Context) error { return h.loadErr }
 
-func (h *fakeHost) EditTask(_ context.Context, id string, e db.TodoEdit) (assistantwire.TaskWritten, error) {
+func (h *fakeHost) editTask(_ context.Context, id string, e db.TodoEdit) (assistantwire.TaskWritten, error) {
 	h.asked = append(h.asked, fmt.Sprintf("edit %s quiet=%t", id, e.Quiet != nil && *e.Quiet))
 	if h.editErr != nil {
 		return assistantwire.TaskWritten{}, h.editErr
@@ -79,16 +87,16 @@ func (h *fakeHost) EditTask(_ context.Context, id string, e db.TodoEdit) (assist
 	return assistantwire.TaskWritten{ID: assistantwire.TaskID(id), Title: "Fix the login crash", Quiet: *e.Quiet}, nil
 }
 
-func (h *fakeHost) TaskFound(_ context.Context, id string) (bool, error) {
+func (h *fakeHost) taskFound(_ context.Context, id string) (bool, error) {
 	if h.findErr != nil {
 		return false, h.findErr
 	}
 	return id == "task-1" && !h.missing, nil
 }
 
-func (h *fakeHost) TodosUnavailable() error { return h.unavailable }
+func (h *fakeHost) todosUnavailable() error { return h.unavailable }
 
-func (h *fakeHost) WriteRepositoriesError(w http.ResponseWriter, err error) {
+func (h *fakeHost) writeRepositoriesError(w http.ResponseWriter, err error) {
 	h.asked = append(h.asked, "repositories "+err.Error())
 	w.WriteHeader(http.StatusFailedDependency)
 }
@@ -125,7 +133,7 @@ func codeOf(t *testing.T, w *httptest.ResponseRecorder) string {
 
 func TestHandleTodoAndTaskServesBothEntriesAndScopesOnlyTheTaskItem(t *testing.T) {
 	h := newHost(t)
-	c := New(h, assistantwire.AssistantID)
+	c := h.component(assistantwire.AssistantID)
 	ran := 0
 	fn := func(w http.ResponseWriter, r *http.Request) { ran++ }
 	const (
@@ -211,7 +219,8 @@ func TestPutTaskQuiet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
 			h.loadErr, h.editErr = tc.loadErr, tc.editErr
-			New(h, assistantwire.AssistantID).HandleTask(assistantwire.RouteTaskQuiet, New(h, assistantwire.AssistantID).PutTaskQuiet)
+			c := h.component(assistantwire.AssistantID)
+			c.HandleTask(assistantwire.RouteTaskQuiet, c.PutTaskQuiet)
 			w := serve(t, h, assistantwire.RouteTaskQuiet, "/api/v1/tasks/task-1/quiet", tc.role, tc.body)
 			if w.Code != tc.wantCode {
 				t.Fatalf("status %d %s, want %d", w.Code, w.Body, tc.wantCode)
@@ -249,7 +258,7 @@ func TestOwnerTaskID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
 			h.findErr = tc.findErr
-			c := New(h, assistantwire.AssistantID)
+			c := h.component(assistantwire.AssistantID)
 			var got string
 			var ok bool
 			h.Handle("GET /api/v1/tasks/{id}/links", func(w http.ResponseWriter, r *http.Request) { got, ok = c.OwnerTaskID(w, r) })
@@ -313,7 +322,7 @@ func TestWriteLinkError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
 			w := httptest.NewRecorder()
-			New(h, assistantwire.AssistantID).WriteLinkError(w, tc.err)
+			h.component(assistantwire.AssistantID).WriteLinkError(w, tc.err)
 			if w.Code != tc.wantCode {
 				t.Fatalf("status %d %s, want %d", w.Code, w.Body, tc.wantCode)
 			}

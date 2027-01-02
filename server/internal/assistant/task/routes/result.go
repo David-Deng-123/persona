@@ -32,14 +32,20 @@ func (c *Component) ResultHandler(
 			return
 		}
 		id := r.PathValue("id")
-		ctx, leave, ok := track(r.Context(), id)
-		if !ok {
-			apierr.Write(w, http.StatusServiceUnavailable, c.host.TodosUnavailable())
+		if track == nil || release == nil {
+			apierr.Write(w, http.StatusServiceUnavailable, c.todosUnavailable())
 			return
 		}
-		defer leave()
-		if err := c.host.EnsureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, c.host.TodosUnavailable())
+		ctx, leave, ok := track(r.Context(), id)
+		if !ok {
+			apierr.Write(w, http.StatusServiceUnavailable, c.todosUnavailable())
+			return
+		}
+		if leave != nil {
+			defer leave()
+		}
+		if err := c.ensureTodosLoaded(ctx); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, c.todosUnavailable())
 			return
 		}
 		out, err := release(ctx, id, in.ResultID)
@@ -49,7 +55,7 @@ func (c *Component) ResultHandler(
 		case errors.Is(err, taskapp.ErrTaskResultChanged):
 			apierr.WriteCode(w, http.StatusConflict, "task_result_changed", i18n.Err("assistant-tasks.result_changed"))
 		case err != nil:
-			c.host.Logf("task result: release: %v", err)
+			c.hostLogf("task result: release: %v", err)
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-tasks.result_retryable"))
 		default:
 			if out.State == assistantwire.TaskResultSending {

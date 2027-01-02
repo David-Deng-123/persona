@@ -23,7 +23,7 @@ func TestHandleWave0ThreadRegistersBothPaths(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
-			c := New(h, "")
+			c := h.component("")
 			calls := 0
 			shared := func(http.ResponseWriter, *http.Request) { calls++ }
 

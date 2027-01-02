@@ -2222,10 +2222,11 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   quiet write, the owner's check before a task's links and prerequisites, a missing task's 404 and the link routes'
   errors. `task_writes.go` and `task_links.go` moved with the codemod (`server/scripts/assistant_extract/taskroutes.map`
   has the replay command and the hand edits, so an open branch of #19908 can replay the move). They hold no state, so
-  the root makes them at each use through `taskRoutesOf(s)` (`taskroutes_wire.go`, with their `Host` over
-  `platform.Base` and `platform.Routes`), and the `Service` gains neither a field nor a method. Their `Host` asks the
-  to-do book in narrow words: whether an extension may see a task, an edit answered as the task written, whether a task
-  is found, and the book's error when it cannot be loaded. `service.go`, `bus.go` and the to-do and task files (#19908's
+  the root makes them at each use through `taskRoutesOf(s)` (`taskroutes_wire.go`, passing `*Service` directly as
+  `Host` over `platform.Base` and `platform.Routes` and wiring the narrow to-do book, access-gate, and error-handler
+  collaborators via construction options), and the `Service` gains neither a field nor a method. The collaborators ask
+  the to-do book in narrow words: whether an extension may see a task, an edit answered as the task written, whether a
+  task is found, and the book's error when it cannot be loaded. `service.go`, `bus.go` and the to-do and task files (#19908's
   lane) compile unchanged through one-line forwarders. The root's own part of the writes and links stays in
   `taskroutes_wire.go`: the task as written from the root's `Todo`, and the root's side of `assistant/task/taskapp`'s
   `Host` (the inbox commit, the repository links), which read and write the to-do book under its locks. The root's

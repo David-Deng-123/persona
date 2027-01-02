@@ -42,7 +42,7 @@ func TestResultHandlerKeepsBothOwnerRoutes(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					h := newHost(t)
 					h.loadErr = tc.loadErr
-					c := New(h, assistantwire.AssistantID)
+					c := h.component(assistantwire.AssistantID)
 					calls := 0
 					track := func(ctx context.Context, id string) (context.Context, func(), bool) {
 						if id != "task-1" {

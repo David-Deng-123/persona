@@ -17,7 +17,7 @@ import (
 // HandleTodoAndTask installs both public entries for one command. The handlers
 // share validation, side effects and persistence, with the response at the edge.
 func (c *Component) HandleTodoAndTask(todo, task string, fn http.HandlerFunc) {
-	c.host.Handle(todo, fn)
+	c.hostHandle(todo, fn)
 	c.HandleTask(task, fn)
 }
 
@@ -34,7 +34,7 @@ func (c *Component) HandleWave0Thread(pattern string, fn http.HandlerFunc) {
 }
 
 func (c *Component) handleWave0(twins map[string]string, pattern string, fn http.HandlerFunc) {
-	c.host.Handle(pattern, fn)
+	c.hostHandle(pattern, fn)
 	if task, ok := twins[pattern]; ok {
 		c.HandleTask(task, fn)
 	}
@@ -45,12 +45,12 @@ func (c *Component) handleWave0(twins map[string]string, pattern string, fn http
 // is gated like a real module route: 404 while task-workspace is off or built out, 403 for a non-owner role. Keeping
 // the map and callback here lets root registration sites stay equal-line replacements (#34278).
 func (c *Component) HandleWorkspaceWave0(pattern string, fn http.HandlerFunc) {
-	c.host.Handle(pattern, fn)
+	c.hostHandle(pattern, fn)
 	modulePattern, ok := assistantwire.Wave0WorkspaceTwin[pattern]
 	if !ok {
 		return
 	}
-	c.host.Handle(modulePattern, c.workspaceAliasGate(fn))
+	c.hostHandle(modulePattern, c.workspaceAliasGate(fn))
 }
 
 // workspaceAliasGate applies the module switch, owner-role and manager-target contract the task-workspace module's
@@ -69,7 +69,7 @@ func (c *Component) workspaceAliasGate(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		write := r.Method != http.MethodGet && r.Method != http.MethodHead
-		if !settings.RequireManager(w, r, c.managerID, write) {
+		if !settings.RequireManager(w, r, c.effectiveManagerID(), write) {
 			return
 		}
 		next(w, r)
@@ -82,7 +82,7 @@ func (c *Component) HandleTask(pattern string, fn http.HandlerFunc) {
 	if assistantwire.IsTaskItemRoute(pattern) {
 		fn = c.taskScoped(fn)
 	}
-	c.host.Handle(pattern, WithKernel(c.host.TasksKernelEnabled, fn))
+	c.hostHandle(pattern, WithKernel(c.tasksKernelEnabled, fn))
 }
 
 // TaskItemRequest says whether r came in on one task's own route (/api/v1/tasks/{id}…).
@@ -91,12 +91,12 @@ func TaskItemRequest(r *http.Request) bool {
 }
 
 func (c *Component) taskScoped(next http.HandlerFunc) http.HandlerFunc {
-	return c.host.ScopeTodo(next, func(w http.ResponseWriter, r *http.Request, id string, kept bool) bool {
+	return c.scopeTodo(next, func(w http.ResponseWriter, r *http.Request, id string, kept bool) bool {
 		if !kept {
 			writeTaskNotFound(w)
 			return false
 		}
-		return c.host.ExtensionSeesTask(r.Context(), w, id)
+		return c.extensionSeesTask(r.Context(), w, id)
 	})
 }
 
@@ -119,11 +119,11 @@ func (c *Component) PutTaskQuiet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if err := c.host.EnsureTodosLoaded(ctx); err != nil {
-		apierr.Write(w, http.StatusServiceUnavailable, c.host.TodosUnavailable())
+	if err := c.ensureTodosLoaded(ctx); err != nil {
+		apierr.Write(w, http.StatusServiceUnavailable, c.todosUnavailable())
 		return
 	}
-	written, err := c.host.EditTask(ctx, r.PathValue("id"), db.TodoEdit{Quiet: in.Quiet})
+	written, err := c.editTask(ctx, r.PathValue("id"), db.TodoEdit{Quiet: in.Quiet})
 	switch {
 	case errors.Is(err, db.ErrTodoNotFound):
 		writeTaskNotFound(w)
@@ -151,9 +151,9 @@ func (c *Component) OwnerTaskID(w http.ResponseWriter, r *http.Request) (string,
 		return "", false
 	}
 	id := r.PathValue("id")
-	found, err := c.host.TaskFound(r.Context(), id)
+	found, err := c.taskFound(r.Context(), id)
 	if err != nil {
-		apierr.Write(w, http.StatusServiceUnavailable, c.host.TodosUnavailable())
+		apierr.Write(w, http.StatusServiceUnavailable, c.todosUnavailable())
 		return "", false
 	}
 	if !found {
