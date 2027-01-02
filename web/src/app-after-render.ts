@@ -31,7 +31,7 @@ startCompatGuard({
   },
 });
 startLanguageSync();
-// Loop animations pause while nobody watches the page (lib/motion-rest.ts): the display frame loop is the battery drain.
+// Loop animations pause while the tab is hidden (lib/motion-rest.ts): the display frame loop is the battery drain.
 startMotionRest();
 // Report the browser zone to the assistant profile so usage history and title dates use the user's zone (G16/G22).
 whenStartupSidebar(startBrowserTimezoneSync);

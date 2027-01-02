@@ -1,108 +1,8 @@
+// @vitest-environment jsdom
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AWAY_REST_MS, createMotionRest, documentLoops, IDLE_REST_MS } from "./motion-rest";
-
-afterEach(() => vi.useRealTimers());
-
-function page(start: { hidden?: boolean; focused?: boolean } = {}) {
-  const env = { hidden: start.hidden ?? false, focused: start.focused ?? true };
-  const applied: boolean[] = [];
-  const rest = createMotionRest({
-    now: () => Date.now(),
-    hidden: () => env.hidden,
-    focused: () => env.focused,
-    setTimer: (fn, ms) => setTimeout(fn, ms),
-    clearTimer: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
-    apply: (r) => applied.push(r),
-  });
-  return { env, applied, rest };
-}
-
-describe("motion rest clock", () => {
-  it("rests after a minute without input on a shown, focused page and wakes at the next input", () => {
-    vi.useFakeTimers();
-    const { rest, applied } = page();
-    vi.advanceTimersByTime(IDLE_REST_MS - 1);
-    expect(rest.resting()).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(rest.resting()).toBe(true);
-    expect(applied).toEqual([true]);
-    rest.activity();
-    expect(rest.resting()).toBe(false);
-    expect(applied).toEqual([true, false]);
-    vi.advanceTimersByTime(IDLE_REST_MS);
-    expect(rest.resting()).toBe(true);
-    rest.dispose();
-  });
-
-  it("keeps one timer however often the pointer moves, and counts the wait from the last input", () => {
-    vi.useFakeTimers();
-    const { rest } = page();
-    for (let i = 0; i < 50; i++) {
-      vi.advanceTimersByTime(1_000);
-      rest.activity();
-      expect(vi.getTimerCount()).toBe(1);
-    }
-    vi.advanceTimersByTime(IDLE_REST_MS - 1);
-    expect(rest.resting()).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(rest.resting()).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("rests at once when hidden, with no timer left, and wakes when shown", () => {
-    vi.useFakeTimers();
-    const { rest, env } = page();
-    env.hidden = true;
-    rest.pageChanged();
-    expect(rest.resting()).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-    rest.activity(); // a hidden page gets no real input; nothing wakes it but showing it
-    expect(rest.resting()).toBe(true);
-    env.hidden = false;
-    rest.pageChanged();
-    expect(rest.resting()).toBe(false);
-    expect(vi.getTimerCount()).toBe(1);
-  });
-
-  it("rests ten seconds after the window loses the focus unless the pointer moves over it", () => {
-    vi.useFakeTimers();
-    const { rest, env } = page();
-    vi.advanceTimersByTime(30_000);
-    env.focused = false;
-    rest.blurred();
-    vi.advanceTimersByTime(AWAY_REST_MS - 1);
-    expect(rest.resting()).toBe(false);
-    rest.activity(); // hovering the unfocused window
-    vi.advanceTimersByTime(AWAY_REST_MS - 1);
-    expect(rest.resting()).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(rest.resting()).toBe(true);
-    env.focused = true;
-    rest.pageChanged();
-    expect(rest.resting()).toBe(false);
-  });
-
-  it("keeps resting loops paused when the window then loses the focus", () => {
-    vi.useFakeTimers();
-    const { rest, env, applied } = page();
-    vi.advanceTimersByTime(IDLE_REST_MS);
-    expect(rest.resting()).toBe(true);
-    env.focused = false;
-    rest.blurred();
-    expect(rest.resting()).toBe(true);
-    expect(applied).toEqual([true]);
-    expect(vi.getTimerCount()).toBe(0);
-    env.focused = true;
-    rest.pageChanged(); // focus comes back: play
-    expect(rest.resting()).toBe(false);
-  });
-
-  it("starts resting on a page opened hidden", () => {
-    vi.useFakeTimers();
-    expect(page({ hidden: true }).rest.resting()).toBe(true);
-  });
-});
+import { documentLoops } from "./motion-rest";
 
 function fakeAnimation(iterations: number, playState: AnimationPlayState = "running") {
   const a = {
@@ -113,6 +13,121 @@ function fakeAnimation(iterations: number, playState: AnimationPlayState = "runn
   };
   return a;
 }
+
+/** The app's own start on the test's real document and window, as a fresh page: `loops` are what the page runs. */
+async function openPage(loops: ReturnType<typeof fakeAnimation>[], visibility: DocumentVisibilityState = "visible") {
+  let state = visibility;
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  Object.defineProperty(document, "getAnimations", { configurable: true, value: () => loops });
+  const onDocument = vi.spyOn(document, "addEventListener");
+  const onWindow = vi.spyOn(window, "addEventListener");
+  vi.resetModules();
+  const rest = await import("./motion-rest");
+  rest.startMotionRest();
+  const added = [
+    ...onDocument.mock.calls.map((call) => ({ on: document, call })),
+    ...onWindow.mock.calls.map((call) => ({ on: window, call })),
+  ];
+  closePage = () => added.forEach(({ on, call: [type, listener, options] }) => on.removeEventListener(type, listener, options));
+  const show = (next: DocumentVisibilityState) => {
+    state = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  return { rest, hide: () => show("hidden"), show: () => show("visible") };
+}
+
+let closePage = () => {};
+const resting = () => document.documentElement.hasAttribute("data-motion-rest");
+
+afterEach(() => {
+  closePage();
+  closePage = () => {};
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(document, "getAnimations");
+  delete document.documentElement.dataset.motionRest;
+  document.body.replaceChildren();
+});
+
+describe("a page on screen", () => {
+  it("keeps its loops moving however long the window is unfocused", async () => {
+    vi.useFakeTimers();
+    const loop = fakeAnimation(Infinity);
+    await openPage([loop]);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(loop.pause).not.toHaveBeenCalled();
+    expect(resting()).toBe(false);
+  });
+
+  it("keeps its loops moving however long nobody touches it, with no timer waiting", async () => {
+    vi.useFakeTimers();
+    const loop = fakeAnimation(Infinity);
+    await openPage([loop]);
+    window.dispatchEvent(new Event("pointermove"));
+    window.dispatchEvent(new Event("keydown"));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(loop.pause).not.toHaveBeenCalled();
+    expect(resting()).toBe(false);
+  });
+});
+
+describe("a hidden tab", () => {
+  it("pauses its loops at once and plays them at once when shown", async () => {
+    const loop = fakeAnimation(Infinity);
+    const entrance = fakeAnimation(1);
+    const page = await openPage([loop, entrance]);
+    page.hide();
+    expect(loop.playState).toBe("paused");
+    expect(entrance.pause).not.toHaveBeenCalled();
+    expect(resting()).toBe(true);
+    page.show();
+    expect(loop.playState).toBe("running");
+    expect(resting()).toBe(false);
+  });
+
+  it("stays at rest through focus and input: only showing it wakes the loops", async () => {
+    const loop = fakeAnimation(Infinity);
+    const page = await openPage([loop]);
+    page.hide();
+    for (const type of ["blur", "focus", "pointermove", "keydown"]) window.dispatchEvent(new Event(type));
+    expect(loop.playState).toBe("paused");
+    expect(loop.play).not.toHaveBeenCalled();
+    page.show();
+    expect(loop.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("rests from the start on a page opened hidden", async () => {
+    const loop = fakeAnimation(Infinity);
+    const page = await openPage([loop], "hidden");
+    expect(loop.playState).toBe("paused");
+    page.show();
+    expect(loop.playState).toBe("running");
+  });
+
+  it("holds loops that start while hidden until it is shown, and lets entrance animations finish", async () => {
+    const page = await openPage([]);
+    const cssLoop = fakeAnimation(Infinity);
+    const beforeLoop = fakeAnimation(Infinity); // on the element's ::before, which getAnimations() lists with subtree only
+    const entrance = fakeAnimation(1);
+    const el = document.body.appendChild(document.createElement("div"));
+    Object.assign(el, { getAnimations: (options?: GetAnimationsOptions) => [cssLoop, entrance, ...(options?.subtree ? [beforeLoop] : [])] });
+    const start = () => el.dispatchEvent(new Event("animationstart", { bubbles: true }));
+    const scriptLoop = fakeAnimation(Infinity);
+    page.hide();
+    start();
+    page.rest.restIfResting([scriptLoop as unknown as Animation]);
+    expect([cssLoop.playState, beforeLoop.playState, scriptLoop.playState]).toEqual(["paused", "paused", "paused"]);
+    expect(entrance.pause).not.toHaveBeenCalled();
+    page.show();
+    expect([cssLoop.playState, beforeLoop.playState, scriptLoop.playState]).toEqual(["running", "running", "running"]);
+    start(); // on screen, a new loop just plays
+    page.rest.restIfResting([scriptLoop as unknown as Animation]);
+    expect([cssLoop.pause.mock.calls.length, scriptLoop.pause.mock.calls.length]).toEqual([1, 1]);
+  });
+});
 
 describe("document loops", () => {
   it("pauses only running loops and plays again only those it paused", () => {
@@ -157,7 +172,7 @@ describe("loops the script cannot see", () => {
   });
 
   it("holds busy loops in CSS while resting, for one a control releases mid-rest", () => {
-    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const css = readFileSync(resolve(import.meta.dirname, "../styles.css"), "utf8");
     expect(css).toContain(":root[data-motion-rest] .busy-motion, :root[data-motion-rest] .busy-motion::before, :root[data-motion-rest] .busy-motion::after { animation-play-state: paused !important; }");
   });
 });

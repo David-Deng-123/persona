@@ -63,7 +63,7 @@ export function useFaceMotion<T extends Element>(drawn: string) {
         running.push(el.animate(loop.keyframes, { duration: loop.duration, delay: Number(el.dataset.loopDelay ?? 0), iterations: Infinity }));
       });
     }
-    restIfResting(running); // nobody is watching: they start paused and play with the page's other loops
+    restIfResting(running); // in a hidden tab they start paused and play with the page's other loops
     return () => running.forEach((a) => a.cancel());
   }, [drawn, reduce]);
   return ref;
