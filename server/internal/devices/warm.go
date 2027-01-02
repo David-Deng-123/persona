@@ -19,6 +19,20 @@ import (
 // test shortens it on its own machine instead of swapping a package var under another test's goroutines.
 const reconnectGrace = 5 * time.Second
 
+// serviceReconnectGrace is the longer window for kindService machines: the manager dials the computer's connector,
+// whose reconnect path (connector plus hub bus) takes longer than a resident node restarting on the machine itself.
+const serviceReconnectGrace = 12 * time.Second
+
+// defaultReconnectGrace picks the per-machine reconnect grace from its configured kind. Service connectors get the
+// longer window; local, SSH, tailcat and link keep the resident-node default (link machines are excluded from warm
+// display in detach regardless of the value).
+func defaultReconnectGrace(kind string) time.Duration {
+	if kind == kindService {
+		return serviceReconnectGrace
+	}
+	return reconnectGrace
+}
+
 const (
 	warmKey   = "hub.warm_machines"
 	warmGrace = 30 * time.Second // shown as before at most this long without its node

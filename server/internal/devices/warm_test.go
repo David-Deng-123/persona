@@ -88,3 +88,98 @@ func TestShownListedAndUntil(t *testing.T) {
 		t.Fatal("a machine there is none of")
 	}
 }
+
+// defaultReconnectGrace gives service connectors a longer window than resident-node machines; every other kind keeps
+// the 5 s default (issue #53601).
+func TestDefaultReconnectGrace(t *testing.T) {
+	if got := defaultReconnectGrace(kindService); got != serviceReconnectGrace {
+		t.Fatalf("default grace for kind %q = %v, want %v", kindService, got, serviceReconnectGrace)
+	}
+	if serviceReconnectGrace <= reconnectGrace {
+		t.Fatalf("service grace %v must exceed the resident-node grace %v", serviceReconnectGrace, reconnectGrace)
+	}
+	for _, kind := range []string{"local", "ssh", "tailcat", kindLink, kindHub, ""} {
+		if got := defaultReconnectGrace(kind); got != reconnectGrace {
+			t.Fatalf("default grace for kind %q = %v, want %v", kind, got, reconnectGrace)
+		}
+	}
+}
+
+// newMachine copies the grace its kind defaults to.
+func TestNewMachineReconnectGrace(t *testing.T) {
+	h := newTestDevices(t)
+	cases := []struct {
+		kind string
+		want time.Duration
+	}{
+		{kindService, serviceReconnectGrace},
+		{"local", reconnectGrace},
+		{"ssh", reconnectGrace},
+		{"tailcat", reconnectGrace},
+		{kindLink, reconnectGrace},
+	}
+	for _, tc := range cases {
+		m := newMachine(h, MachineConfig{ID: "m-" + tc.kind, Kind: tc.kind})
+		if m.reconnectGrace != tc.want {
+			t.Fatalf("newMachine kind %q: reconnectGrace = %v, want %v", tc.kind, m.reconnectGrace, tc.want)
+		}
+	}
+}
+
+// A service machine whose connector drops stays shown as before past the old 5 s resident grace, up to its own 12 s
+// window. synctest advances virtual time, so the >5 s window is simulated instantly.
+func TestServiceMachineWarmAcrossReconnectWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestDevices(t)
+		m := newMachine(h, MachineConfig{ID: "svc", Name: "svc", Kind: kindService})
+		if m.reconnectGrace != serviceReconnectGrace {
+			t.Fatalf("service machine grace = %v, want %v", m.reconnectGrace, serviceReconnectGrace)
+		}
+		h.addEntry(m)
+		m.mu.Lock()
+		m.online = true
+		m.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking}}
+		m.mu.Unlock()
+		m.detach(errors.New("connector closed"), false)
+		if !m.snapshot().Online {
+			t.Fatal("a service node that just disconnected shows offline at once")
+		}
+		// 7 s: past the old 5 s resident grace, inside the 12 s service grace.
+		<-time.After(7 * time.Second)
+		synctest.Wait()
+		m.mu.Lock()
+		warm := m.warmLocked(time.Now())
+		m.mu.Unlock()
+		if !warm || !m.snapshot().Online {
+			t.Fatalf("service machine left the warm window after 7 s (grace %v): warm=%v online=%v",
+				serviceReconnectGrace, warm, m.snapshot().Online)
+		}
+		// Past 12 s the grace ends and the machine reports offline.
+		<-time.After(6 * time.Second)
+		synctest.Wait()
+		if m.snapshot().Online {
+			t.Fatal("service machine still online after its 12 s grace")
+		}
+	})
+}
+
+// A local machine keeps the 5 s default and goes offline on the same schedule as before the service change.
+func TestLocalMachineGraceUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestDevices(t)
+		m := newMachine(h, MachineConfig{ID: "local", Name: "local", Kind: "local"})
+		if m.reconnectGrace != reconnectGrace {
+			t.Fatalf("local machine grace = %v, want %v", m.reconnectGrace, reconnectGrace)
+		}
+		h.addEntry(m)
+		m.mu.Lock()
+		m.online = true
+		m.mu.Unlock()
+		m.detach(errors.New("node exited"), false)
+		<-time.After(6 * time.Second)
+		synctest.Wait()
+		if m.snapshot().Online {
+			t.Fatal("a local machine with the default 5 s grace stayed online past 6 s")
+		}
+	})
+}
