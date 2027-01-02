@@ -375,7 +375,7 @@ func (s *coldScan) visitHighlight(seq int, line []byte) {
 	}
 }
 
-const coldRecordVersion = 3 // 2: treeRec.seq. 3: an Orca chat's lines read without what Orca puts around them.
+const coldRecordVersion = 4 // 2: treeRec.seq. 3: an Orca chat's lines read without what Orca puts around them. 4: highlightEvent scheduleQuiet fields.
 
 type coldRecord struct {
 	hasTree, hasInputs, hasHighlights bool
@@ -928,6 +928,9 @@ func (e *diskEnc) highlightEvent(ev highlightEvent) {
 	e.u8(boolByte(ev.taskReviewUserCheck))
 	e.u8(boolByte(ev.taskReviewBackground))
 	e.str(ev.supervisionFinishVis)
+	e.u8(boolByte(ev.scheduleQuietCall))
+	e.u8(boolByte(ev.scheduleQuietBad))
+	e.u8(boolByte(ev.scheduleQuietOK))
 }
 
 func (d *diskDec) highlightEvent() highlightEvent {
@@ -957,5 +960,8 @@ func (d *diskDec) highlightEvent() highlightEvent {
 	ev.taskReviewUserCheck = d.u8() != 0
 	ev.taskReviewBackground = d.u8() != 0
 	ev.supervisionFinishVis = d.str()
+	ev.scheduleQuietCall = d.u8() != 0
+	ev.scheduleQuietBad = d.u8() != 0
+	ev.scheduleQuietOK = d.u8() != 0
 	return ev
 }

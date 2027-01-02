@@ -307,6 +307,114 @@ func TestDiskColdHighlightProjectionAndTreeRestartReuse(t *testing.T) {
 	}
 }
 
+func TestDiskColdHighlightProjectionPreservesScheduleQuietOnRestart(t *testing.T) {
+	store := useTempDiskIndex(t, 64<<20)
+	smallColdWindow(t)
+
+	// Verify codec round-trip for scheduleQuiet flags and rejection of stale v3 payloads.
+	sample := coldRecord{
+		hasTree:       true,
+		hasHighlights: true,
+		events: []highlightEvent{
+			{id: "q1", seq: 2, role: "assistant", kind: proto.KindToolUse, toolUseID: "tu-1", scheduleQuietCall: true},
+			{id: "q2", seq: 3, role: "user", kind: proto.KindToolResult, toolUseID: "tu-1", scheduleQuietOK: true},
+			{id: "q3", seq: 4, role: "user", kind: proto.KindToolResult, toolUseID: "tu-2", scheduleQuietBad: true},
+		},
+	}
+	encoded := encodeColdRecord(sample)
+	decoded, ok := decodeColdRecord(encoded)
+	if !ok || len(decoded.events) != 3 ||
+		!decoded.events[0].scheduleQuietCall ||
+		!decoded.events[1].scheduleQuietOK ||
+		!decoded.events[2].scheduleQuietBad {
+		t.Fatalf("cold record codec lost scheduleQuiet fields: ok=%v events=%+v", ok, decoded.events)
+	}
+	stale := append([]byte(nil), encoded...)
+	stale[0] = 3
+	if _, ok := decodeColdRecord(stale); ok {
+		t.Fatal("decodeColdRecord accepted stale v3 record")
+	}
+
+	// Build a transcript where both quiet and visible scheduled runs sit in the cold prefix.
+	path := filepath.Join(t.TempDir(), "cold-schedule-quiet.jsonl")
+	var b strings.Builder
+	quietUser, _ := json.Marshal("<persona-context kind=\"message-source\" title=\"\">\n{\"kind\":\"scheduled_task\",\"title\":\"Hourly patrol\"}\n</persona-context>\npatrol tick 1")
+	visUser, _ := json.Marshal("<persona-context kind=\"message-source\" title=\"\">\n{\"kind\":\"scheduled_task\",\"title\":\"Daily digest\"}\n</persona-context>\npatrol tick 2")
+	fmt.Fprintf(&b, `{"type":"user","uuid":"sq-u","timestamp":"2026-11-10T10:00:00Z","message":{"role":"user","content":%s}}`+"\n", quietUser)
+	fmt.Fprintf(&b, `{"type":"assistant","uuid":"sq-tu","parentUuid":"sq-u","timestamp":"2026-11-10T10:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call-quiet","name":"mcp__persona__schedule_run_quiet","input":{}}]}}`+"\n")
+	fmt.Fprintf(&b, `{"type":"user","uuid":"sq-tr","parentUuid":"sq-tu","timestamp":"2026-11-10T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-quiet","content":"{\"quiet\":true}"}]}}`+"\n")
+	fmt.Fprintf(&b, `{"type":"user","uuid":"sv-u","parentUuid":"sq-tr","timestamp":"2026-11-10T10:01:00Z","message":{"role":"user","content":%s}}`+"\n", visUser)
+	fmt.Fprintf(&b, `{"type":"assistant","uuid":"sv-a","parentUuid":"sv-u","timestamp":"2026-11-10T10:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"All checks passed"}]}}`+"\n")
+	parent := "sv-a"
+	for i := 0; i < 60; i++ {
+		u, a := fmt.Sprintf("u%d", i), fmt.Sprintf("a%d", i)
+		fmt.Fprintf(&b, `{"type":"user","uuid":%q,"parentUuid":%q,"timestamp":"2026-11-10T10:02:00Z","message":{"role":"user","content":"owner message %d"}}`+"\n", u, parent, i)
+		fmt.Fprintf(&b, `{"type":"assistant","uuid":%q,"parentUuid":%q,"timestamp":"2026-11-10T10:02:01Z","message":{"role":"assistant","content":[{"type":"text","text":"reply %d %s"}]}}`+"\n", a, u, i, strings.Repeat("pad ", 50))
+		parent = a
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var visits atomic.Int64
+	hook := func(highlights bool, seq int) {
+		if highlights == coldScanHighlights {
+			visits.Add(1)
+		}
+	}
+	coldScanLineHook.Store(&hook)
+	t.Cleanup(func() { coldScanLineHook.Store(nil) })
+
+	f1 := NewFile(path)
+	if _, err := f1.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := f1.compactUserInputsWithHighlights(context.Background(), 0, true, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visits.Load() == 0 {
+		t.Fatal("first cold highlight scan did not run")
+	}
+	if len(recordFiles(t, store.Dir(), "cold-projections")) == 0 {
+		t.Fatal("cold highlight projection was not persisted")
+	}
+	assertScheduledTurns := func(label string, idx proto.UserInputIndex) {
+		t.Helper()
+		var hasQuiet, hasVisible bool
+		for _, pos := range idx.Inputs {
+			if pos.ID == "sq-u#0" {
+				hasQuiet = true
+			}
+			if pos.ID == "sv-u#0" && pos.Origin == proto.OriginScheduledTask {
+				hasVisible = true
+			}
+		}
+		if hasQuiet {
+			t.Fatalf("%s leaked quiet scheduled run sq-u#0", label)
+		}
+		if !hasVisible {
+			t.Fatalf("%s dropped visible scheduled run sv-u#0", label)
+		}
+	}
+	assertScheduledTurns("cold scan", want)
+
+	visits.Store(0)
+	f2 := NewFile(path)
+	if _, err := f2.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f2.compactUserInputsWithHighlights(context.Background(), 0, true, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visits.Load() != 0 {
+		t.Fatalf("restart highlight projection rescanned %d lines", visits.Load())
+	}
+	assertScheduledTurns("restart reuse", got)
+	sameIndex(t, "restart schedule_run_quiet projection", got, want)
+}
+
 func oversizedToolTranscript(t testing.TB, dir string, text string) (path string, id string) {
 	t.Helper()
 	p := filepath.Join(dir, "big-tool.jsonl")
