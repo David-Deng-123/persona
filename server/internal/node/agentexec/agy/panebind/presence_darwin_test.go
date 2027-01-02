@@ -78,13 +78,18 @@ func TestPresenceLockOwnedByPIDsDarwin(t *testing.T) {
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "presence", migPbTestID+".lock")
 	runLsof := func(_ context.Context, args ...string) ([]byte, int, error) {
-		if slices.Equal(args, []string{"-n", "-P", "-p", "2002", "-Fn"}) {
-			return []byte("p2002\nf4\nn" + lockPath + "\n"), 0, nil
+		switch {
+		case slices.Equal(args, []string{"-n", "-P", "-p", "2002", "-Ffln"}):
+			return []byte("p2002\nf4\nlW\nn" + lockPath + "\n"), 0, nil
+		case slices.Equal(args, []string{"-n", "-P", "-p", "1001", "-Ffln"}):
+			// Stale unlocked open FD on lockPath + open brain dir must NOT claim ownership.
+			return []byte("p1001\nf3\nn" + lockPath + "\nf4\nn" + filepath.Join(dir, "brain", migPbTestID) + "\n"), 0, nil
+		case slices.Equal(args, []string{"-n", "-P", "-p", "1002", "-Ffln"}):
+			// Read-locked FD must NOT claim exclusive write ownership.
+			return []byte("p1002\nf4\nlR\nn" + lockPath + "\n"), 0, nil
+		default:
+			return nil, 1, nil
 		}
-		if slices.Equal(args, []string{"-n", "-P", "-p", "1001", "-Fn"}) {
-			return []byte("p1001\nf4\nn" + filepath.Join(dir, "brain", migPbTestID) + "\n"), 0, nil
-		}
-		return nil, 1, nil
 	}
 
 	if panebind.PresenceLockOwnedByPIDsWithLsof(t.Context(), lockPath, []int{2002}, runLsof) {
@@ -92,11 +97,33 @@ func TestPresenceLockOwnedByPIDsDarwin(t *testing.T) {
 	}
 	release := presenceLockFile(t, dir, migPbTestID)
 	if !panebind.PresenceLockOwnedByPIDsWithLsof(t.Context(), lockPath, []int{2002}, runLsof) {
-		t.Fatal("held lock open by PID 2002 reported as unowned")
+		t.Fatal("write-locked FD owned by PID 2002 reported as unowned")
 	}
 	if panebind.PresenceLockOwnedByPIDsWithLsof(t.Context(), lockPath, []int{1001}, runLsof) {
-		t.Fatal("PID 1001 with only brain directory falsely reported as lock owner")
+		t.Fatal("PID 1001 with stale unlocked FD falsely reported as lock owner")
 	}
+	if panebind.PresenceLockOwnedByPIDsWithLsof(t.Context(), lockPath, []int{1002}, runLsof) {
+		t.Fatal("PID 1002 with shared read lock falsely reported as write lock owner")
+	}
+
+	// When F_GETLK names a positive holder PID (2002), decide strictly by PID match
+	// without falling back to lsof.
+	lsofCalled := false
+	knownProbe := func(string) (panebind.LockState, int) { return panebind.LockHeld, 2002 }
+	spyLsof := func(ctx context.Context, args ...string) ([]byte, int, error) {
+		lsofCalled = true
+		return runLsof(ctx, args...)
+	}
+	if panebind.PresenceLockOwnedByPIDsWithProbe(t.Context(), lockPath, []int{1001}, knownProbe, spyLsof) {
+		t.Fatal("PID 1001 falsely claimed lock held by positive F_GETLK holder PID 2002")
+	}
+	if lsofCalled {
+		t.Fatal("lsof fallback ran even though F_GETLK named positive holder PID 2002")
+	}
+	if !panebind.PresenceLockOwnedByPIDsWithProbe(t.Context(), lockPath, []int{1001, 2002}, knownProbe, spyLsof) {
+		t.Fatal("positive F_GETLK holder PID 2002 not recognized in candidate PIDs")
+	}
+
 	release()
 	if panebind.PresenceLockOwnedByPIDsWithLsof(t.Context(), lockPath, []int{2002}, runLsof) {
 		t.Fatal("released lock file still reported as owned")

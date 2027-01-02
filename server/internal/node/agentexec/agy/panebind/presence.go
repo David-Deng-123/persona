@@ -379,6 +379,40 @@ func filesHaveSameLock(files []string, lockPath string, target os.FileInfo) bool
 	return false
 }
 
+// LsofWriteLockedFiles parses `lsof -n -P -p <pid> -Ffln` output and returns the
+// file paths whose descriptor carries a write lock (`lW` or `lw`), ignoring
+// unlocked open descriptors and read locks (`lR`/`lr`) (#53515).
+func LsofWriteLockedFiles(out []byte) []string {
+	var (
+		files     []string
+		path      string
+		writeLock bool
+	)
+	flush := func() {
+		if path != "" && writeLock {
+			files = append(files, path)
+		}
+		path, writeLock = "", false
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		switch line[0] {
+		case 'p', 'f':
+			flush()
+		case 'l':
+			if len(line) >= 2 && (line[1] == 'W' || line[1] == 'w') {
+				writeLock = true
+			}
+		case 'n':
+			path = line[1:]
+		}
+	}
+	flush()
+	return files
+}
+
 // DirectForegroundLookup returns a memoized predicate reporting whether a conversation under dir
 // currently holds an active kernel FLOCK on presence/<id>.lock owned by pane's foreground agy
 // process (#53515). When fastLockCheck is true, lock files not in LockHeld return false before

@@ -99,6 +99,31 @@ func TestRapidProcLocksRoundTrip(t *testing.T) {
 	})
 }
 
+func TestRapidLsofWriteLockedFiles(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 10).Draw(t, "fds")
+		var b strings.Builder
+		b.WriteString("p2002\n")
+		var want []string
+		for i := range n {
+			path := fmt.Sprintf("/tmp/agy/presence/conv-%d.lock", i)
+			lockKind := rapid.SampledFrom([]string{"", "W", "w", "R", "r", "U"}).Draw(t, fmt.Sprintf("lock_%d", i))
+			b.WriteString(fmt.Sprintf("f%d\n", i+3))
+			if lockKind != "" {
+				b.WriteString("l" + lockKind + "\n")
+			}
+			b.WriteString("n" + path + "\n")
+			if lockKind == "W" || lockKind == "w" {
+				want = append(want, path)
+			}
+		}
+		got := panebind.LsofWriteLockedFiles([]byte(b.String()))
+		if !slices.Equal(got, want) {
+			t.Fatalf("LsofWriteLockedFiles = %v, want %v (input=%q)", got, want, b.String())
+		}
+	})
+}
+
 func TestRapidDirectForegroundAndSharedRawInvariants(t *testing.T) {
 	const (
 		parentID = "11111111-2222-4333-8444-555555555551"
