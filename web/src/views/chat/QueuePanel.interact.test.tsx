@@ -1145,42 +1145,88 @@ describe("QueuePanel relayed group", () => {
     expect(rows()[0].querySelector("svg")).toBeNull();
   });
 
-  it("opens a cut relayed line in place with its toggle, and closes it again", () => {
+  it("auto-expands a lone overflowing relayed message into a stacked full-width reader without nested scrolling", () => {
     cutLines(true);
     show(["来自「主对话」：一段很长很长的话"], 1);
     click(summary());
+    const listEl = host.querySelector<HTMLElement>("[data-queue-relayed-list]")!;
+    expect(listEl.className).toContain("max-h-[min(42vh,360px)]");
+    expect(listEl.className).toContain("divide-y");
+    // Auto-expanded on the first click of the summary row
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
+    expect(toggle(0).getAttribute("aria-label")).toBe("收起");
+    const hdr = within(0, "[data-queue-relayed-header]");
+    expect(hdr.querySelector("[data-queue-from]")!.textContent).toBe("主对话");
+    expect(hdr.querySelector("[data-queue-relayed-toggle]")).toBe(toggle(0));
+    expect(body(0).className).not.toContain("truncate");
+    expect(body(0).className).not.toContain("max-h-[132px]");
+    expect(body(0).className).not.toContain("overflow-y-auto");
+    expect(body(0).className).toContain("text-meta");
+    expect(body(0).className).toContain("leading-[1.65]");
+    expect(body(0).className).toContain("whitespace-pre-wrap");
+    expect(body(0).className).toContain("select-text");
+    // Clicking the expanded body does not collapse it; clicking the toggle or header collapses it back to one line
+    click(body(0));
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
+    click(toggle(0));
     expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
     expect(toggle(0).getAttribute("aria-label")).toBe("展开全文");
     expect(body(0).className).toContain("truncate");
-    click(toggle(0));
+    // Clicking the collapsed row opens it again, and clicking the expanded header collapses it unless text is selected
+    click(body(0));
     expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
-    expect(toggle(0).getAttribute("aria-label")).toBe("收起");
-    expect(body(0).className).not.toContain("truncate");
+    const sel = vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => "主对话" } as unknown as Selection);
+    click(within(0, "[data-queue-relayed-header]"));
+    sel.mockRestore();
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
+    click(within(0, "[data-queue-relayed-header]"));
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("auto-expands a lone multiline relayed message even when its line does not overflow horizontally", () => {
+    cutLines(false);
+    show(["来自「主对话」：第一行\n第二行"], 1);
+    click(summary());
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
     expect(body(0).className).toContain("whitespace-pre-wrap");
     click(toggle(0));
     expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
     expect(body(0).className).toContain("truncate");
   });
 
-  it("toggles a cut relayed line by a click on the row, unless text is selected", () => {
+  it("keeps multiple overflowing relayed messages collapsed to one-line previews and opens each on demand", () => {
     cutLines(true);
-    show(["来自「主对话」：一段很长很长的话"], 1);
+    show(["来自「主对话」：第一段很长的话", "来自「日报」（不唤醒）：第二段很长的话"], 2);
     click(summary());
-    click(body(0));
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
+    expect(toggle(1).getAttribute("aria-expanded")).toBe("false");
+    expect(body(0).className).toContain("truncate");
+    expect(body(1).className).toContain("truncate");
+    // Clicking a collapsed row opens only that row; expanded body ignores clicks while mixed delivery note sits in its header
+    click(body(1));
+    expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
+    expect(toggle(1).getAttribute("aria-expanded")).toBe("true");
+    expect(within(1, "[data-queue-relayed-header]").querySelector("[data-queue-note]")?.textContent).toBe("未自动唤醒，你下次发消息时带上");
+    click(body(1));
+    expect(toggle(1).getAttribute("aria-expanded")).toBe("true");
+    click(toggle(1));
+    expect(toggle(1).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("renders a subtle fallback header without data-queue-from when an expanded relay has no sender", () => {
+    cutLines(true);
+    show(["一条没有发件人的很长外部消息"], 1);
+    click(summary());
     expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
-    click(body(0));
-    expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
-    const sel = vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => "很长" } as unknown as Selection);
-    click(body(0));
-    sel.mockRestore();
-    expect(toggle(0).getAttribute("aria-expanded")).toBe("false");
+    expect(rows()[0].querySelector("[data-queue-from]")).toBeNull();
+    expect(within(0, "[data-queue-relayed-header]").textContent).toContain(t("chat-queuepanel.relayed_from"));
+    expect(body(0).textContent).toBe("一条没有发件人的很长外部消息");
   });
 
   it("measures again on closing, so a line opened while cut and widened to fit keeps no toggle", () => {
     cutLines(true);
     show(["来自「主对话」：一段很长很长的话"], 1);
     click(summary());
-    click(toggle(0));
     expect(toggle(0).getAttribute("aria-expanded")).toBe("true");
     cutLines(false); // the composer widened while the line was open
     expect(toggle(0).getAttribute("aria-expanded")).toBe("true");

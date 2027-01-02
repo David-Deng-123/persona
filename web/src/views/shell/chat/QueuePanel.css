@@ -9,7 +9,7 @@
   }
 
   /* In the full card, leave room for the existing 44 px touch-hit outsets between rows and actions. */
-  [data-composer-top="collapsible"] :is([data-queue-row], [data-queue-relayed-summary], [data-queue-fold]) {
+  [data-composer-top="collapsible"] :is([data-queue-row], [data-queue-relayed-summary], [data-queue-relayed-header], [data-queue-fold]) {
     min-height: calc(var(--spacing) * 11);
   }
 

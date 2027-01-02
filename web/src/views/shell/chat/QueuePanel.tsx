@@ -955,7 +955,7 @@ function QueuePanelBody({
         )}
       </div>
       {relayedOpen && (
-        <div role="list" data-queue-relayed-list className="flex max-h-[196px] flex-col overflow-y-auto overscroll-contain px-1.5 pb-1.5">
+        <div role="list" data-queue-relayed-list className="flex max-h-[min(42vh,360px)] flex-col divide-y divide-line/60 overflow-y-auto overscroll-contain px-1.5 pb-2">
           {relayedRows.map(({ row, source }, pos) => (
             <RelayedRow
               key={row.id}
@@ -963,6 +963,7 @@ function QueuePanelBody({
               from={source?.from}
               note={relayNote(source?.noWake ?? false, source?.deferred ?? false)}
               showNote={!showRelayTiming}
+              autoExpand={relayedRows.length === 1}
               n={own + pos + 1}
               mid={session.machine_id}
               cwd={session.cwd}
@@ -1536,14 +1537,16 @@ function QueueRow({
   );
 }
 
-/** One message another conversation (or the system) sent in: only shown. It names the chat it came from once, then its
- *  words on one line; a line cut short opens in place to its whole text (the chevron, or a click on the row that selects
- *  nothing), so nothing it says is left to a hover tooltip, and the opened text can be selected and copied. */
-function RelayedRow({ raw, from, note, showNote, n, mid, cwd, resolveThumbURL, resolveDownloadURL }: {
+/** One message another conversation (or the system) sent in: read-only. Collapsed, it stays a compact one-line preview
+ *  for scannability; expanded, it switches to a stacked header (sender, optional delivery note, collapse toggle) above a
+ *  full-width, selectable body with no nested scrollbar or accidental click-to-collapse. A lone truncated/multiline item
+ *  auto-expands on opening the summary so it takes one click to read. */
+function RelayedRow({ raw, from, note, showNote, autoExpand, n, mid, cwd, resolveThumbURL, resolveDownloadURL }: {
   raw: string;
   from?: string;
   note: string;
   showNote: boolean;
+  autoExpand: boolean;
   n: number;
   mid: string;
   cwd?: string;
@@ -1555,6 +1558,7 @@ function RelayedRow({ raw, from, note, showNote, n, mid, cwd, resolveThumbURL, r
   const nonPhotoMarks = marks.filter((m) => m.kind !== "photo");
   const carried = marks.map((m) => markWords(m.kind, m.count)).join(t("chat-queuepanel.mark_join"));
   const words = parts.text || carried || t("chat-queuepanel.no_text");
+  const hasNewline = /[\r\n]/.test(parts.text);
   const label = t("chat-queuepanel.row_label", {
     n,
     text: [from ? t("chat-queuepanel.relayed_from_chat", { chat: from }) : t("chat-queuepanel.relayed_from"), words, note].join(" · "),
@@ -1562,85 +1566,150 @@ function RelayedRow({ raw, from, note, showNote, n, mid, cwd, resolveThumbURL, r
   const body = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
-  // whether its one line is cut: measured while closed, and again as the composer's width changes
+  const didInitAutoExpand = useRef(false);
+  // Whether its one line overflows (or carries newlines): measured while closed, and re-measured on resize.
+  // A lone overflowing relay auto-expands once on initial measurement when the summary opens.
   useLayoutEffect(() => {
     const el = body.current;
     if (!el || open) return;
-    const measure = () => setCut(el.scrollWidth > el.clientWidth);
+    const measure = () => {
+      const nextCut = hasNewline || el.scrollWidth > el.clientWidth;
+      setCut(nextCut);
+      if (!didInitAutoExpand.current) {
+        didInitAutoExpand.current = true;
+        if (autoExpand && nextCut) setOpen(true);
+      }
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
-  }, [open, words, from]);
+  }, [open, words, from, hasNewline, autoExpand]);
   const opens = cut || open;
   const toggle = () => setOpen((o) => !o);
+  const bodyMarks = nonPhotoMarks.map((m) => (
+    <span key={m.kind} data-queue-mark={m.kind} aria-hidden className="mr-1.5 inline-flex items-center gap-0.5 align-[-2px] text-ink-3">
+      <Icon name={MARK_ICON[m.kind]} size={13} />
+      {m.count > 1 && <span className="text-submeta font-medium tabular-nums">{m.count}</span>}
+    </span>
+  ));
+  const bodyContent = (
+    <>
+      {bodyMarks}
+      {parts.text || <span className="text-ink-3">{words}</span>}
+    </>
+  );
   return (
     <div
       role="listitem"
       aria-label={label}
       data-queue-row
       data-queue-relayed
-      onClick={() => opens && !window.getSelection()?.toString() && toggle()}
-      className={cx(
-        "group flex gap-1.5 rounded-control border-x border-transparent px-2 py-0.5 text-meta leading-[1.25] transition-colors",
-        open || showNote ? "items-start" : "items-center",
-        opens && "cursor-pointer hover:bg-hover focus-within:bg-hover",
-      )}
+      onClick={(e) => opens && (!open || Boolean((e.target as Element).closest("[data-queue-relayed-header]"))) && !window.getSelection()?.toString() && toggle()}
+      className={cx("flex flex-col", open ? "py-1" : "justify-center py-0.5")}
     >
-      <span aria-hidden className="size-5 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <div className={cx("flex min-w-0 gap-1.5", open ? "items-start pt-0.5" : "relative top-px items-center")}>
-          {from && (
-            <span data-queue-from className="max-w-[40%] min-w-0 shrink-0 truncate font-medium text-ink">
-              {from}
-            </span>
+      <div
+        data-queue-relayed-header={open || undefined}
+        className={cx(
+          "group flex rounded-control transition-colors",
+          open
+            ? "cursor-pointer items-center gap-2 px-2.5 py-1 hover:bg-hover focus-within:bg-hover"
+            : cx(
+                "flex-1 gap-1.5 border-x border-transparent px-2 py-0.5 text-meta leading-[1.25]",
+                showNote ? "items-start" : "items-center",
+                opens && "cursor-pointer hover:bg-hover focus-within:bg-hover",
+              ),
+        )}
+      >
+        {!open && <span aria-hidden className="size-5 shrink-0" />}
+        <div className="min-w-0 flex-1">
+          {open ? (
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              {from ? (
+                <span data-queue-from className="min-w-0 truncate text-label font-medium text-ink">
+                  {from}
+                </span>
+              ) : (
+                <span className="min-w-0 truncate text-label font-medium text-ink-3">
+                  {t("chat-queuepanel.relayed_from")}
+                </span>
+              )}
+              {showNote && (
+                <span data-queue-note className="min-w-0 text-submeta text-ink-3">
+                  {note}
+                </span>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="relative top-px flex min-w-0 items-center gap-1.5">
+                {from && (
+                  <span data-queue-from className="max-w-[40%] min-w-0 shrink-0 truncate font-medium text-ink">
+                    {from}
+                  </span>
+                )}
+                {parts.photos.length > 0 && (
+                  <QueuedPhotoThumbs
+                    paths={parts.photos}
+                    count={parts.photos.length}
+                    mid={mid}
+                    cwd={cwd}
+                    resolveThumbURL={resolveThumbURL}
+                    resolveDownloadURL={resolveDownloadURL}
+                  />
+                )}
+                <span
+                  ref={body}
+                  data-queue-row-body
+                  className={cx(
+                    "min-w-0 flex-1 truncate text-ink-2 transition-colors",
+                    opens && "group-hover:text-ink",
+                  )}
+                >
+                  {bodyContent}
+                </span>
+              </div>
+              {showNote && <div data-queue-note className="pt-0.5 text-submeta text-ink-3">{note}</div>}
+            </>
           )}
-          {parts.photos.length > 0 && (
-            <QueuedPhotoThumbs
-              paths={parts.photos}
-              count={parts.photos.length}
-              mid={mid}
-              cwd={cwd}
-              resolveThumbURL={resolveThumbURL}
-              resolveDownloadURL={resolveDownloadURL}
-            />
-          )}
-          <span
-            ref={body}
-            data-queue-row-body
-            className={cx(
-              "min-w-0 flex-1 text-ink-2 transition-colors",
-              opens && "group-hover:text-ink",
-              open ? "max-h-[132px] cursor-text overflow-y-auto overscroll-contain break-words whitespace-pre-wrap" : "truncate",
-            )}
-          >
-            {nonPhotoMarks.map((m) => (
-              <span key={m.kind} data-queue-mark={m.kind} aria-hidden className="mr-1.5 inline-flex items-center gap-0.5 align-[-2px] text-ink-3">
-                <Icon name={MARK_ICON[m.kind]} size={13} />
-                {m.count > 1 && <span className="text-submeta font-medium tabular-nums">{m.count}</span>}
-              </span>
-            ))}
-            {parts.text || <span className="text-ink-3">{words}</span>}
-          </span>
         </div>
-        {showNote && <div data-queue-note className="pt-0.5 text-submeta text-ink-3">{note}</div>}
+        {opens && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={open ? t("chat-queuepanel.less") : t("chat-queuepanel.show_all")}
+            title={open ? t("chat-queuepanel.less") : t("chat-queuepanel.show_all")}
+            data-queue-relayed-toggle
+            onClick={(e) => {
+              e.stopPropagation();
+              toggle();
+            }}
+            className="touch-hit flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors group-hover:text-ink hover:text-ink"
+          >
+            <Icon name="chevron" size={13} className={cx("transition-transform duration-200", open && "rotate-180")} />
+          </button>
+        )}
       </div>
-      {opens && (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={open ? t("chat-queuepanel.less") : t("chat-queuepanel.show_all")}
-          title={open ? t("chat-queuepanel.less") : t("chat-queuepanel.show_all")}
-          data-queue-relayed-toggle
-          onClick={(e) => {
-            e.stopPropagation();
-            toggle();
-          }}
-          className="touch-hit flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:text-ink"
+      {open && parts.photos.length > 0 && (
+        <div className="px-2.5 pt-1">
+          <QueuedPhotoThumbs
+            paths={parts.photos}
+            count={parts.photos.length}
+            mid={mid}
+            cwd={cwd}
+            resolveThumbURL={resolveThumbURL}
+            resolveDownloadURL={resolveDownloadURL}
+          />
+        </div>
+      )}
+      {open && (
+        <div
+          data-queue-row-body
+          className="min-w-0 cursor-text px-2.5 pt-1 pb-1.5 text-meta leading-[1.65] break-words whitespace-pre-wrap text-ink/90 select-text"
         >
-          <Icon name="chevron" size={13} className={cx("transition-transform duration-200", open && "rotate-180")} />
-        </button>
+          {bodyContent}
+        </div>
       )}
     </div>
   );
