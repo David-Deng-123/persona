@@ -36,8 +36,9 @@ var (
 )
 
 type memoryCompactLine struct {
-	rec ProjectMemoryRecord
-	raw []byte
+	rec    ProjectMemoryRecord
+	raw    []byte
+	parsed bool
 }
 
 type projectMemoryCompactPlan struct {
@@ -199,49 +200,52 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	if len(raw) == 0 {
 		return projectMemoryCompactPlan{}
 	}
-	hadFormattingIssue := false
 	body := raw
 	if body[len(body)-1] == '\n' {
 		body = body[:len(body)-1]
-	} else {
-		hadFormattingIssue = true
 	}
 
 	var (
-		parsed           []memoryCompactLine
-		malformedOrBlank int
+		items      []memoryCompactLine
+		blankLines int
 	)
 	for _, line := range bytes.Split(body, []byte{'\n'}) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
-			malformedOrBlank++
+			blankLines++
 			continue
 		}
 		var rec ProjectMemoryRecord
-		if json.Unmarshal(trimmed, &rec) != nil || rec.ID == "" {
-			malformedOrBlank++
-			continue
+		if json.Unmarshal(trimmed, &rec) == nil && rec.ID != "" {
+			items = append(items, memoryCompactLine{rec: rec, raw: line, parsed: true})
+		} else {
+			// Preserve non-blank lines we cannot parse (e.g. future schema shapes after a
+			// rollback or hand-edited fragments) in place and byte-for-byte.
+			items = append(items, memoryCompactLine{raw: line, parsed: false})
 		}
-		parsed = append(parsed, memoryCompactLine{rec: rec, raw: trimmed})
 	}
-	if len(parsed) == 0 {
-		if malformedOrBlank > 0 || hadFormattingIssue {
-			return projectMemoryCompactPlan{data: nil, removed: malformedOrBlank, changed: true}
+	if len(items) == 0 {
+		if blankLines > 0 {
+			return projectMemoryCompactPlan{data: nil, removed: blankLines, changed: true}
 		}
 		return projectMemoryCompactPlan{}
 	}
 
-	// Step 1: Collapse exact duplicate record IDs while keeping chronological order.
-	bestByID := make(map[string]int, len(parsed))
-	for i, item := range parsed {
+	// Step 1: Collapse exact duplicate record IDs while keeping chronological order and
+	// preserving all unparseable lines in place.
+	bestByID := make(map[string]int, len(items))
+	for i, item := range items {
+		if !item.parsed {
+			continue
+		}
 		prev, ok := bestByID[item.rec.ID]
-		if !ok || projectMemoryEntryBetter(item.rec, i, parsed[prev].rec, prev) {
+		if !ok || projectMemoryEntryBetter(item.rec, i, items[prev].rec, prev) {
 			bestByID[item.rec.ID] = i
 		}
 	}
-	unique := make([]memoryCompactLine, 0, len(bestByID))
-	for i, item := range parsed {
-		if bestByID[item.rec.ID] == i {
+	unique := make([]memoryCompactLine, 0, len(items))
+	for i, item := range items {
+		if !item.parsed || bestByID[item.rec.ID] == i {
 			unique = append(unique, item)
 		}
 	}
@@ -254,6 +258,9 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	latestSettlementTime := make(map[string]time.Time)
 	hasVerifiedPitfall := make(map[string]bool)
 	for i, item := range unique {
+		if !item.parsed {
+			continue
+		}
 		r := item.rec
 		if r.SupersedesID != "" {
 			allSuperseded[r.SupersedesID] = true
@@ -279,6 +286,9 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		}
 	}
 	for _, item := range unique {
+		if !item.parsed {
+			continue
+		}
 		r := item.rec
 		if r.Type == ProjectMemoryPitfall && !allSuperseded[r.ID] && !isAgentReportedMemory(r.Verification) {
 			if text := strings.ToLower(collapseMemoryLine(r.Conclusion)); text != "" {
@@ -303,6 +313,20 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		return true
 	}
 
+	// hasUnsettledRetirement reports whether r carries a retirement veto (either on r.ID or on its
+	// synthesized legacy inline decision ID) whose settlement round has not yet closed.
+	hasUnsettledRetirement := func(r ProjectMemoryRecord, idx int) bool {
+		if isRetiredRoundSettled(r, idx) {
+			return false
+		}
+		if retiredByTombstone[r.ID] {
+			return true
+		}
+		return (r.Type == "" || r.Type == ProjectMemoryOutcome) &&
+			strings.TrimSpace(r.Decision) != "" &&
+			retiredByTombstone[r.ID+legacyDecisionIDSuffix]
+	}
+
 	keep := make([]bool, len(unique))
 	for i := range keep {
 		keep[i] = true
@@ -311,6 +335,9 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	// Step 3a: Keep only the first memory_retired tombstone per target ID (matching RetireProjectMemoryDetailed).
 	seenRetiredTarget := make(map[string]bool)
 	for i, item := range unique {
+		if !item.parsed {
+			continue
+		}
 		r := item.rec
 		if r.Type != ProjectMemoryRetired || r.SupersedesID == "" {
 			continue
@@ -323,13 +350,20 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	}
 
 	// Step 3b: Prune superseded or expired unaccepted agent_reported records (outcomes, decisions, pitfalls).
-	// Verified (accepted/owner) records, tombstones, lessons, and unknown future types are never dropped here.
+	// Verified (accepted/owner) records, tombstones, lessons, unparseable lines, and unknown future types
+	// are never dropped here.
 	for i, item := range unique {
-		if !keep[i] {
+		if !keep[i] || !item.parsed {
 			continue
 		}
 		r := item.rec
 		if !isCompactableDispatchMemoryType(r.Type) || !isAgentReportedMemory(r.Verification) {
+			continue
+		}
+		if hasUnsettledRetirement(r, i) {
+			// Preserve an unsettled retired worker record (including an outcome whose synthesized
+			// :legacy-decision was retired) until a matching settlement seal closes this round, so
+			// SettleAcceptedProjectMemory enforces S1 resurrection veto even past TTL.
 			continue
 		}
 		hasLiveLegacyDecision := (r.Type == "" || r.Type == ProjectMemoryOutcome) &&
@@ -343,9 +377,7 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			continue
 		}
 		if retiredByTombstone[r.ID] {
-			// Preserve an unsettled retired worker record until a settlement seal for this todo
-			// occurs after it, so reopened todos keep S1 resurrection veto intact.
-			if !hasLiveLegacyDecision && isRetiredRoundSettled(r, i) {
+			if !hasLiveLegacyDecision {
 				keep[i] = false
 			}
 			continue
@@ -359,7 +391,7 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	// tier (owner > accepted > agent_reported) and newest timestamp/position on ties.
 	bestByContent := make(map[string]int)
 	for i, item := range unique {
-		if !keep[i] {
+		if !keep[i] || !item.parsed {
 			continue
 		}
 		r := item.rec
@@ -390,14 +422,14 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	if projectMemoryMaxAgentReported > 0 {
 		var liveAgent []int
 		for i, item := range unique {
-			if !keep[i] {
+			if !keep[i] || !item.parsed {
 				continue
 			}
 			r := item.rec
 			if !isCompactableDispatchMemoryType(r.Type) || !isAgentReportedMemory(r.Verification) {
 				continue
 			}
-			if retiredByTombstone[r.ID] {
+			if retiredByTombstone[r.ID] || hasUnsettledRetirement(r, i) {
 				continue
 			}
 			liveAgent = append(liveAgent, i)
@@ -445,8 +477,8 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			kept++
 		}
 	}
-	removed := (len(parsed) - kept) + malformedOrBlank
-	if removed == 0 && !hadFormattingIssue {
+	removed := (len(items) - kept) + blankLines
+	if removed == 0 {
 		return projectMemoryCompactPlan{}
 	}
 

@@ -766,6 +766,29 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		t.Fatal(err)
 	}
 
+	// S1 veto for retired legacy inline decision (:legacy-decision): even when the legacy outcome row is past
+	// the agent_reported TTL, compaction must retain it until its settlement round closes so acceptance does not
+	// resurrect the retired inline decision.
+	if err := e.AppendProjectMemory("persona", ProjectMemoryRecord{
+		ID: "t-legacy/w3/1/0", TodoID: "t-legacy", Agent: "w3",
+		Conclusion: "Legacy outcome", Decision: "LEGACY-DO-NOT-RESURRECT", Reason: "old",
+		Verification: ProjectMemoryAgentReported, RecordedAt: now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RetireProjectMemory("persona", "t-legacy/w3/1/0"+legacyDecisionIDSuffix, "retired legacy choice", ProjectMemoryOwner, now.Add(-20*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompactProjectMemory("persona", now); err != nil {
+		t.Fatal(err)
+	}
+	legacyIn := NewAcceptedProjectMemoryInput("t-legacy", "w3", now, "Legacy settled", nil, nil)
+	legacyIn.AddDecision("", "LEGACY-DO-NOT-RESURRECT", "old")
+	legacyIn.recordedAt = now
+	if err := e.SettleAcceptedProjectMemory("persona", legacyIn); err != nil {
+		t.Fatal(err)
+	}
+
 	// S1 veto: settling t-unsettled after compaction still does not resurrect the retired pitfall.
 	unsettledIn := NewAcceptedProjectMemoryInput("t-unsettled", "w2", now, "Finished", nil, []string{"DO-NOT-RESURRECT"})
 	unsettledIn.recordedAt = now
@@ -780,6 +803,45 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		if p.Conclusion == "DO-NOT-RESURRECT" || p.Conclusion == "REOPEN-DO-NOT-RESURRECT" {
 			t.Fatalf("retired pitfall resurrected after compaction: %+v", p)
 		}
+	}
+	for _, d := range disp.Decisions {
+		if d.Decision == "LEGACY-DO-NOT-RESURRECT" {
+			t.Fatalf("retired legacy inline decision resurrected after compaction: %+v", d)
+		}
+	}
+
+	// Unparseable non-blank lines (e.g. future schema shapes after a rollback) survive compaction byte-for-byte
+	// next to superseded records, while only the superseded record and blank lines are removed.
+	putMemoryProject(t, e, "future-schema")
+	futureLine := `{"id":"future-1","type":"decision","links":[{"url":"https://example.com"}],"turn":"3"}`
+	if err := e.AppendProjectMemoryBatch("future-schema", []ProjectMemoryRecord{
+		{ID: "fs/w1/1/0", TodoID: "t-fs", Type: ProjectMemoryOutcome, Conclusion: "draft", Verification: ProjectMemoryAgentReported, RecordedAt: now.Add(-time.Hour).Format(time.RFC3339Nano)},
+		{ID: "accepted:t-fs:" + now.Format(time.RFC3339Nano), TodoID: "t-fs", Type: ProjectMemoryOutcome, Conclusion: "accepted", Verification: ProjectMemoryAccepted, SupersedesID: "fs/w1/1/0", RecordedAt: now.Format(time.RFC3339Nano)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fsPath := e.Store.Path(KindProject, "future-schema", "memory.jsonl")
+	existingFS, err := os.ReadFile(fsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fsPath, append(existingFS, []byte("\n"+futureLine+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removedFS, err := e.CompactProjectMemory("future-schema", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removedFS != 2 {
+		t.Fatalf("future-schema CompactProjectMemory removed = %d, want 2 (1 superseded + 1 blank line)", removedFS)
+	}
+	afterFS, err := os.ReadFile(fsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsLines := strings.Split(strings.TrimSuffix(string(afterFS), "\n"), "\n")
+	if len(fsLines) != 2 || fsLines[1] != futureLine {
+		t.Fatalf("unparseable line not preserved byte-for-byte: got lines %q", fsLines)
 	}
 }
 
