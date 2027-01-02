@@ -50,7 +50,7 @@ describe("replyBreaks", () => {
 describe("a reply in the chat", () => {
   it("reads line by line", () => {
     const html = renderToStaticMarkup(<Markdown text={reply} lineBreaks />);
-    expect(html).toContain('<ol start="5">');
+    expect(html).toContain('<ol start="5"');
     expect(html).toMatch(/How to tell it worked<\/strong><br\/?>\s*The page opens/);
   });
 

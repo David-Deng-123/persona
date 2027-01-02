@@ -1377,18 +1377,13 @@ button:disabled { cursor: default; }
 .prose-j h3 { margin: 1.2em 0 .35em; font-size: 1.03em; line-height: 1.3; letter-spacing: -.015em; }
 .prose-j h4 { margin: 1.15em 0 .25em; font-size: 1em; line-height: 1.35; letter-spacing: -.01em; color: var(--ink-2); }
 .prose-j:where(.card-ui *, [data-export-sheet] *, [data-work-detail] *) :is(h1, h2, h3, h4) { margin: 1.1em 0 .45em; }
-/* #53666: disc bullets fit the shared 1.35em indent, but decimal markers need more room; size the ol indent by the
-   marker's digit count, including lists whose `start` attribute jumps past 9. `ch` tracks the marker font. */
+/* #53666: disc bullets fit the shared 1.35em indent, but decimal markers need more room. The Markdown `ol` renderer
+   sets data-marker-digits from the highest rendered ordinal (`start` + items - 1), so short lists that cross 10/100
+   through `start` get the wider tiers too. `ch` tracks the marker font. */
 .prose-j ul { margin: .5em 0; padding-inline-start: 1.35em; list-style: disc; }
 .prose-j ol { margin: .5em 0; padding-inline-start: max(1.6em, 3.2ch); list-style: decimal; }
-.prose-j ol:has(> li:nth-child(10)),
-.prose-j ol[start]:not([start=""]):not([start="0"]):not([start="1"]):not([start="2"]):not([start="3"]):not([start="4"]):not([start="5"]):not([start="6"]):not([start="7"]):not([start="8"]):not([start="9"]) {
-  padding-inline-start: max(2.15em, 4.2ch);
-}
-.prose-j ol:has(> li:nth-child(100)),
-.prose-j ol[start]:not([start=""]):not([start="0"]):not([start="1"]):not([start="2"]):not([start="3"]):not([start="4"]):not([start="5"]):not([start="6"]):not([start="7"]):not([start="8"]):not([start="9"]):has(> li:nth-child(100)) {
-  padding-inline-start: max(2.7em, 5.2ch);
-}
+.prose-j ol[data-marker-digits="2"] { padding-inline-start: max(2.15em, 4.2ch); }
+.prose-j ol[data-marker-digits="3"] { padding-inline-start: max(2.7em, 5.2ch); }
 .prose-j ol > li::marker { font-variant-numeric: tabular-nums; }
 .prose-j li { margin: .2em 0; } .prose-j li::marker { color: var(--ink-3); }
 /* File links follow the text flow in prose, tables and user bubbles. */

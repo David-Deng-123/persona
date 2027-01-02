@@ -531,7 +531,7 @@ describe("Markdown cache (#2465)", () => {
     expect(html).toContain("<h3>After</h3>");
     expect(html).toContain("<li><strong>Still rich</strong></li>");
     expect(html).toContain("Kept quote");
-    expect(html).toContain('<ol start="2">');
+    expect(html).toContain('<ol start="2"');
     expect(html).toContain("<li>Kept list</li>");
     expect(compiles.n - before).toBe(4);
   });
@@ -792,5 +792,18 @@ describe("CodeBlock header and inline code copy", () => {
     isCollapsed = true;
     onClick({ currentTarget: { closest: () => ({}), textContent: "npm test" } });
     expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+describe("ordered-list marker indent tiers (#53666)", () => {
+  it("tags ol from the highest rendered ordinal, including start crossings", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { Markdown } = await import("./Markdown");
+    const render = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
+    expect(render("1. a\n2. b\n3. c")).toContain('<ol data-marker-digits="1">');
+    expect(render("9. a\n10. b")).toContain('<ol start="9" data-marker-digits="2">');
+    expect(render("99. a\n100. b")).toContain('<ol start="99" data-marker-digits="3">');
+    expect(render("100. a")).toContain('<ol start="100" data-marker-digits="3">');
   });
 });
