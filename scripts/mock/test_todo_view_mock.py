@@ -72,10 +72,11 @@ class Hub:
         self.log = tempfile.NamedTemporaryFile(prefix="todo-view-mock-", suffix=".log", delete=False)
         self.port = None
         self.base = ""
-        # PORT=0 avoids pre-bind port-reuse races across parallel shard suites; -u flushes the port line under -I.
-        self.process = subprocess.Popen([sys.executable, "-I", "-u", str(HERE / "mock_hub.py")],
-                                        env=dict(clean, PORT="0", **env), stdout=self.log, stderr=self.log)
+        self.process = None
         try:
+            # PORT=0 avoids pre-bind port-reuse races across parallel shard suites; -u flushes the port line under -I.
+            self.process = subprocess.Popen([sys.executable, "-I", "-u", str(HERE / "mock_hub.py")],
+                                            env=dict(clean, PORT="0", **env), stdout=self.log, stderr=self.log)
             deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
@@ -98,14 +99,18 @@ class Hub:
             raise
 
     def full_output(self):
-        return Path(self.log.name).read_text(encoding="utf-8", errors="replace")
+        try:
+            return Path(self.log.name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
 
     def output(self):
         return self.full_output()[-2000:]
 
     def stop(self):
         try:
-            mock_process.stop(self.process, timeout=STOP_TIMEOUT_SECONDS)
+            if self.process is not None:
+                mock_process.stop(self.process, timeout=STOP_TIMEOUT_SECONDS)
         finally:
             self.log.close()
             mock_process.remove_log(self.log.name)
@@ -1032,6 +1037,12 @@ class HarnessAndFlightTests(unittest.TestCase):
             stdout.flush()
             return FakeExitedProcess()
 
+        spawn_log = []
+
+        def failing_popen(cmd, env=None, stdout=None, stderr=None):
+            spawn_log.append(stdout.name)
+            raise OSError("spawn failed")
+
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", ResourceWarning)
             with patch.object(subprocess, "Popen", side_effect=fake_popen):
@@ -1040,6 +1051,17 @@ class HarnessAndFlightTests(unittest.TestCase):
             self.assertIn("mock hub exploded", str(ctx.exception))
             self.assertTrue(created_log)
             self.assertFalse(os.path.exists(created_log[0]))
+
+            with patch.object(subprocess, "Popen", side_effect=failing_popen):
+                with self.assertRaises(OSError) as spawn_ctx:
+                    Hub()
+            self.assertIn("spawn failed", str(spawn_ctx.exception))
+            self.assertTrue(spawn_log)
+            self.assertFalse(os.path.exists(spawn_log[0]))
+
+            missing = Hub.__new__(Hub)
+            missing.log = type("MissingLog", (), {"name": spawn_log[0]})()
+            self.assertEqual(missing.full_output(), "")
 
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
