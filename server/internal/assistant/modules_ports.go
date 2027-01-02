@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/stages"
@@ -325,35 +326,33 @@ func (p briefLaterPort) Rows(ctx context.Context, lang, web string, now time.Tim
 
 // ---- Scoped reviews ----
 
-type secondOpinionHost struct{ s *Service }
+func (s *Service) isolatedSpaceForReview(ctx context.Context, machine, session string) bool {
+	space, ok := s.selfSpace(ctx, session)
+	_, guest, err := s.guestOf(ctx, machine, session)
+	p := s.trackPolicy(ctx, space)
+	return ok && space != "" && err == nil && !guest && s.spaceMachineAllowed(ctx, s.settings(ctx), machine, session) && p.DeniesKBWrite() && p.ConfirmsOutbound()
+}
 
-// The space-local review's host (spacereview): the setting, an isolated space's own conversation, the owner's turn,
-// plus its model/fleet/lang readers.
-func (h secondOpinionHost) ResolveReviewPlan(ctx context.Context) (assistantwire.ModelBinding, ai.Config, string, error) {
-	b, err := h.s.models().ResolveModel(ctx, models.PurposeReviewPlan)
-	if err != nil || b.Provider == "" {
-		return b, ai.Config{}, "", err
-	}
-	cfg, err := h.s.models().ApiConfig(ctx, b)
-	return b, cfg, h.s.models().ModelBindingFingerprint(ctx, b), err
+func (s *Service) spaceReviewer() *spacereview.Reviewer {
+	return spacereview.New(nil,
+		spacereview.WithGates(
+			func(ctx context.Context) bool { return settings.BoolOn(s.settings(ctx).SpaceLocalReview) },
+			s.isolatedSpaceForReview,
+			func(ctx context.Context, m, id string) bool { return s.verifiedOwnerRequestTurn(ctx, m, id) },
+		),
+		spacereview.WithModel(func(ctx context.Context) (assistantwire.ModelBinding, ai.Config, string, error) {
+			b, err := s.models().ResolveModel(ctx, models.PurposeReviewPlan)
+			if err != nil || b.Provider == "" {
+				return b, ai.Config{}, "", err
+			}
+			cfg, err := s.models().ApiConfig(ctx, b)
+			return b, cfg, s.models().ModelBindingFingerprint(ctx, b), err
+		}, func(cfg ai.Config) *ai.Client { return s.models().AiClient(cfg) }, func() isolatedreview.Fleet { return secondopinionadapt.ReviewFleet(s.devs, s.trustSrc) }),
+		spacereview.WithLang(s.lang),
+	)
 }
-func (h secondOpinionHost) AIClient(cfg ai.Config) *ai.Client { return h.s.models().AiClient(cfg) }
-func (h secondOpinionHost) SpaceReviewOn(ctx context.Context) bool {
-	return settings.BoolOn(h.s.settings(ctx).SpaceLocalReview)
-}
-func (h secondOpinionHost) IsolatedSpace(ctx context.Context, machine, session string) bool {
-	space, ok := h.s.selfSpace(ctx, session)
-	_, guest, err := h.s.guestOf(ctx, machine, session)
-	p := h.s.trackPolicy(ctx, space)
-	return ok && space != "" && err == nil && !guest && h.s.spaceMachineAllowed(ctx, h.s.settings(ctx), machine, session) && p.DeniesKBWrite() && p.ConfirmsOutbound()
-}
-func (h secondOpinionHost) OwnerTurn(ctx context.Context, machine, session string) bool {
-	return h.s.verifiedOwnerRequestTurn(ctx, machine, session)
-}
-func (h secondOpinionHost) Fleet() isolatedreview.Fleet {
-	return secondopinionadapt.ReviewFleet(h.s.devs, h.s.trustSrc)
-}
-func (h secondOpinionHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
+
+type secondOpinionHost struct{ s *Service }
 
 func (h secondOpinionHost) Location(ctx context.Context) *time.Location { return h.s.location(ctx) }
 func (h secondOpinionHost) RecordWorkEvent(ctx context.Context, e db.WorkEvent) {

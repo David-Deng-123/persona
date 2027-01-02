@@ -60,35 +60,24 @@ var (
 	ErrBusy = errors.New(ToolName + ": a review is already running for this conversation; wait for it to finish")
 )
 
-// Host is what the assistant supplies: the setting, who the caller is, and the plan-review model.
-type Host interface {
-	// SpaceReviewOn reports whether SettingKey is on.
-	SpaceReviewOn(ctx context.Context) bool
-	// IsolatedSpace reports whether (machine, session) is one of the assistant's conversations inside an isolated space.
-	IsolatedSpace(ctx context.Context, machine, session string) bool
-	// OwnerTurn reports whether the current turn of (machine, session) is one the owner sent themselves.
-	OwnerTurn(ctx context.Context, machine, session string) bool
-	ResolveReviewPlan(ctx context.Context) (assistantwire.ModelBinding, ai.Config, string, error)
-	AIClient(cfg ai.Config) *ai.Client
-	Fleet() isolatedreview.Fleet
-	Lang(ctx context.Context) i18n.Lang
-}
-
 // Reviewer runs space-local reviews for one host.
 type Reviewer struct {
 	host    Host
 	timeout time.Duration
 	flight  *inFlight
+
+	spaceReviewOnFn     func(ctx context.Context) bool
+	isolatedSpaceFn     func(ctx context.Context, machine, session string) bool
+	ownerTurnFn         func(ctx context.Context, machine, session string) bool
+	resolveReviewPlanFn func(ctx context.Context) (assistantwire.ModelBinding, ai.Config, string, error)
+	aiClientFn          func(cfg ai.Config) *ai.Client
+	fleetFn             func() isolatedreview.Fleet
+	langFn              func(ctx context.Context) i18n.Lang
 }
 
 // shared is the process's set of conversations with a review in flight: every Reviewer of the process uses it, so
 // the per-conversation limit holds however the assistant builds its Reviewer.
 var shared = &inFlight{busy: map[string]struct{}{}}
-
-// New returns the Reviewer for host.
-func New(host Host) *Reviewer {
-	return &Reviewer{host: host, timeout: DefaultTimeout, flight: shared}
-}
 
 // Tools is the tool list entry for (machine, session): the tool when the setting is on and the caller is in an
 // isolated space, nothing otherwise, so with the setting off every list stays as it was.
@@ -100,7 +89,7 @@ func (r *Reviewer) Tools(ctx context.Context, machine, session string) []proto.T
 }
 
 func (r *Reviewer) listed(ctx context.Context, machine, session string) bool {
-	return r != nil && r.host != nil && machine != "" && session != "" && r.host.SpaceReviewOn(ctx) && r.host.IsolatedSpace(ctx, machine, session)
+	return r != nil && machine != "" && session != "" && r.spaceReviewOn(ctx) && r.isolatedSpace(ctx, machine, session)
 }
 
 type input struct {
@@ -123,22 +112,23 @@ type result struct {
 // Call reviews the draft in args for the conversation (machine, session) and returns the result as JSON. Every
 // refusal comes before any model request; the caller's text never reaches an error.
 func (r *Reviewer) Call(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
-	if !r.listed(ctx, machine, session) || !r.host.OwnerTurn(ctx, machine, session) {
+	if !r.listed(ctx, machine, session) || !r.ownerTurn(ctx, machine, session) {
 		return "", ErrUnavailable
 	}
 	in, err := parseInput(args)
 	if err != nil {
 		return "", err
 	}
-	binding, cfg, _, err := r.host.ResolveReviewPlan(ctx)
-	if err != nil || binding.Provider == "" || cfg.RunLauncher != "" || !cfg.Configured() {
+	binding, cfg, _, err := r.resolveReviewPlan(ctx)
+	if err != nil || binding.Provider == "" || cfg.RunLauncher != "" || !cfg.Configured() || r.aiClientFn == nil {
 		return "", ErrNotConfigured
 	}
+	flight := r.inFlight()
 	key := machine + "\x00" + session
-	if !r.flight.acquire(key) {
+	if !flight.acquire(key) {
 		return "", ErrBusy
 	}
-	defer r.flight.release(key)
+	defer flight.release(key)
 
 	payload, err := json.Marshal(in)
 	if err != nil {
@@ -146,14 +136,25 @@ func (r *Reviewer) Call(ctx context.Context, machine, session string, args json.
 	}
 	cctx, cancel := context.WithTimeout(ctx, cmp.Or(r.timeout, DefaultTimeout))
 	defer cancel()
-	reviewer := isolatedreview.NewAPIReviewer(r.host.Fleet(), func(context.Context) (ai.Config, error) { return cfg, nil }, r.host.AIClient)
+	clientMissing := false
+	reviewer := isolatedreview.NewAPIReviewer(r.fleet(), func(context.Context) (ai.Config, error) { return cfg, nil }, func(got ai.Config) *ai.Client {
+		client := r.aiClient(got)
+		if client == nil {
+			clientMissing = true
+			return ai.New(ai.Config{})
+		}
+		return client
+	})
 	reply, err := reviewer.Review(cctx, assistantwire.IsolatedReviewRequest{
-		System:         prompts.RenderSpaceLocalReview(r.host.Lang(ctx).Name()),
+		System:         prompts.RenderSpaceLocalReview(r.lang(ctx).Name()),
 		User:           prompts.RenderSpaceLocalReviewInput(nonce(), string(payload)),
 		FallbackTokens: 2048,
 		CeilingTokens:  4096,
 		BoundOutput:    true,
 	})
+	if clientMissing {
+		return "", ErrNotConfigured
+	}
 	if err != nil {
 		if cctx.Err() != nil {
 			return "", fmt.Errorf("%s: the review model did not answer within %s", ToolName, cmp.Or(r.timeout, DefaultTimeout))

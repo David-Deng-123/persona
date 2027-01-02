@@ -165,12 +165,12 @@ func TestSpaceStateUpdateFromTheSpaceKindsOwnConversation(t *testing.T) {
 
 func TestIsolatedSpaceTrust(t *testing.T) {
 	s, _, _ := spaceMDService(t)
-	ctx, id, h := t.Context(), "sleep-000-0000", secondOpinionHost{s: s}
-	if h.IsolatedSpace(ctx, "node-b", id) {
+	ctx, id := t.Context(), "sleep-000-0000"
+	if s.isolatedSpaceForReview(ctx, "node-b", id) {
 		t.Fatal("untrusted review")
 	}
 	s.originSet(ctx, "node-b", id, conversationhistory.OriginUser, "", "")
-	if !h.IsolatedSpace(ctx, "node-b", id) {
+	if !s.isolatedSpaceForReview(ctx, "node-b", id) {
 		t.Fatal("trusted review")
 	}
 }

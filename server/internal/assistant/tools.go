@@ -328,7 +328,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
 	case spacereview.ToolName: // an isolated space's conversations only, opt-in (spacereview)
-		return spacereview.New(secondOpinionHost{s: s}).Call(ctx, machine, self, args)
+		return s.spaceReviewer().Call(ctx, machine, self, args)
 	case spaceStateTool: // a space track's conversations only (track_space_md.go)
 		return s.toolSpaceStateUpdate(ctx, machine, self, args)
 	case "health_intake", "health_strength":

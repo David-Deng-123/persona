@@ -71,7 +71,7 @@ infotag               7    # embeds platform.Base, platform.SessionLookup
 managedworkspace      7    # embeds platform.Base
 missingreply          7    # embeds platform.Base, platform.SessionLookup
 spaceborrow           0    # embeds platform.Base
-spacereview           7    # embeds nothing
+spacereview           0    # embeds nothing
 skillimport           7    # embeds platform.Base
 entries               7    # embeds nothing
 attentionmode         6    # embeds platform.Routes

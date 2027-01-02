@@ -12,7 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
-	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/spacestore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 
@@ -136,7 +135,7 @@ func (s *Service) spaceTools(ctx context.Context, machine, session string) []pro
 	if !ok || space == "" {
 		return nil
 	}
-	review := spacereview.New(secondOpinionHost{s: s}).Tools(ctx, machine, session) // opt-in, isolated spaces only
+	review := s.spaceReviewer().Tools(ctx, machine, session) // opt-in, isolated spaces only
 	if _, ok := s.spaceTrack(ctx, space); !ok || space == SpaceHealth {
 		return review
 	}
