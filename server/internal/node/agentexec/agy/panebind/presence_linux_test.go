@@ -8,12 +8,16 @@ package panebind_test
 // stat-before-read ordering via a named pipe.
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
@@ -151,4 +155,72 @@ func TestAgyPresenceLockStatesStatsBeforeReading(t *testing.T) {
 	if want := []panebind.LockState{panebind.LockFree, panebind.LockMissing}; !slices.Equal(got, want) {
 		t.Fatalf("swept %v, want %v: the second file was stat-ed after the table was read", got, want)
 	}
+}
+
+func TestPresenceLockOwnedByPIDsLinux(t *testing.T) {
+	if _, err := os.ReadFile(panebind.DefaultProcLocksPath); err != nil {
+		t.Skipf("/proc/locks unreadable in this environment: %v", err)
+	}
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "presence", migPbTestID+".lock")
+	self := os.Getpid()
+	other := self + 100000
+
+	if panebind.PresenceLockOwnedByPIDs(t.Context(), lockPath, []int{self}) {
+		t.Fatal("missing lock file reported as owned")
+	}
+
+	release := presenceLockFile(t, dir, migPbTestID)
+	if !panebind.PresenceLockOwnedByPIDs(t.Context(), lockPath, []int{self}) {
+		t.Fatal("real LOCK_EX owned by self reported as unowned")
+	}
+	if panebind.PresenceLockOwnedByPIDs(t.Context(), lockPath, []int{other}) {
+		t.Fatal("real LOCK_EX owned by self falsely attributed to unrelated PID")
+	}
+
+	// Synthetic /proc/locks entry with pid=-1 (e.g. inherited FLOCK across fork) falls back to open FD check
+	// and ignores brain/<id> directories without the exact presence lock file.
+	info, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	synthLocks := filepath.Join(dir, "proc_locks_synth")
+	line := fmt.Sprintf("1: FLOCK ADVISORY WRITE -1 %02x:%02x:%d 0 EOF\n",
+		unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), st.Ino)
+	if err := os.WriteFile(synthLocks, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !panebind.PresenceLockOwnedByPIDsAt(t.Context(), lockPath, synthLocks, []int{2002}, func(_ context.Context, pid int) ([]string, bool) {
+		if pid == 2002 {
+			return []string{lockPath}, true
+		}
+		return []string{filepath.Join(dir, "brain", migPbTestID)}, true
+	}) {
+		t.Fatal("pid=-1 FLOCK with matching open lock file reported as unowned")
+	}
+	if panebind.PresenceLockOwnedByPIDsAt(t.Context(), lockPath, synthLocks, []int{1001}, func(_ context.Context, _ int) ([]string, bool) {
+		return []string{filepath.Join(dir, "brain", migPbTestID)}, true
+	}) {
+		t.Fatal("brain directory alone must not count as owning presence lock")
+	}
+
+	release()
+	if panebind.PresenceLockOwnedByPIDs(t.Context(), lockPath, []int{self}) {
+		t.Fatal("released lock file still reported as owned")
+	}
+
+	// Shared LOCK_SH must never count as an exclusive foreground presence lock.
+	f, err := os.Open(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if panebind.PresenceLockOwnedByPIDs(t.Context(), lockPath, []int{self}) {
+		t.Fatal("shared LOCK_SH lock falsely reported as owned foreground FLOCK")
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
