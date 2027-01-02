@@ -144,8 +144,6 @@ internal fun LarkConversationBottomBar(
     val mailAccess = LocalMailAccess.current
     val offersReply = record == null || inboxOffersReply(record, mailAccess)
     val sharedAccessory: @Composable ColumnScope.() -> Unit = {
-        // Opened in place of the item's extension page, which broke: one line with "Retry" (inbox_item, #1683).
-        InboxExtensionNotice(route.itemId, route, Modifier)
         record?.let { InboxAiActions(onDraft = onDraft, onHandOff = onHandOff, showDraft = inboxSupportsDraftReply(it, mailAccess)) }
         record?.item?.summary?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         if (record != null && !record.item.isDone && offersReply) AgentDraftCard(record, composers, navigator, onEditingChange = onEditingDraftChange,
