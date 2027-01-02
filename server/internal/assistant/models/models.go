@@ -376,8 +376,9 @@ var ModelPurposes = []ModelPurpose{
 	sharedModelPurpose(ModelPurpose{ID: "inbox.judge", Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	sharedModelPurpose(ModelPurpose{ID: "agent.triage", Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Tagging what a conversation says with information categories (info_tag.go, #13246): short calls with no tools,
-	// always on Sorting's model.
-	sharedModelPurpose(ModelPurpose{ID: PurposeInfoTag, Group: "group_triage", Kind: "api"}, "inbox.triage"),
+	// on Sorting's model until given its own (OwnModelRecord, #53645). It can be isolated when that model's short
+	// classification calls are healthy for the primary sorter but not for info tagging.
+	inheritedModelPurpose(ModelPurpose{ID: PurposeInfoTag, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Sorting a quick capture into a track and tagging it, in one call (assistant/captures/capture_sort.go, #13502):
 	// Sorting's model until it is given its own.
 	sharedModelPurpose(ModelPurpose{ID: PurposeCaptureSort, Group: "group_triage", Kind: "api"}, "inbox.triage"),
