@@ -801,9 +801,9 @@ describe("ordered-list marker indent tiers (#53666)", () => {
     const { createElement } = await import("react");
     const { Markdown } = await import("./Markdown");
     const render = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
-    expect(render("1. a\n2. b\n3. c")).toContain('<ol data-marker-digits="1">');
-    expect(render("9. a\n10. b")).toContain('<ol start="9" data-marker-digits="2">');
-    expect(render("99. a\n100. b")).toContain('<ol start="99" data-marker-digits="3">');
-    expect(render("100. a")).toContain('<ol start="100" data-marker-digits="3">');
+    expect(render("1. a\n2. b\n3. c")).toContain('<ol data-marker-digits="1"');
+    expect(render("9. a\n10. b")).toContain('<ol start="9" data-marker-digits="2"');
+    expect(render("99. a\n100. b")).toContain('<ol start="99" data-marker-digits="3"');
+    expect(render("100. a")).toContain('<ol start="100" data-marker-digits="3"');
   });
 });

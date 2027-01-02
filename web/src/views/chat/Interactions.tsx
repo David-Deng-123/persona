@@ -44,6 +44,7 @@ import { Button, Collapse, cx, EASE, IconButton, Kbd, Loading, Menu, SECRET_INPU
 import { AutoGrowingTextarea } from "../../ui/AutoGrowingTextarea";
 import { Icon, type IconName } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
+import { ProseOl } from "../../ui/ProseOl";
 import { DisclosureButton } from "../../ui/Disclosure";
 import remarkGfm from "../../ui/remark-gfm-parse";
 import type { MenuItem } from "../../ui/menu-model";
@@ -632,11 +633,12 @@ function QuestionPager({ page, total, answered, goTo }: {
 const QUESTION_BODY_ELEMENTS = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a", "br", "hr"];
 // a page of this app opens in place, as an address in the card's plain words does (card-links.tsx)
 const questionBodyLinks: Components = {
+  ol: ProseOl,
   a: ({ href, title, children }) => href
     ? <a href={linkHref(href) ?? href} title={title} target="_blank" rel="noreferrer noopener" onClick={(e) => clickLink(e, href)}>{children}</a>
     : <>{children}</>,
 };
-const foldedQuestionBodyLinks: Components = { a: ({ children }) => <>{children}</> };
+const foldedQuestionBodyLinks: Components = { ol: ProseOl, a: ({ children }) => <>{children}</> };
 
 /** A question's body, or with `option` an option's preview (lib/option-preview.ts): a well folded past the body's limit,
  *  with Show full text right under the fading line, where the text stops. An option's preview is monospace plain text, its

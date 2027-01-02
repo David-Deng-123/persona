@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, lazy, memo, startTransition, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { cloneElement, isValidElement, lazy, memo, startTransition, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "./remark-gfm-parse";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
@@ -38,7 +38,7 @@ import { assistantBlocks, cardTooLarge, type AssistantBlock } from "../lib/assis
 import { MachinePathLink, openPathRef, pathHref, prefixGlyph, textPaths, useFileLabel, writtenText } from "./PathLinks";
 import { bareSessionLabel, conversationPrefix, sessionTarget, type SessionTarget } from "./session-links";
 import { hasMath } from "./markdown-syntax";
-import { orderedListMarkerDigits } from "./markdown-list-marker";
+import { ProseOl } from "./ProseOl";
 import { loadSerifFontFaces } from "./font-faces";
 import { usePathLinks } from "../lib/path-presence";
 import { usePeopleLookup, usePeopleLookupPrefixes } from "../lib/people-lookup";
@@ -615,11 +615,7 @@ export const markdownComponents: Components = {
     ),
   blockquote: ({ children }) => <ReplyQuote>{children}</ReplyQuote>,
   table: ({ children, node: _node, ...rest }) => <TableBlock {...rest}>{children}</TableBlock>,
-  // #53666: size the decimal-marker indent from the highest rendered ordinal (`start` + items - 1), not the child
-  // count, so a short list starting at 9 or 100 still gets the matching digit tier in styles.css.
-  ol: ({ children, start, node: _node, ...rest }) => (
-    <ol {...rest} start={start} data-marker-digits={String(orderedListMarkerDigits(start, Children.count(children)))}>{children}</ol>
-  ),
+  ol: ProseOl,
   // a short cell stays on one line and its column as narrow as its words (styles.css `td[data-fit]`)
   td: ({ children, node, ...rest }) => (
     <td {...rest} data-fit={cellFits(node) ? "" : undefined}>

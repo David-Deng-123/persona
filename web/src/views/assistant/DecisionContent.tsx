@@ -20,6 +20,7 @@ import { ImageViewer } from "../chat/LazyImageViewer";
 import { Icon } from "../../ui/icons";
 import remarkGfm from "../../ui/remark-gfm-parse";
 import { SignedImg } from "../../ui/SignedImg";
+import { ProseOl } from "../../ui/ProseOl";
 
 export type DecisionTextFormat = "block" | "inline" | "plain";
 
@@ -27,6 +28,7 @@ export type DecisionTextFormat = "block" | "inline" | "plain";
 // quotes, rules and safe web links; HTML never renders. Kept here so a decision card does not import that whole view.
 const QUESTION_BODY_ELEMENTS = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a", "br", "hr"];
 const questionBodyLinks: Components = {
+  ol: ProseOl,
   a: ({ href, title, children }) => href
     ? <a href={href} title={title} target="_blank" rel="noreferrer noopener">{children}</a>
     : <>{children}</>,

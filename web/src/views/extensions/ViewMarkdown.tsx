@@ -3,6 +3,7 @@ import { isHttps } from "../../lib/extension-ui-presentation";
 import { openLink } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
 import { MermaidPre } from "../../ui/Markdown";
+import { ProseOl } from "../../ui/ProseOl";
 import { ReplyQuote } from "../../ui/ReplyBlocks";
 import remarkGfm from "../../ui/remark-gfm-parse";
 
@@ -22,6 +23,7 @@ export function ViewMarkdown({ text }: { text: string }) {
       skipHtml
       urlTransform={(url) => (isHttps(url) ? url : "")}
       components={{
+        ol: ProseOl,
         h1: ({ children }) => <h3>{children}</h3>,
         h2: ({ children }) => <h4>{children}</h4>,
         h3: ({ children }) => <h5>{children}</h5>,
