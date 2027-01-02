@@ -60,7 +60,7 @@ durablehistory        0    # embeds platform.Base, platform.Routes
 pageroutine           0    # embeds platform.Base, platform.SessionLookup
 secretfill            0    # embeds platform.Base
 task/taskfiles        0    # embeds platform.Base
-infoaccess            9    # embeds nothing
+infoaccess            0    # embeds platform.Base, platform.Routes
 kbtools               0    # embeds platform.Base
 ownerwords/progress   8    # embeds triage.Host
 searchindex           0    # embeds platform.Base, platform.Routes
