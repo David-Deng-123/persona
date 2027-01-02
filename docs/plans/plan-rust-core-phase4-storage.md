@@ -4,7 +4,7 @@ This is the design for phase 4 of `docs/plans/plan-rust-core.md`: the per-hub ca
 draws from (D6) move into the Rust core, files first (decision 4). Its exit condition is "cold launch draws from the
 snapshot before any sync". The maintainer chose all recommended options on 2026-11-16.
 
-**Implementation status (#51760, #51952, #51976, #53504): file engine, bindings and the first mobile adapters.**
+**Implementation status (#51760, #51952, #51976, #53504, #53563, #53616): file engine, bindings and the first mobile adapters.**
 The [core README](../../native/app-core/README.md) describes the opt-in contract, replay coverage and release
 measurements. HarmonyOS now tries the core for cold reads and checks each result against the current relational
 row. This preserves held receipts, deletion and any wider history window while the two stores coexist. Android
@@ -15,10 +15,17 @@ are quarantined to `.corrupt-1` with enum-only `StorageDifference` diagnostics w
 in the host test) and `ListSnapshotStore` reads stay intact and the next write recovers; Q10 future
 `envelope_version` and `content_version` manifests are refused without rewriting files or disturbing native reads;
 and interrupted `.tmp` files are removed while committed files, unrelated `.tmp` files and native reads are
-preserved. This is still not the cutover in §3.9. The warm-up revision ledger (Q8), iOS shadow adapter and fault
-injection, authoritative switches and real first-frame and device comparisons (§3.10, blocked by the 2026-11-14
-no-physical-device decision) remain open. The platform survey describes the design baseline, not a claim about
-today's shipping cache versions.
+preserved. #53563 extended `apple/Packages/PersonaCore/Tests/PersonaCoreTests/PersonaCoreContinuityTests.swift`
+with real C-binding host storage coverage for corrupt cache quarantine and next-write recovery, Q10 future manifest
+version refusal without rewriting files, interrupted `.tmp` cleanup preserving committed and unrelated `.tmp` files,
+and `removeScope` retirement fencing across sibling scopes, plus deterministic background `close()` hardening for
+the existing cold-storage test. #53616 extended `harmony/tests/core-host/storage-adapter.test.mjs` with host
+end-to-end coverage for bad magic, bad CRC32 and truncated cache quarantine to `.corrupt-1` with SQLite fallback and
+next-write recovery, Q10 future manifest version refusal without rewriting files, and interrupted `.tmp` cleanup.
+This is still not the cutover in §3.9. The warm-up revision ledger (Q8), the app-level iOS shadow storage adapter
+(comparing against `ChatCache`/`StateCache`), authoritative switches and real first-frame and device comparisons
+(§3.10, blocked by the 2026-11-14 no-physical-device decision) remain open. The platform survey describes the
+design baseline, not a claim about today's shipping cache versions.
 The current Apple reference is `apple/Shared/ChatCache.swift`: `tail` still defines the question window; the
 additional text trimming and first-frame sidecar in today's `save` are not part of the approved one-pass policy.
 
@@ -363,20 +370,47 @@ adapter failure paths below. No physical-device measurements are implied or reco
   `.bin` files (last-byte corruption) quarantined to `.corrupt-1` with SQLite fallback and two content-free
   `console.warn` entries; profile retirement fencing across handles; deferred cleanup on failed worker close;
   unopened-handle retirement; close/forget race ordering; and TypeScript fallback when native bindings are missing
-  or throw.
+  or throw. Since #53616, it also adds three host end-to-end tests:
+  `damaged launch and chat cache files are quarantined, fall back to SQLite and recover on the next write` (bad
+  magic, bad CRC32 and 5-byte truncation on both `snapshot.bin` and the chat `.bin`, quarantined byte-for-byte to
+  `.corrupt-1` with SQLite fallback, one content-free `console.warn` per case, next-write recovery removing
+  `.corrupt-1` and rewriting a `PCACHE01` file while keeping the sibling file intact, and zero SQLite misses on a
+  third reopen);
+  `newer manifest envelope and content versions are refused without rewriting files and keep SQLite reads intact`
+  (Q10 `envelope_version` and `content_version` bumped from 1 to 2 fall back to SQLite for launch and chat reads,
+  leave `manifest.json`, `snapshot.bin`, the chat `.bin` and directory listings unchanged after subsequent writes
+  with no `.corrupt-1` file); and
+  `interrupted temporary files are removed while committed files and unrelated temporaries remain intact`
+  (`manifest.json.tmp`, `snapshot.bin.tmp` and `<chat>.bin.tmp` removed on reopen while committed files and
+  unrelated `.tmp` files stay intact with zero SQLite misses). All three verify native handles are released.
   `harmony/tests/core-host/storage.test.mjs` covers scoped, throttled launch restore with unpairing cancelling
   pending writes and restart round-trip of all 7 `spec/fixtures/cache-window/tails.json` cases plus a repeated-key
-  item as original bytes. (Q10 future-manifest downgrade and interrupted `.tmp` cleanup are not separately tested
-  in those two HarmonyOS files.)
-- **Apple C-binding smoke**:
-  `apple/Packages/PersonaCore/Tests/PersonaCoreTests/PersonaCoreContinuityTests.swift` currently covers storage
-  only via `testColdStorageThroughTheRealCBinding` (a basic cold-storage round-trip of one launch snapshot and one
-  repeated-key chat item across client reopen). No iOS shadow storage adapter or fault-injection suite exists on
-  `main` yet.
+  item as original bytes.
+- **Apple C-binding host storage coverage**:
+  `apple/Packages/PersonaCore/Tests/PersonaCoreTests/PersonaCoreContinuityTests.swift` covers the basic
+  cold-storage round-trip of one launch snapshot and one repeated-key chat item across client reopen in
+  `testColdStorageThroughTheRealCBinding` (hardened by #53563 to release the first client via deterministic
+  background `closeSynchronously(_:)` so the directory lease drops before reopening). Since #53563, it also adds:
+  `testCorruptCacheFilesAreQuarantinedAndRecoverOnNextWriteThroughTheRealCBinding` (bad magic, bad CRC via
+  last-byte flip and 5-byte truncation on both launch and chat files quarantined byte-for-byte to `.corrupt-1`,
+  cold-miss restore with healthy sibling preserved, and next-write recovery removing `.corrupt-1` across a third
+  reopen);
+  `testNewerManifestVersionsAreRefusedWithoutRewritingFilesThroughTheRealCBinding` (Q10 `envelope_version` and
+  `content_version` bumped from 1 to 2 read as empty misses and leave `manifest.json`, `snapshot.bin`, the chat
+  `.bin` and directory listings byte-identical with no `.corrupt-1` file after subsequent writes);
+  `testInterruptedTemporaryFilesAreCleanedWithoutDisturbingCommittedFilesThroughTheRealCBinding`
+  (`manifest.json.tmp`, `snapshot.bin.tmp` and `chats/machine__session.bin.tmp` removed on reopen while committed
+  files and unrelated `.tmp` files stay intact); and
+  `testScopeRetirementFencesPendingWritesAndPatchesWithoutTouchingSiblingScopeThroughTheRealCBinding`
+  (`removeScope` queued while paused inside a chat publish discards undrained launch/chat patches and pending
+  writes, ignores a late launch write to the retired scope and leaves its files byte-identical, while the sibling
+  scope persists new data). No app-level iOS shadow storage adapter (comparing against `ChatCache`/`StateCache`)
+  exists on `main` yet.
 
 **Open / blocked boundary.** All physical-device metrics in the table above remain **open / blocked: no physical
-device** under the maintainer's 2026-11-14 decision. The warm-up revision ledger (Q8), the iOS shadow adapter and
-fault-injection suite, and the §3.9 authoritative cutovers also remain open.
+device** under the maintainer's 2026-11-14 decision. The warm-up revision ledger (Q8), the app-level iOS shadow
+storage adapter (comparing against `ChatCache`/`StateCache`, distinct from the merged #53563 C-binding host storage
+tests), and the §3.9 authoritative cutovers also remain open.
 
 ## 4. Alternatives considered
 
