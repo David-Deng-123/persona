@@ -1,6 +1,7 @@
 package inboxlink
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -87,6 +88,14 @@ func (l *Linker) KindOf(id string) string {
 		}
 	})
 	return kind
+}
+
+// Current returns a detached copy of the item id names now, false when it left the Inbox.
+func (l *Linker) Current(id string) (record.InboxItem, bool) { return l.book.ItemCopy(id) }
+
+// Save stores the writes of the linker's own steps; what names them in the log.
+func (l *Linker) Save(ctx context.Context, what string, writes ...*ledger.Write) {
+	l.book.SaveWrites(ctx, writes, what)
 }
 
 // PRsNow is the PRs the item id is about now or, once it left the Inbox, the ones carried (else its url).

@@ -2103,7 +2103,8 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   state out of the root, the names of sources and flows out of the ledger, and its lock inside it;
   `TestInboxStepsAreTheSources` keeps steps to those three packages, and `TestInboxItemsStayOutOfTheRootsFunctions` keeps
   the root's functions off live items: what only the root knows goes in as a value, or is asked for with one
-  (`inboxlink.Subject`).
+  (`inboxlink.Subject`). `assistant/task/inboxforward` takes an item to its task through `inboxlink`'s links and receipts,
+  and opens no step of its own.
 - **Guests and visitors**: `guest.go` has what the root knows of a guest, an outward reader and a visitor whatever the
   channel (the walk back to a visitor's root is `requestrole.VisitorTree`); `larkx_dm.go` is the Lark private-DM
   adapter in one block, which tells two facts of its own (`visitorGuest`, `visitorKept`). `guest.go` imports nothing of

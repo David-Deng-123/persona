@@ -1018,6 +1018,17 @@ var movedClusters = []struct {
 	// The rest of step 5 (the gate, the batch, the signals, the dedup, the duplicates, the queue and the review
 	// delivery) stays in the root.
 	{"assistant", "assistant/task/supervision", []string{"supervise_digest_policy"}, nil},
+	// Which task an Inbox item belongs to (#43445, #43790): its links, to-do filing, event failures, repository scope and
+	// the match index. inbox_task_scope.go left whole. The rest that left were Service methods, which the check does not
+	// read.
+	{"assistant", "assistant/task/inboxlink", []string{"inbox_task_scope"}, []string{"taskOfRepo", "taskText", "todoFromItem",
+		"inboxUnhandledSignal", "taskReceivesPRCI", "inboxForwardTodoIndex", "addForwardChatWriters", "todoForwardMatch",
+		"todoForwardMatchPR", "todoForwardMatchIssue", "todoForwardMatchLink", "todoForwardMatchChat",
+		"todoForwardMatchJudge", "errTodoSuggestion"}},
+	// Taking an item to its task (#43445, #43790). inbox_forward.go stays as the Host adapter with the PR failure claims,
+	// and its TodoForward* statuses stay as aliases, so the row has no prefix and does not list them.
+	{"assistant", "assistant/task/inboxforward", nil, []string{"todoForwardDelivery", "inboxTodoForwardRecord",
+		"formatInboxTodoForwardEnvelope", "sameForwardOwner", "todoForwardUncertain"}},
 	// Smart Categories (#7891, #21001; step 8 of the move plan on #19908, its first PR): the to-do categories'
 	// catalog, the rules that file a to-do after each committed change, the opt-in model queue and the owner's
 	// category routes. The component exports Todo, the to-do as its rules read it, and the root keeps its own Todo,

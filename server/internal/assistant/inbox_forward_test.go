@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	"github.com/nwverse/persona/server/internal/assistant/task/inboxforward"
 	"github.com/nwverse/persona/server/internal/assistant/task/inboxlink"
 	"github.com/nwverse/persona/server/internal/assistant/task/stages"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -52,7 +53,7 @@ func TestInboxTodoForwardSharedNumberPreservesEventKindAndRejectsZeroThread(t *t
 		t.Fatalf("expected 1 forwarded message, got %d", len(sent))
 	}
 	if it.TodoForward == nil || it.TodoForward.TodoID != todoPR.ID ||
-		it.TodoForward.MatchKind != todoForwardMatchIssue ||
+		it.TodoForward.MatchKind != inboxlink.MatchIssue ||
 		it.TodoForward.CanonicalURL != "https://github.com/example/repo/issues/321" ||
 		it.TodoForward.Status != TodoForwardSent {
 		t.Fatalf("issue shared-number fallback corrupted kind/url: %+v", it.TodoForward)
@@ -187,7 +188,7 @@ func TestInboxTodoForwardPROverIssuePrecedenceAndTodoRepositories(t *testing.T) 
 	if len(sent) != 1 {
 		t.Fatalf("expected 1 send to agent, got %d", len(sent))
 	}
-	if it.TodoForward == nil || it.TodoForward.TodoID != todoPR.ID || it.TodoForward.MatchKind != todoForwardMatchPR ||
+	if it.TodoForward == nil || it.TodoForward.TodoID != todoPR.ID || it.TodoForward.MatchKind != inboxlink.MatchPullRequest ||
 		it.TodoForward.Status != TodoForwardSent || it.TodoForward.CanonicalURL != "https://github.com/example/repo/pull/100" {
 		t.Fatalf("unexpected TodoForward: %+v", it.TodoForward)
 	}
@@ -617,10 +618,10 @@ func TestInboxTodoForwardLedgerWriteFailureRetries(t *testing.T) {
 	if inLedger || inFlight {
 		t.Fatalf("failed ledger write must leave inLedger=false inFlight=false, got inLedger=%v inFlight=%v", inLedger, inFlight)
 	}
-	if claimed, _, err := s.claimTodoForward(ctx, it.ID, todo.ID, it.Last); err != nil || !claimed {
+	if claimed, _, err := s.inbox.forwards.Claim(ctx, s.store(), it.ID, todo.ID, it.Last); err != nil || !claimed {
 		t.Fatalf("failed ledger write must leave the forward neither recorded nor in flight, got claimed=%v err=%v", claimed, err)
 	}
-	_ = s.finishTodoForward(ctx, inboxTodoForwardRecord{InboxItemID: wireids.InboxItemID(it.ID), TodoID: wireids.TodoID(todo.ID)}, false)
+	_ = s.inbox.forwards.Finish(ctx, s.store(), inboxlink.ForwardRecord{InboxItemID: wireids.InboxItemID(it.ID), TodoID: wireids.TodoID(todo.ID)}, false)
 	if it.TodoForward != nil {
 		t.Fatalf("failed ledger write must not mark TodoForward committed, got %+v", it.TodoForward)
 	}
@@ -916,10 +917,10 @@ func TestInboxTodoForwardMultiHostMRAndSelfAuthorSemantics(t *testing.T) {
 		!strings.Contains(joined, "match_kind: pull_request") {
 		t.Fatalf("forwarded envelopes missing expected untrusted wrapper or canonical MR URLs:\n%s", joined)
 	}
-	if ciItem.TodoForward == nil || ciItem.TodoForward.Status != TodoForwardSent || ciItem.TodoForward.MatchKind != todoForwardMatchPR || ciItem.TodoForward.CanonicalURL != mrURL {
+	if ciItem.TodoForward == nil || ciItem.TodoForward.Status != TodoForwardSent || ciItem.TodoForward.MatchKind != inboxlink.MatchPullRequest || ciItem.TodoForward.CanonicalURL != mrURL {
 		t.Fatalf("unexpected ciItem TodoForward: %+v", ciItem.TodoForward)
 	}
-	if glItem.TodoForward == nil || glItem.TodoForward.Status != TodoForwardSent || glItem.TodoForward.MatchKind != todoForwardMatchPR || glItem.TodoForward.CanonicalURL != glURL {
+	if glItem.TodoForward == nil || glItem.TodoForward.Status != TodoForwardSent || glItem.TodoForward.MatchKind != inboxlink.MatchPullRequest || glItem.TodoForward.CanonicalURL != glURL {
 		t.Fatalf("unexpected glItem TodoForward: %+v", glItem.TodoForward)
 	}
 
@@ -992,6 +993,7 @@ func TestInboxForwardRechecksCandidate(t *testing.T) {
 			file := func() { s.inbox.Hold(); it.Done(time.Now(), "user"); s.inbox.Release() }
 			switch change {
 			case "supervisor":
+				it.Kind = "review_conflict" // a blocking event: read-only PR activity never reaches the supervisor
 				f.setSessions("box")
 				edit(func(t *todobook.Todo) { t.Supervision, t.Origin = nil, "conv1" })
 			case "repository":
@@ -1035,7 +1037,7 @@ func TestInboxForwardRechecksCandidate(t *testing.T) {
 				setTodoPRURL(s, "", task)
 			}
 			before := len(sentToAgent(f))
-			s.forwardOneInboxItemToTodo(listHooked(t.Context()), candidate, matches[0])
+			s.inboxForwarder().ForwardOne(listHooked(t.Context()), candidate, matches[0])
 			sent, relay := len(sentToAgent(f))-before, hasFallbackDelivery(s, f, "conv1", it.ID)
 			if changed != (afterIntent != nil) || sent != 0 || relay || it.TodoForward != nil {
 				t.Fatalf("stale candidate dispatched: changed=%t sent=%d relay=%t", changed, sent, relay)
@@ -1082,7 +1084,7 @@ func TestInboxForwardSuspendsUncertainRetry(t *testing.T) {
 				if conv == "conv2" && change == "release" {
 					other := todobook.Todo{ID: "other", Origin: conv}
 					for range 2 {
-						s.noticeUnconfirmedForward(t.Context(), other, it, intent, "", func() bool { return true })
+						s.inboxForwarder().NoticeUnconfirmed(t.Context(), other, it, intent, "", func() bool { return true })
 					}
 				}
 				rows, err := s.feedItems(t.Context(), conv, time.Time{})
@@ -1092,7 +1094,7 @@ func TestInboxForwardSuspendsUncertainRetry(t *testing.T) {
 					if row.Kind == feedNotice && strings.Contains(string(row.Body), "/pull/777") {
 						notices++
 					}
-					if row.Kind == feedRouted && strings.Contains(string(row.Body), todoForwardUncertain) {
+					if row.Kind == feedRouted && strings.Contains(string(row.Body), "uncertain") {
 						t.Fatal("preparation exposed as a delivery")
 					}
 				}
@@ -1239,5 +1241,14 @@ func TestInboxTodoForwardLedgerFailureWakesNeedsUserSupervisor(t *testing.T) {
 				t.Fatalf("second pass: %d distinct executor messages, want 1", got)
 			}
 		})
+	}
+}
+
+func TestInboxForwardNeedsUserWakeKeepsForeignPRGuard(t *testing.T) {
+	s, _, _, task := prForwardHub(t, nil)
+	about := &prompts.SuperviseInbox{Item: "github:foreign", URL: "https://github.com/example/repo/pull/999", PRs: []string{"https://github.com/example/repo/pull/999"}}
+	queued, err := inboxForwardHost{s}.QueueWake(t.Context(), inboxforward.WakeNeedsUser(), task, supervisequeue.Signal{Todo: task.ID, Kind: supervisequeue.SigInbox, Key: "inbox:foreign@1", Inbox: about})
+	if _, pending := pendingInbox(s, task.ID); err != nil || queued || pending {
+		t.Fatalf("foreign PR woke the supervisor: queued=%t pending=%t %v", queued, pending, err)
 	}
 }

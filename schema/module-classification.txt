@@ -636,6 +636,7 @@ go server/internal/assistant/task/decisionbridge core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/gates core
+go server/internal/assistant/task/inboxforward core
 go server/internal/assistant/task/inboxlink core
 go server/internal/assistant/task/lifecycleapi core
 go server/internal/assistant/task/lifecycleapi/integration core

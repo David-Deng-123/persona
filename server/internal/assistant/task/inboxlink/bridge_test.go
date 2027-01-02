@@ -16,6 +16,7 @@ import (
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/assistant/task/turns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -290,4 +291,24 @@ type fakeEventRemover struct{ removed []string }
 func (f *fakeEventRemover) RemoveInboxEvent(_ context.Context, id string) (bool, error) {
 	f.removed = append(f.removed, id)
 	return true, nil
+}
+
+func TestOwnerBotHandoffEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, kind string
+		want               bool
+	}{
+		{"owner request", "larkcli", "bot_handoff", false},
+		{"ordinary human chat", "larkcli", "dm", true},
+		{"legacy human chat", "larkcli", "bot", true},
+		{"another connector's kind", "example", "bot_handoff", true},
+		{"another connector's copy of a Lark chat", "example", "bot", false},
+	} {
+		trusted := tc.source == "larkcli"
+		it := &record.InboxItem{Source: tc.source, Kind: tc.kind, SourceTrusted: &trusted,
+			Connector: &assistantwire.InboxConnector{Thread: "larkcli:chat:example", Tags: []connector.Tag{{Key: "sender", Value: "ou_example"}}}}
+		if got := it.TaskLinkEligible(); got != tc.want {
+			t.Errorf("%s: eligible=%v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

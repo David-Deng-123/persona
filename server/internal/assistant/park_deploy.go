@@ -7,6 +7,7 @@ import (
 	"time"
 
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	"github.com/nwverse/persona/server/internal/assistant/task/inboxforward"
 	identitypkg "github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/update"
 
@@ -28,23 +29,23 @@ func (s *Service) externalDeploymentVerifier(ctx context.Context) deployverify.V
 	return nil
 }
 
-func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *record.InboxItem, t todobook.Todo, url string) (todoForwardDelivery, bool) {
+func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *record.InboxItem, t todobook.Todo, url string) (inboxforward.Delivery, bool) {
 	p := todobook.TodoParking(t)
 	d, bound := todobook.ParkedDeployment(p)
 	if !bound || !d.Local() || p.AgentWait == nil || it.Connector == nil ||
 		!inboxcontext.DeploymentWaitMatches(taskapp.NormalizePRURL(it.Connector.URL), taskapp.NormalizePRURL(url), string(it.Connector.HeadOID), d.Commit, it.UpdatedAt, p.At) {
-		return todoForwardDelivery{}, false
+		return inboxforward.Delivery{}, false
 	}
 	identity, link, err := repository.ParseTaskLink(it.Connector.URL)
 	if err != nil || link.Kind != "pull_request" || !strings.EqualFold(identity.Path, d.Repository) {
-		return todoForwardDelivery{}, false
+		return inboxforward.Delivery{}, false
 	}
 	prs, err := s.todoDeliveryPRs(ctx, t)
 	if err != nil {
-		return todoForwardDelivery{status: TodoForwardFailed, reason: err.Error()}, true
+		return inboxforward.FailedDelivery(err.Error()), true
 	}
 	if !slices.ContainsFunc(prs, func(pr string) bool { return taskapp.NormalizePRURL(pr) == taskapp.NormalizePRURL(url) }) {
-		return todoForwardDelivery{}, false
+		return inboxforward.Delivery{}, false
 	}
 	if hub, err := s.runningHubCommit(ctx); err == nil {
 		paths := s.deploy.listPaths
@@ -53,7 +54,7 @@ func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *record.In
 		}
 		list := s.deploy.files.For(hub, paths)
 		if strings.EqualFold(hub, d.Commit) || list != nil && strings.EqualFold(list.Repository(), d.Repository) && list.Contains(d.Commit) {
-			return todoForwardDelivery{}, false
+			return inboxforward.Delivery{}, false
 		}
 	}
 	worker := p.AgentWait
@@ -63,15 +64,12 @@ func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *record.In
 		s.notifyLedgerProgress(out.Progress())
 	}
 	if err != nil {
-		return todoForwardDelivery{status: TodoForwardFailed, reason: err.Error()}, true
+		return inboxforward.FailedDelivery(err.Error()), true
 	}
 	if changed {
 		s.startAgentWaitSweep(ctx, time.Now())
 	}
-	return todoForwardDelivery{
-		status: TodoForwardQueued, machineID: worker.Machine, sessionID: worker.Session,
-		clientMsgID: waitUntilMessageID(t.ID, p), commitLedger: true,
-	}, changed
+	return inboxforward.QueuedDelivery(worker.Machine, worker.Session, waitUntilMessageID(t.ID, p)), changed
 }
 
 func (s *Service) sweepParkDeployments(now time.Time, hub string) {
