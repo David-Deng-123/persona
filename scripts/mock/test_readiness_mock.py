@@ -17,7 +17,8 @@ import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, ProxyHandler, Request, build_opener
+from urllib.response import addinfourl
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -284,11 +285,27 @@ class HubStartTests(unittest.TestCase):
         self.assertFalse(Path(captured["log_path"]).exists())
 
     def test_hub_call_bypasses_proxy_uses_resilient_timeout_and_closes_http_error(self):
-        # build_opener(ProxyHandler({})) suppresses the default env-reading ProxyHandler and registers none.
-        self.assertFalse(any(isinstance(h, ProxyHandler) for h in OPENER.handlers))
+        # No active proxy mappings are registered on OPENER (ProxyHandler({}) adds no *_open handlers).
+        self.assertEqual([h for h in OPENER.handlers if isinstance(h, ProxyHandler) and h.proxies], [])
 
         h = object.__new__(Hub)
         h.base = "http://127.0.0.1:1"
+        routed = []
+
+        def fake_http_open(_handler, req):
+            routed.append((req.host, req.selector))
+            resp = addinfourl(io.BytesIO(b'{"ok": true}'), {}, req.full_url, code=200)
+            resp.msg = "OK"
+            return resp
+
+        with mock.patch.dict(
+            os.environ,
+            {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""},
+            clear=False,
+        ), mock.patch.object(HTTPHandler, "http_open", fake_http_open):
+            self.assertEqual(h.call("GET", "/api/v1/health"), (200, {"ok": True}))
+        self.assertEqual(routed, [("127.0.0.1:1", "/api/v1/health")])
+
         seen = []
         body = io.BytesIO(b'{"code": "invalid"}')
         err = HTTPError(h.base + "/api/v1/test", 400, "Bad Request", {}, body)
