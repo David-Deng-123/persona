@@ -21,7 +21,7 @@ import (
 func TestThePortRecordsTheOwnersCorrections(t *testing.T) {
 	st := &ownerwordstest.Store{}
 	host := progresstest.New(platformtest.NewBase(t), st)
-	port := ownerwords.NewPort(host, host)
+	port := ownerwords.NewPort(host, host, host.Options()...)
 	ctx := context.Background()
 	id := st.Put(db.OwnerUtteranceRow{At: time.Now().UTC(), Channel: db.UtteranceChannelPersona, MachineID: "mac-1",
 		SessionID: "chat-1", ItemID: "item-1", Text: "Book the hotel.", Source: db.UtteranceSourceOwnerApp})
@@ -69,7 +69,7 @@ func TestThePortRecordsTheOwnersCorrections(t *testing.T) {
 func TestSeeingATaskTheTriageOpened(t *testing.T) {
 	st := &ownerwordstest.Store{}
 	host := progresstest.New(platformtest.NewBase(t), st)
-	port := ownerwords.NewPort(host, host)
+	port := ownerwords.NewPort(host, host, host.Options()...)
 	id := st.Put(db.OwnerUtteranceRow{At: time.Now().UTC(), Channel: db.UtteranceChannelPersona, MachineID: "mac-1",
 		SessionID: "chat-1", ItemID: "item-1", Text: "Plan the trip.", Source: db.UtteranceSourceOwnerApp})
 	now := time.Now().UTC()

@@ -70,7 +70,7 @@ func TestHotTaskWorkspaceJoinsProgressSettlement(t *testing.T) {
 	w.task("todo_test", "A task", []string{"agent-1"}, "Check the result")
 	w.sessions("agent-1")
 	host := blockedProgressHost{Host: w.host, starting: make(chan struct{}, 2), settling: make(chan error, 2), release: make(chan struct{})}
-	p := progress.New(host, nil)
+	p := progress.New(host, nil, append(w.host.Options(), progress.WithConversations(w.host.MainConversation, host.StartConversation, host.ArchiveConversation, w.host.HandToMain))...)
 	var r modruntime.Runtime
 	r.Load(mods[i:i+1], nil, modapi.Ports{OwnerUtterances: workspaceProgressWords{progress: p}, Prompts: workspacePromptFixture{}}, nil,
 		func(_ string, handler http.HandlerFunc) http.HandlerFunc { return handler }, t.Logf)

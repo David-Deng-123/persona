@@ -114,7 +114,7 @@ func TestOwnerWordsWorkspaceOff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	h := newWordsHost(t)
-	port := ownerwords.NewPort(h, nil)
+	port := ownerwords.NewPort(h, nil, h.Options()...)
 	mods := workspaceModules()
 	var r modruntime.Runtime
 	r.Load(mods, nil, modapi.Ports{OwnerUtterances: port, Prompts: workspacePrompts{}}, nil,

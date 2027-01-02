@@ -89,7 +89,7 @@ func newRunID() string {
 // starts the run's conversation with its brief. A run nobody asked for and with nothing to tell ends at once, showing
 // nothing.
 func (p *Progress) begin(ctx context.Context, k kick) {
-	if ctx.Err() != nil {
+	if p == nil || ctx.Err() != nil {
 		return
 	}
 	st := p.store()
@@ -107,38 +107,38 @@ func (p *Progress) begin(ctx context.Context, k kick) {
 	})
 	if err != nil || lease == nil {
 		if err != nil {
-			p.host.Logf("assistant: owner words progress: lease: %v", err)
+			p.hostLogf("assistant: owner words progress: lease: %v", err)
 		}
 		return // another process runs one
 	}
 	now := time.Now().UTC()
-	r := &run{id: newRunID(), asked: k.asked, awayFor: k.away, started: now, lang: p.host.Lang(ctx), lease: lease,
+	r := &run{id: newRunID(), asked: k.asked, awayFor: k.away, started: now, lang: p.hostLang(ctx), lease: lease,
 		renewed: now, last: now, tokens: map[string]readMark{},
 		written: map[string]bool{}, ready: make(chan struct{}), finished: make(chan struct{}, 1)}
 	defer close(r.ready)
 	p.mu.Lock()
 	p.run = r
 	p.mu.Unlock()
-	p.host.Logf("assistant: owner words progress: run %s starts (%s)", r.id, r.why())
+	p.hostLogf("assistant: owner words progress: run %s starts (%s)", r.id, r.why())
 	if k.asked {
 		p.showCard(ctx, r) // feedback at once: the card says it is reading
 	}
 	if p.triage != nil {
 		if rep, err := p.triage.Now(ctx); err != nil && !errors.Is(err, modapi.ErrOwnerUtteranceTriageUnavailable) {
-			p.host.Logf("assistant: owner words progress: triage round: %v", err)
+			p.hostLogf("assistant: owner words progress: triage round: %v", err)
 		} else if err == nil && rep != (modapi.OwnerUtteranceTriageReport{}) {
-			p.host.Logf("assistant: owner words progress: triage round sorted %d, %d left", rep.Attached+rep.Opened+rep.NotTask+rep.Unsure, rep.Left)
+			p.hostLogf("assistant: owner words progress: triage round sorted %d, %d left", rep.Attached+rep.Opened+rep.NotTask+rep.Unsure, rep.Left)
 		}
 	}
 	note := p.loadState(ctx)
 	tasks, waiting, err := p.list(ctx, st, note)
 	if err != nil {
-		p.host.Logf("assistant: owner words progress: list: %v", err)
+		p.hostLogf("assistant: owner words progress: list: %v", err)
 	}
 	r.mu.Lock()
 	r.tasks, r.waiting, r.failed = tasks, waiting, err != nil
 	r.mu.Unlock()
-	p.host.Logf("assistant: owner words progress: run %s lists %d tasks, leaves %d for the next run", r.id, len(tasks), len(waiting))
+	p.hostLogf("assistant: owner words progress: run %s lists %d tasks, leaves %d for the next run", r.id, len(tasks), len(waiting))
 	confirm, _ := p.confirmations(ctx, st)
 	if !k.asked && len(tasks) == 0 && len(confirm.tasks)+len(confirm.lines) == 0 {
 		p.end(ctx, "nothing new")
@@ -156,20 +156,20 @@ func (p *Progress) begin(ctx context.Context, k kick) {
 	brief, err := p.brief(r, tasks, waiting, note)
 	if err == nil {
 		var machine, conversation string
-		machine, conversation, err = p.host.StartConversation(ctx, brief, briefSource(r.lang), title(r.lang))
+		machine, conversation, err = p.starter.StartConversation(ctx, brief, briefSource(r.lang), title(r.lang))
 		r.mu.Lock()
 		r.machine, r.conversation = machine, conversation
 		r.mu.Unlock()
 	}
 	if err != nil {
-		p.host.Logf("assistant: owner words progress: run %s: start its conversation: %v", r.id, err)
+		p.hostLogf("assistant: owner words progress: run %s: start its conversation: %v", r.id, err)
 		r.mu.Lock()
 		r.failed = true
 		r.mu.Unlock()
 		p.end(ctx, "no conversation")
 		return
 	}
-	p.host.Logf("assistant: owner words progress: run %s reads in conversation %s", r.id, short(r.conversation))
+	p.hostLogf("assistant: owner words progress: run %s reads in conversation %s", r.id, short(r.conversation))
 }
 
 // why names what asked for r, for the log.
@@ -182,6 +182,9 @@ func (r *run) why() string {
 
 // lapse ends the run under way when it stayed quiet longer than quietMost: its lease lapses with it.
 func (p *Progress) lapse(ctx context.Context) {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
 	r := p.run
 	p.mu.Unlock()
@@ -199,6 +202,9 @@ func (p *Progress) lapse(ctx context.Context) {
 // end ends the run under way: its card's last drawing, its conversation archived, the last run noted, its lease
 // released.
 func (p *Progress) end(ctx context.Context, why string) {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
 	r := p.run
 	p.run = nil
@@ -216,8 +222,8 @@ func (p *Progress) end(ctx context.Context, why string) {
 		p.drawCard(ctx, r)
 	}
 	if conversation != "" {
-		if _, err := p.host.ArchiveConversation(ctx, machine, conversation); err != nil {
-			p.host.Logf("assistant: owner words progress: run %s: archive its conversation: %v", r.id, err)
+		if _, err := p.archiveConversation(ctx, machine, conversation); err != nil {
+			p.hostLogf("assistant: owner words progress: run %s: archive its conversation: %v", r.id, err)
 		}
 	}
 	p.updateState(ctx, func(s *state) {
@@ -227,10 +233,10 @@ func (p *Progress) end(ctx context.Context, why string) {
 		if _, err := withTimeout(ctx, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, st.ReleaseManagerBackgroundLease(ctx, lease)
 		}); err != nil {
-			p.host.Logf("assistant: owner words progress: release: %v", err)
+			p.hostLogf("assistant: owner words progress: release: %v", err)
 		}
 	}
-	p.host.Logf("assistant: owner words progress: run %s ends (%s)", r.id, why)
+	p.hostLogf("assistant: owner words progress: run %s ends (%s)", r.id, why)
 }
 
 // list is the tasks with new activity, by cursors only: an open task is listed when one of its sessions has turns no
@@ -324,7 +330,7 @@ func (p *Progress) liveSessions(ctx context.Context, tasks []db.ProgressTask) ma
 			}
 		}
 	}) {
-		list, err := p.host.Sessions(ctx, m)
+		list, err := p.hostSessions(ctx, m)
 		if err != nil {
 			continue
 		}
@@ -353,6 +359,9 @@ func short(id string) string {
 // current is the run under way, when call comes from its conversation; otherwise ErrOwnerWordsProgressNotRun. A call
 // that comes while the run's conversation is still starting waits for the start.
 func (p *Progress) current(ctx context.Context, call modapi.ToolCall) (*run, error) {
+	if p == nil {
+		return nil, modapi.ErrOwnerWordsProgressNotRun
+	}
 	p.mu.Lock()
 	r := p.run
 	p.mu.Unlock()
@@ -390,7 +399,7 @@ func (p *Progress) renew(ctx context.Context, r *run) {
 	if _, err := withTimeout(ctx, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, st.RenewManagerBackgroundLease(ctx, lease, quietMost)
 	}); err != nil {
-		p.host.Logf("assistant: owner words progress: renew: %v", err)
+		p.hostLogf("assistant: owner words progress: renew: %v", err)
 	}
 }
 

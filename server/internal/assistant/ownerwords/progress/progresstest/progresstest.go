@@ -82,6 +82,15 @@ func New(base *platformtest.FakeBase, database *ownerwordstest.Store) *Host {
 		settings: &platformtest.MemStore{}, cards: map[string]*Card{}}
 }
 
+// Options returns the construction-time collaborator options backed by h.
+func (h *Host) Options() []progress.Option {
+	return []progress.Option{
+		progress.WithConversations(h.MainConversation, h.StartConversation, h.ArchiveConversation, h.HandToMain),
+		progress.WithCards(h.DrawCard, h.AwaySetting),
+		progress.WithTasks(h.SetTaskDone, h.TaskViews),
+	}
+}
+
 // store is the database beside settings that last.
 type store struct {
 	*platformtest.MemStore

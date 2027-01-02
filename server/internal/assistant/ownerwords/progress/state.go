@@ -161,13 +161,20 @@ func (p *Progress) loadState(ctx context.Context) state {
 		return s
 	}
 	if _, err := withTimeout(ctx, func(ctx context.Context) (bool, error) { return st.Setting(ctx, stateKey, &s) }); err != nil {
-		p.host.Logf("assistant: owner words progress: read the state note: %v", err)
+		p.hostLogf("assistant: owner words progress: read the state note: %v", err)
 	}
 	return s
 }
 
 // updateState changes the state note with edit, one change at a time in this process; a write that fails is logged.
 func (p *Progress) updateState(ctx context.Context, edit func(*state)) state {
+	if p == nil {
+		var s state
+		if edit != nil {
+			edit(&s)
+		}
+		return s
+	}
 	p.writeNote.Lock()
 	defer p.writeNote.Unlock()
 	s := p.loadState(ctx)
@@ -177,7 +184,7 @@ func (p *Progress) updateState(ctx context.Context, edit func(*state)) state {
 		return s
 	}
 	if _, err := withTimeout(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, st.PutSetting(ctx, stateKey, s) }); err != nil {
-		p.host.Logf("assistant: owner words progress: write the state note: %v", err)
+		p.hostLogf("assistant: owner words progress: write the state note: %v", err)
 	}
 	return s
 }

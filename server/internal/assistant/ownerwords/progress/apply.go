@@ -39,12 +39,12 @@ func (p *Progress) Apply(conversation, key string, in wire.ViewActionInput) (htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The shared view route outlives the workspace. Keep claiming this
 		// card so a disabled form cannot fall through to an ordinary chat reply.
-		if p.loop.Load() == nil {
+		if p == nil || p.loop.Load() == nil {
 			apierr.Write(w, http.StatusServiceUnavailable, modapi.ErrOwnerWordsProgressUnavailable)
 			return
 		}
 		err := p.apply(r.Context(), conversation, key, in)
-		l := p.host.Lang(r.Context())
+		l := p.hostLang(r.Context())
 		switch {
 		case err == nil && sortsOrUndoes(in.Action):
 			// No answer record: the card takes more actions after this one, and a client keeps a card it has an
@@ -126,7 +126,7 @@ func (p *Progress) apply(ctx context.Context, conversation, key string, in wire.
 			return errInvalid
 		}
 	}
-	l := p.host.Lang(ctx)
+	l := p.hostLang(ctx)
 	done := maps.Clone(n.Settled)
 	if done == nil {
 		done = map[string]settled{}
@@ -136,7 +136,7 @@ func (p *Progress) apply(ctx context.Context, conversation, key string, in wire.
 	for _, name := range slices.Sorted(maps.Keys(in.Values)) {
 		key, err := p.applyOne(ctx, st, name, in.Values[name], now)
 		if err != nil {
-			p.host.Logf("assistant: owner words progress: apply a %s row: %v", strings.SplitN(name, ":", 2)[0], err)
+			p.hostLogf("assistant: owner words progress: apply a %s row: %v", strings.SplitN(name, ":", 2)[0], err)
 			errs = errors.Join(errs, err)
 			continue
 		}
@@ -184,7 +184,7 @@ func (p *Progress) applyOne(ctx context.Context, st Store, name, value string, n
 			if err := see(ctx, st, task, now); err != nil {
 				return "", err
 			}
-			return "progress_settled_not_task", p.host.SetTaskDone(ctx, task, true)
+			return "progress_settled_not_task", p.setTaskDone(ctx, task, true)
 		}
 		return "", nil
 	}
@@ -216,7 +216,7 @@ func (p *Progress) applyOne(ctx context.Context, st Store, name, value string, n
 		words := lines[i].Text
 		head, _, _ := strings.Cut(strings.TrimSpace(words), "\n")
 		origin, directionID := triage.LineOriginDirection(ctx, st, lines[i])
-		if err := p.host.CreateTask(ctx, task, textfmt.Cut(head, newTitleMost), words, "", origin, directionID); err != nil {
+		if err := p.hostCreateTask(ctx, task, textfmt.Cut(head, newTitleMost), words, "", origin, directionID); err != nil {
 			return "", err
 		}
 		return "progress_settled_opened", correct(ctx, st, id, modapi.OwnerUtteranceVerdictNewTask, task, now)
@@ -251,7 +251,7 @@ func (p *Progress) applySuggestion(ctx context.Context, st Store, raw, value str
 	}
 	task := newTaskID(x.line.ID)
 	origin, directionID := triage.LineOriginDirection(ctx, st, x.line)
-	if err := p.host.CreateTask(ctx, task, textfmt.Cut(x.title, newTitleMost), x.line.Text, "", origin, directionID); err != nil {
+	if err := p.hostCreateTask(ctx, task, textfmt.Cut(x.title, newTitleMost), x.line.Text, "", origin, directionID); err != nil {
 		return "", err
 	}
 	for _, l := range x.lines {

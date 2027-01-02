@@ -105,7 +105,7 @@ func (p *Progress) Write(ctx context.Context, call modapi.ToolCall, w modapi.Own
 	}
 	r.mu.Unlock()
 	p.drawCard(ctx, r)
-	p.host.Logf("assistant: owner words progress: run %s wrote %s: %d responses, progress %t, %d decisions", r.id, l.task.ID,
+	p.hostLogf("assistant: owner words progress: run %s wrote %s: %d responses, progress %t, %d decisions", r.id, l.task.ID,
 		len(row.Responses), row.Progress != nil, len(checked.Decisions))
 	if len(left) == 0 {
 		return "Written; the card shows it. Every listed task is written: finish with workspace_progress_done.", nil

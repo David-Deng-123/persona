@@ -402,7 +402,7 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 		Tray *assistantwire.ConversationTray
 	}
 	_ = json.Unmarshal(e.must("GET", "/api/v1/assistant/conversations/main/feed", "").Body.Bytes(), &feed)
-	if _, running, err := (ownerWordsHost{s, s}).TaskViews(ctx, map[string]bool{failed.ID: true}); !strings.Contains(f.eventTypes(), "assistant_tray") || feed.Tray == nil || feed.Tray.Rev != 1 || feed.Tray.Entries.Running == nil || err != nil || running == nil || running.N != feed.Tray.Entries.Running.N {
+	if _, running, err := s.progressTaskViews(ctx, map[string]bool{failed.ID: true}); !strings.Contains(f.eventTypes(), "assistant_tray") || feed.Tray == nil || feed.Tray.Rev != 1 || feed.Tray.Entries.Running == nil || err != nil || running == nil || running.N != feed.Tray.Entries.Running.N {
 		t.Fatalf("trays: events %s, feed %+v, host running %+v (err=%v)", f.eventTypes(), feed.Tray, running, err)
 	}
 	// The run's first view asked for a recount, but the read since counted the list: it reads nothing, so another

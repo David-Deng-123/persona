@@ -20,7 +20,7 @@ func TestThePortsWindowRunNeedsTheTriagesLoop(t *testing.T) {
 	w := modapi.OwnerUtteranceWindow{Since: time.Now().Add(-48 * time.Hour), Until: time.Now()}
 	for name, port := range map[string]modapi.OwnerUtterancePort{
 		"without a triage": ownerwords.New(platformtest.NewBase(t)).Port(),
-		"without its loop": ownerwords.NewPort(host, host),
+		"without its loop": ownerwords.NewPort(host, host, host.Options()...),
 	} {
 		if _, err := port.TriageOwnerUtteranceWindow(t.Context(), w); !errors.Is(err, modapi.ErrOwnerUtteranceTriageUnavailable) {
 			t.Errorf("%s: %v, want unavailable", name, err)

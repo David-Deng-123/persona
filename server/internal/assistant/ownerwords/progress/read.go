@@ -80,12 +80,16 @@ func (p *Progress) Read(ctx context.Context, call modapi.ToolCall, asked modapi.
 	// A correction, source deletion or retention pass can revoke a line
 	// between the brief and this read. Never send a stale brief to the model.
 	if len(l.lines) > 0 {
+		st := p.store()
+		if st == nil {
+			return "", errNoStore
+		}
 		ids := make([]int64, len(l.lines))
 		for i, line := range l.lines {
 			ids[i] = line.ID
 		}
 		kept, err := withTimeout(ctx, func(ctx context.Context) (map[int64]bool, error) {
-			return p.store().RetainedOwnerUtterances(ctx, ids, l.task.ID)
+			return st.RetainedOwnerUtterances(ctx, ids, l.task.ID)
 		})
 		if err != nil {
 			return "", err
@@ -112,7 +116,7 @@ func (p *Progress) Read(ctx context.Context, call modapi.ToolCall, asked modapi.
 	r.tokens[token] = mark
 	r.mu.Unlock()
 	in := readInput(l, reads)
-	p.host.Logf("assistant: owner words progress: run %s reads %s: %d sessions, %d bytes", r.id, l.task.ID, len(reads), size)
+	p.hostLogf("assistant: owner words progress: run %s reads %s: %d sessions, %d bytes", r.id, l.task.ID, len(reads), size)
 	findings, model := p.findings(ctx, r, in)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Read token: %s (pass it to workspace_progress_write for %s).\n", token, l.task.ID)
@@ -169,7 +173,7 @@ func (p *Progress) readSession(ctx context.Context, s listedSession, owner map[s
 	for page := 0; ; page++ {
 		var got itemsPage
 		cctx, cancel := context.WithTimeout(ctx, storeTimeout)
-		err := p.host.Call(cctx, s.MachineID, assistantwire.DeviceSessionItems, params, &got)
+		err := p.hostCall(cctx, s.MachineID, assistantwire.DeviceSessionItems, params, &got)
 		cancel()
 		if err != nil {
 			out.notRead = "its computer did not answer (" + textfmt.Cut(err.Error(), 120) + ")"
@@ -294,7 +298,7 @@ func liveState(s sessionRead) string {
 // findings asks the reading model about in: its answer (a JSON object, cut to findingsMost) and model, or "" when no
 // reading model is set up or it gave no object.
 func (p *Progress) findings(ctx context.Context, r *run, in prompts.OwnerWordsProgressReadInput) (string, string) {
-	model := p.host.PurposeModel(ReadPurpose)
+	model := p.hostPurposeModel(ReadPurpose)
 	if model == nil {
 		return "", ""
 	}
@@ -310,7 +314,7 @@ func (p *Progress) findings(ctx context.Context, r *run, in prompts.OwnerWordsPr
 	res, err := model.Chat(cctx, ai.Request{System: system, Messages: []ai.Message{{Role: ai.RoleUser,
 		Content: strings.TrimSuffix(user.String(), "\n")}}, MaxTokens: readTokens})
 	if err != nil {
-		p.host.Logf("assistant: owner words progress: run %s: reading model: %v", r.id, err)
+		p.hostLogf("assistant: owner words progress: run %s: reading model: %v", r.id, err)
 		return "", ""
 	}
 	obj, err := ai.FirstObject(res.Text)

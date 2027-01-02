@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The two model uses a run makes: its conversation, under the main chat, and its reading sub-tasks, a mid-tier model
@@ -51,35 +50,10 @@ const (
 	startWait = 30 * time.Second
 )
 
-// Host is what the progress needs of the manager: the triage's host (platform.Base, the purpose models, the Task
-// Kernel's create path and gate), and the few things only the assistant does: its main chat, starting and archiving a
-// run's conversation, its live card there, closing a task, the tasks' to-do views, the module's stored setting, and
-// handing a sort to the main chat.
+// Host is what the progress needs of the manager beyond its construction-time collaborator options: the triage's host
+// (platform.Base, the purpose models, the Task Kernel's create path and gate).
 type Host interface {
 	triage.Host
-	// MainConversation is the main chat: its computer and id; "" for none.
-	MainConversation(ctx context.Context) (machine, conversation string)
-	// StartConversation starts a run's conversation, the assistant's own on its computer under Purpose, folded away like
-	// a background one: text is its first message, marked with source as Persona's (never the owner's), and title its
-	// name.
-	StartConversation(ctx context.Context, text string, source *proto.MessageSource, title string) (machine, conversation string, err error)
-	// ArchiveConversation archives a run's conversation when the run ends; it says whether that changed anything.
-	ArchiveConversation(ctx context.Context, machine, conversation string) (bool, error)
-	// DrawCard draws card id of conversation as v. With show it first puts the card into the conversation's feed as
-	// a live card made on machine, pinned to the conversation's top: it takes the pin from the card before it.
-	DrawCard(ctx context.Context, machine, conversation, id string, v wire.View, show bool) error
-	// SetTaskDone closes a task through the Task Kernel's path (the owner says it is none), or opens it again (done
-	// false: a sort's close undone).
-	SetTaskDone(ctx context.Context, id string, done bool) error
-	// TaskViews are the to-do views of the tasks ids as the To-dos list has them now, by id (none for a task that is
-	// gone), and the main chat tray's In progress entry (nil before the manager's first tray round): the card places its
-	// task rows by them (#23246, #23240, #25810 D6).
-	TaskViews(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error)
-	// AwaySetting is the module's stored setting the away threshold is read from, JSON; nil when never set.
-	AwaySetting(ctx context.Context) []byte
-	// HandToMain sends text to the main chat as the owner's request, once per key (a second call with the same key
-	// finds it sent): a sort the owner handed over from the card. It answers the main chat's computer and id.
-	HandToMain(ctx context.Context, text, key string) (machine, conversation string, err error)
 }
 
 // Store is what a run reads and writes of the manager's database (db/owner_words_progress.go, db/task_workspace_words.go,
@@ -119,6 +93,15 @@ type Progress struct {
 	loop   atomic.Pointer[progressLoop]
 	reads  chan struct{}
 
+	mainConversationFn    func(ctx context.Context) (machine, conversation string)
+	starter               conversationStarter
+	archiveConversationFn func(ctx context.Context, machine, conversation string) (bool, error)
+	drawCardFn            func(ctx context.Context, machine, conversation, id string, v wire.View, show bool) error
+	setTaskDoneFn         func(ctx context.Context, id string, done bool) error
+	taskViewsFn           func(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error)
+	awaySettingFn         func(ctx context.Context) []byte
+	handToMainFn          func(ctx context.Context, text, key string) (machine, conversation string, err error)
+
 	mu        sync.Mutex
 	run       *run
 	presence  presence
@@ -149,25 +132,32 @@ type presence struct {
 	saved  time.Time
 }
 
-// New is the progress of host's manager, which runs t's rounds before each run.
-func New(host Host, t *triage.Triage) *Progress {
+// New is the progress of host's manager, which runs t's rounds before each run, with optional construction-time
+// collaborators. Omitted or nil collaborators fail closed without panicking.
+func New(host Host, t *triage.Triage, opts ...Option) *Progress {
+	if isNilValue(host) {
+		host = nil
+	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	return &Progress{host: host, triage: t, holder: "owner-words-progress-" + hex.EncodeToString(b),
+	p := &Progress{host: host, triage: t, holder: "owner-words-progress-" + hex.EncodeToString(b),
 		reads: make(chan struct{}, readsAtOnce)}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 var _ modapi.OwnerWordsProgressPort = (*Progress)(nil)
 
-// store is the manager's database as the progress reads it; nil without one.
-func (p *Progress) store() Store {
-	st, _ := p.host.Store().(Store)
-	return st
-}
-
 // Run is the progress's loop until ctx ends: it starts the runs the presence signal and Start ask for, one at a time,
 // ends a run that stayed quiet longer than quietMost, and between runs keeps the card current (refresh).
 func (p *Progress) Run(ctx context.Context, away func(stored json.RawMessage) time.Duration) error {
+	if p == nil {
+		return modapi.ErrOwnerWordsProgressUnavailable
+	}
 	loop := &progressLoop{kicks: make(chan kick, 1), away: away}
 	if !p.loop.CompareAndSwap(nil, loop) {
 		return modapi.ErrOwnerWordsProgressRunning
@@ -205,12 +195,15 @@ func (p *Progress) Run(ctx context.Context, away func(stored json.RawMessage) ti
 
 // mainCaller checks the current binding, including a change of the owner's main chat after a hand-off.
 func (p *Progress) mainCaller(ctx context.Context, call modapi.ToolCall) bool {
-	machine, session := p.host.MainConversation(ctx)
+	machine, session := p.mainConversation(ctx)
 	return machine != "" && session != "" && string(call.Machine) == machine && string(call.Session) == session
 }
 
 // Start asks for a run now. While one runs it answers that one; with no loop running, the progress is unavailable.
 func (p *Progress) Start(ctx context.Context, caller *modapi.ToolCall) (modapi.OwnerWordsProgressStart, error) {
+	if p == nil {
+		return modapi.OwnerWordsProgressStart{}, modapi.ErrOwnerWordsProgressUnavailable
+	}
 	loop := p.loop.Load()
 	if loop == nil || caller != nil && !p.mainCaller(ctx, *caller) {
 		return modapi.OwnerWordsProgressStart{}, modapi.ErrOwnerWordsProgressUnavailable
@@ -235,6 +228,9 @@ func (p *Progress) Start(ctx context.Context, caller *modapi.ToolCall) (modapi.O
 // Presence takes the owner's presence: an app came online, they spoke, or the last app went offline. Coming back after
 // longer away than the module's setting asks for a run.
 func (p *Progress) Presence(at time.Time, kind modapi.OwnerPresence) {
+	if p == nil {
+		return
+	}
 	loop := p.loop.Load()
 	if loop == nil {
 		return
@@ -246,7 +242,7 @@ func (p *Progress) Presence(at time.Time, kind modapi.OwnerPresence) {
 	p.mu.Lock()
 	if !p.presence.loaded {
 		p.mu.Unlock()
-		note := p.loadState(p.host.RunCtx())
+		note := p.loadState(p.hostRunCtx())
 		p.mu.Lock()
 		if !p.presence.loaded {
 			p.presence = presence{seen: note.Seen, loaded: true, saved: note.Seen}
@@ -271,12 +267,12 @@ func (p *Progress) Presence(at time.Time, kind modapi.OwnerPresence) {
 	}
 	p.mu.Unlock()
 	if save {
-		p.updateState(p.host.RunCtx(), func(s *state) { s.Seen = at })
+		p.updateState(p.hostRunCtx(), func(s *state) { s.Seen = at })
 	}
 	if kind == modapi.OwnerPresenceOffline || wasOnline || prev.IsZero() || loop.away == nil {
 		return // present all along, or never seen: no return to tell
 	}
-	threshold := loop.away(json.RawMessage(p.host.AwaySetting(p.host.RunCtx())))
+	threshold := loop.away(json.RawMessage(p.awaySetting(p.hostRunCtx())))
 	if threshold <= 0 || at.Sub(prev) < threshold {
 		return
 	}

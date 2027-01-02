@@ -168,37 +168,18 @@ func (h ownerWordsHost) OwnerSentTurn(ctx context.Context) bool {
 	return ctx.Value(asideCallerKey{}) == nil && h.s.schedule().VerifiedOwnerTurn(ctx, c.machine, c.conversation)
 }
 
-// The progress host (ownerwords/progress): the main chat, a run's conversation and its card there, a sort's hand-off.
-func (h ownerWordsHost) MainConversation(ctx context.Context) (string, string) {
-	return h.s.settings(ctx).mainRouteMachine(), h.s.settings(ctx).Main
-}
-func (h ownerWordsHost) AwaySetting(ctx context.Context) []byte {
-	return h.s.settings(ctx).Modules.Of(modapi.OwnerWordsProgressAwayKey)
-}
-func (h ownerWordsHost) ArchiveConversation(ctx context.Context, machine, id string) (bool, error) {
-	return h.s.archive().Set(ctx, machine, id, true, titleByAssistant)
-}
-func (h ownerWordsHost) DrawCard(ctx context.Context, machine, conversation, id string, v wire.View, show bool) error {
-	if !show {
-		return h.s.viewsComp().RewriteView(ctx, conversation, id, func(old *wire.View) bool { *old = v; return true })
-	}
-	st, err := h.s.viewsComp().ViewsStore()
-	if err == nil {
-		_, err = h.s.viewsComp().ShowView(ctx, st, machine, conversation, id, &v, db.AssistantViewPinTop) // pinned: ownerwords/progress
-	}
-	return err
-}
-
-// TaskViews are ids' to-do views and the main chat tray's In progress entry (ownerwords/progress, #23246, #23240).
-func (h ownerWordsHost) TaskViews(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error) {
-	if err := h.s.ensureTodosLoaded(ctx); err != nil || len(ids) == 0 {
+// progressTaskViews are ids' to-do views and the main chat tray's In progress entry (ownerwords/progress, #23246, #23240).
+func (s *Service) progressTaskViews(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil || len(ids) == 0 {
 		return nil, nil, err
 	}
-	p, err := h.s.todoViewsOf(ctx, h.s.book().AroundIDs(ids), h.s.viewBook.Now())
-	return p.byID(), h.s.fleet.live.trays.RunningOf(h.s.settings(ctx).Main), err
+	p, err := s.todoViewsOf(ctx, s.book().AroundIDs(ids), s.viewBook.Now())
+	return p.byID(), s.fleet.live.trays.RunningOf(s.settings(ctx).Main), err
 }
 
-func (h ownerWordsHost) StartConversation(ctx context.Context, text string, src *proto.MessageSource, title string) (string, string, error) {
+type progressStarter struct{ s *Service }
+
+func (h progressStarter) StartConversation(ctx context.Context, text string, src *proto.MessageSource, title string) (string, string, error) {
 	c, err := h.s.startConversation(ctx, startParams{Text: text, Purpose: progress.Purpose, Origin: conversationhistory.OriginTask, OriginRef: progress.Purpose, Source: src})
 	if err == nil {
 		h.s.titleSet(c.MachineID, c.SessionID, title, titleByAssistant)
@@ -206,13 +187,31 @@ func (h ownerWordsHost) StartConversation(ctx context.Context, text string, src 
 	return c.MachineID, c.SessionID, err
 }
 
-func (h ownerWordsHost) SetTaskDone(ctx context.Context, id string, done bool) error {
-	_, err := h.s.editTodoWithCloseActivity(ctx, id, db.TodoEdit{Done: &done}, false)
-	return err
-}
-func (h ownerWordsHost) HandToMain(ctx context.Context, text, key string) (string, string, error) {
-	to, err := h.s.sendHandoff(ctx, text, namedClientID("owner words sort\n"+key))
-	return to.MachineID, to.SessionID, err
+func (s *Service) progressOptions() []progress.Option {
+	return []progress.Option{
+		progress.WithConversations(func(c context.Context) (string, string) { return s.settings(c).mainRouteMachine(), s.settings(c).Main }, progressStarter{s}.StartConversation,
+			func(c context.Context, m, id string) (bool, error) {
+				return s.archive().Set(c, m, id, true, titleByAssistant)
+			},
+			func(c context.Context, text, key string) (string, string, error) {
+				to, err := s.sendHandoff(c, text, namedClientID("owner words sort\n"+key))
+				return to.MachineID, to.SessionID, err
+			}),
+		progress.WithCards(func(c context.Context, m, conv, id string, v wire.View, show bool) error {
+			if !show {
+				return s.viewsComp().RewriteView(c, conv, id, func(old *wire.View) bool { *old = v; return true })
+			}
+			st, err := s.viewsComp().ViewsStore()
+			if err == nil {
+				_, err = s.viewsComp().ShowView(c, st, m, conv, id, &v, db.AssistantViewPinTop) // pinned: ownerwords/progress
+			}
+			return err
+		}, func(c context.Context) []byte { return s.settings(c).Modules.Of(modapi.OwnerWordsProgressAwayKey) }),
+		progress.WithTasks(func(c context.Context, id string, done bool) error {
+			_, err := s.editTodoWithCloseActivity(c, id, db.TodoEdit{Done: &done}, false)
+			return err
+		}, s.progressTaskViews),
+	}
 }
 
 // assistantRow: c is an assistant conversation, by its flag or fm's directory (the devices' rows do not mark them).

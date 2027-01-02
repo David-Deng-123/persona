@@ -74,16 +74,16 @@ func title(l i18n.Lang) string { return tr(l, "progress_conversation_title") }
 
 // hasCard says r's card is in the main chat.
 func (p *Progress) hasCard(r *run) bool {
-	n := p.loadState(p.host.RunCtx()).Card
+	n := p.loadState(p.hostRunCtx()).Card
 	return n != nil && n.ID == cardID(r.id)
 }
 
 // showCard puts r's card into the main chat, the newest thing there and pinned to its top (the host's ShowCard), and
 // redraws the one before as replaced.
 func (p *Progress) showCard(ctx context.Context, r *run) {
-	machine, conversation := p.host.MainConversation(ctx)
+	machine, conversation := p.mainConversation(ctx)
 	if conversation == "" {
-		p.host.Logf("assistant: owner words progress: run %s: no main chat for its card", r.id)
+		p.hostLogf("assistant: owner words progress: run %s: no main chat for its card", r.id)
 		return
 	}
 	p.drawing.Lock()
@@ -92,21 +92,21 @@ func (p *Progress) showCard(ctx context.Context, r *run) {
 	n := &cardNote{Machine: machine, Conversation: conversation, ID: cardID(r.id)}
 	v, offered, status, _ := p.view(ctx, r, n)
 	if err := checkCard(v); err != nil {
-		p.host.Logf("assistant: owner words progress: run %s: its card does not hold: %v", r.id, err)
+		p.hostLogf("assistant: owner words progress: run %s: its card does not hold: %v", r.id, err)
 		return
 	}
 	// The new card first: it takes the pin from the one before in the same write (#23000), so the old card's last
 	// drawing, below, reaches the apps without it.
-	if err := p.host.DrawCard(ctx, machine, conversation, n.ID, v, true); err != nil {
-		p.host.Logf("assistant: owner words progress: run %s: show its card: %v", r.id, err)
+	if err := p.drawCardView(ctx, machine, conversation, n.ID, v, true); err != nil {
+		p.hostLogf("assistant: owner words progress: run %s: show its card: %v", r.id, err)
 		return
 	}
 	n.Draws, n.Offered, n.Status, n.Digest = 1, offered, status, digest(v)
 	p.logCard(n, v)
 	p.updateState(ctx, func(s *state) { s.Card = n })
 	if prev != nil && prev.ID != n.ID {
-		if err := p.host.DrawCard(ctx, prev.Machine, prev.Conversation, prev.ID, replaced(r.lang), false); err != nil {
-			p.host.Logf("assistant: owner words progress: retire the card %s: %v", prev.ID, err)
+		if err := p.drawCardView(ctx, prev.Machine, prev.Conversation, prev.ID, replaced(r.lang), false); err != nil {
+			p.hostLogf("assistant: owner words progress: retire the card %s: %v", prev.ID, err)
 		}
 	}
 }
@@ -128,15 +128,15 @@ func (p *Progress) drawCard(ctx context.Context, r *run) {
 func (p *Progress) redraw(ctx context.Context, r *run, n *cardNote, always bool) {
 	v, offered, status, whole := p.view(ctx, r, n)
 	if err := checkCard(v); err != nil {
-		p.host.Logf("assistant: owner words progress: the card %s does not hold: %v", n.ID, err)
+		p.hostLogf("assistant: owner words progress: the card %s does not hold: %v", n.ID, err)
 		return
 	}
 	sum := digest(v)
 	if !always && (!whole || sum == n.Digest) {
 		return
 	}
-	if err := p.host.DrawCard(ctx, n.Machine, n.Conversation, n.ID, v, false); err != nil {
-		p.host.Logf("assistant: owner words progress: draw the card %s: %v", n.ID, err)
+	if err := p.drawCardView(ctx, n.Machine, n.Conversation, n.ID, v, false); err != nil {
+		p.hostLogf("assistant: owner words progress: draw the card %s: %v", n.ID, err)
 		return
 	}
 	n.Draws, n.Offered, n.Status, n.Digest = n.Draws+1, offered, status, sum
@@ -176,7 +176,7 @@ func digest(v wire.View) string {
 // logCard logs that card n was drawn: its id, how many times and its size, never its words.
 func (p *Progress) logCard(n *cardNote, v wire.View) {
 	raw, _ := json.Marshal(v)
-	p.host.Logf("assistant: owner words progress: card %s drawn (%d), %d bytes", n.ID, n.Draws, len(raw))
+	p.hostLogf("assistant: owner words progress: card %s drawn (%d), %d bytes", n.ID, n.Draws, len(raw))
 }
 
 // replaced is the card a newer run's card replaces.
@@ -372,7 +372,7 @@ func (p *Progress) facts(ctx context.Context, n *cardNote) cardFacts {
 	}
 	var err error
 	if f.tasks, err = withTimeout(ctx, func(ctx context.Context) ([]db.ProgressTask, error) { return st.ProgressTasks(ctx, tasksRead) }); err != nil {
-		p.host.Logf("assistant: owner words progress: card: tasks: %v", err)
+		p.hostLogf("assistant: owner words progress: card: tasks: %v", err)
 		f.whole = false
 	}
 	if len(f.tasks) > 0 {
@@ -385,11 +385,11 @@ func (p *Progress) facts(ctx context.Context, n *cardNote) cardFacts {
 			running *assistantwire.ConversationTrayEntry
 		}
 		state, err := withTimeout(ctx, func(ctx context.Context) (taskState, error) {
-			views, running, err := p.host.TaskViews(ctx, all)
+			views, running, err := p.taskViews(ctx, all)
 			return taskState{views: views, running: running}, err
 		})
 		if err != nil {
-			p.host.Logf("assistant: owner words progress: card: the tasks' views: %v", err)
+			p.hostLogf("assistant: owner words progress: card: the tasks' views: %v", err)
 			f.whole = false
 		}
 		f.stands = stands(f.tasks, state.views, state.running)
@@ -403,11 +403,11 @@ func (p *Progress) facts(ctx context.Context, n *cardNote) cardFacts {
 	if f.lines, err = withTimeout(ctx, func(ctx context.Context) ([]db.ProgressLine, error) {
 		return st.ProgressLines(ctx, ids, time.Now().Add(-linesSince), linesPerTask)
 	}); err != nil {
-		p.host.Logf("assistant: owner words progress: card: lines: %v", err)
+		p.hostLogf("assistant: owner words progress: card: lines: %v", err)
 		f.whole = false
 	}
 	if f.confirm, err = p.confirmations(ctx, st); err != nil {
-		p.host.Logf("assistant: owner words progress: card: confirmations: %v", err)
+		p.hostLogf("assistant: owner words progress: card: confirmations: %v", err)
 		f.whole = false
 	}
 	for _, d := range n.Decisions {
@@ -427,9 +427,9 @@ func (p *Progress) facts(ctx context.Context, n *cardNote) cardFacts {
 // on it and whether it still needs their look; what its form offers, its status line, and whether every read held. It
 // keeps the card's counted rows on n (Rows).
 func (p *Progress) view(ctx context.Context, r *run, n *cardNote) (wire.View, map[string]offer, string, bool) {
-	l := p.host.Lang(ctx)
+	l := p.hostLang(ctx)
 	f := p.facts(ctx, n)
-	b := builder{l: l, loc: p.host.Location(ctx), settled: n.Settled, offered: map[string]offer{}, pages: map[string]wire.View{}}
+	b := builder{l: l, loc: p.hostLocation(ctx), settled: n.Settled, offered: map[string]offer{}, pages: map[string]wire.View{}}
 	status := n.Status
 	if r != nil {
 		status = b.statusOf(r)

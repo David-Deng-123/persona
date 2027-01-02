@@ -44,7 +44,7 @@ func (s *Service) modulePorts() modapi.Ports {
 		Tasks:           briefTaskPort{s: s},
 		Todos:           briefTodoPort{s: s},
 		Prompts:         briefPromptPort{},
-		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}, ownerWordsHost{s, s}), // with its triage, which the Task Workspace runs
+		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}, ownerWordsHost{s, s}, s.progressOptions()...), // with its triage, which the Task Workspace runs
 		Records:         kernel.NewRecordBackend(s.managerIdentity(), s.currentStore),
 	}
 }

@@ -244,7 +244,7 @@ func TestEndToEndDemo(t *testing.T) {
 
 	hours := 2 * time.Hour
 	tr := triage.New(host, host)
-	p := progress.New(host, tr)
+	p := progress.New(host, tr, append(fake.Options(), progress.WithTasks(host.SetTaskDone, fake.TaskViews))...)
 	loops, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)

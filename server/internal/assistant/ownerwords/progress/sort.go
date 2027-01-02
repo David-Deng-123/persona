@@ -165,7 +165,7 @@ func (p *Progress) startSort(ctx context.Context, conversation, key string) erro
 		p.drawing.Unlock()
 		return err
 	}
-	machine, main := p.host.MainConversation(ctx)
+	machine, main := p.mainConversation(ctx)
 	s := &sortNote{ID: newSortID(), Card: n.ID, Started: now, Last: now, Machine: machine, Conversation: main, Items: items, Count: free}
 	for i, t := range tasks {
 		s.Tasks = append(s.Tasks, sortTask{ID: "t" + strconv.Itoa(i+1), Task: t.ID, Title: textfmt.Cut(oneLine(t.Title), rowText),
@@ -175,11 +175,11 @@ func (p *Progress) startSort(ctx context.Context, conversation, key string) erro
 	p.redraw(ctx, p.runOf(n), n, true)
 	p.drawing.Unlock()
 
-	l := p.host.Lang(ctx)
+	l := p.hostLang(ctx)
 	count := i18n.Args{"count": free}
 	text := prompts.RenderOwnerWordsSort(prompts.OwnerWordsSort{Language: languageName(l), Count: free,
 		Title: tr(l, "sort_context_title", count), Button: tr(l, "sort_button", count), Request: tr(l, "sort_request", count)})
-	m, conv, err := p.host.HandToMain(ctx, text, s.ID)
+	m, conv, err := p.handToMain(ctx, text, s.ID)
 	p.drawing.Lock()
 	defer p.drawing.Unlock()
 	p.updateState(ctx, func(x *state) {
@@ -193,7 +193,7 @@ func (p *Progress) startSort(ctx context.Context, conversation, key string) erro
 		x.Sort.Machine, x.Sort.Conversation = m, conv
 	})
 	if err != nil {
-		p.host.Logf("assistant: owner words progress: hand a sort to the main chat: %v", err)
+		p.hostLogf("assistant: owner words progress: hand a sort to the main chat: %v", err)
 		if c := p.loadState(ctx).Card; c != nil {
 			p.redraw(ctx, p.runOf(c), c, true)
 		}
@@ -212,7 +212,7 @@ func newSortID() string {
 // sortFor is the latest sort, when call comes from the conversation it went to and it is recent enough to answer;
 // otherwise ErrOwnerWordsNotSorting.
 func (p *Progress) sortFor(ctx context.Context, call modapi.ToolCall) (*sortNote, error) {
-	if p.loop.Load() == nil {
+	if p == nil || p.loop.Load() == nil {
 		return nil, modapi.ErrOwnerWordsProgressUnavailable
 	}
 	if !p.mainCaller(ctx, call) {
@@ -319,7 +319,7 @@ func (p *Progress) SortItems(ctx context.Context, call modapi.ToolCall) (string,
 	if err != nil {
 		return "", err
 	}
-	loc := p.host.Location(ctx)
+	loc := p.hostLocation(ctx)
 	data := sortData{Items: make([]sortDataItem, 0, len(s.Items)), Tasks: s.Tasks}
 	for _, it := range s.Items {
 		x := sortDataItem{ID: it.ID, Kind: it.Kind, Title: it.Title, Asked: it.Asked}
@@ -380,7 +380,7 @@ func (p *Progress) SortApply(ctx context.Context, call modapi.ToolCall, in modap
 		return "", err
 	}
 	now := time.Now().UTC()
-	a := &sortRun{p: p, st: st, s: s, w: w, l: p.host.Lang(ctx), now: now}
+	a := &sortRun{p: p, st: st, s: s, w: w, l: p.hostLang(ctx), now: now}
 	if n := note.Card; n != nil {
 		a.next = len(n.Record)
 		a.entries = n.Record
@@ -619,7 +619,7 @@ func (a *sortRun) create(ctx context.Context, it *sortItem, step modapi.OwnerWor
 	title := textfmt.Cut(oneLine(cmpOr(step.Title, strings.Trim(it.Title, "“”"))), newTitleMost)
 	task := sortTaskID(it.Ref, a.s.ID, it.Tries)
 	origin, directionID := triage.LineOriginDirection(ctx, a.st, lines[0])
-	if err := a.p.host.CreateTask(ctx, task, title, lines[0].Text, "", origin, directionID); err != nil {
+	if err := a.p.hostCreateTask(ctx, task, title, lines[0].Text, "", origin, directionID); err != nil {
 		return "", err
 	}
 	e := sortEntry{Do: string(modapi.OwnerWordsSortCreate), Task: task, TaskTitle: title, Why: why, Owner: true}
@@ -667,7 +667,7 @@ func (a *sortRun) close(ctx context.Context, it *sortItem, why string) (string, 
 	if err := see(ctx, a.st, it.Ref, a.now); err != nil {
 		return "", err
 	}
-	if err := a.p.host.SetTaskDone(ctx, it.Ref, true); err != nil {
+	if err := a.p.setTaskDone(ctx, it.Ref, true); err != nil {
 		return "", err
 	}
 	a.settle(it, e)
@@ -761,7 +761,7 @@ func (p *Progress) undo(ctx context.Context, conversation, key, id string) error
 	gone := []sortEntry{e}
 	if e.Do == string(modapi.OwnerWordsSortCreate) {
 		views, err := withTimeout(ctx, func(ctx context.Context) (map[string]assistantwire.TodoSummary, error) {
-			v, _, err := p.host.TaskViews(ctx, map[string]bool{e.Task: true})
+			v, _, err := p.taskViews(ctx, map[string]bool{e.Task: true})
 			return v, err
 		})
 		if err != nil {
@@ -775,7 +775,7 @@ func (p *Progress) undo(ctx context.Context, conversation, key, id string) error
 				gone = append(gone, x)
 			}
 		}
-		if err := p.host.SetTaskDone(ctx, e.Task, true); err != nil {
+		if err := p.setTaskDone(ctx, e.Task, true); err != nil {
 			return err
 		}
 	}
@@ -822,7 +822,7 @@ func (p *Progress) putBack(ctx context.Context, st Store, e sortEntry) error {
 	case string(modapi.OwnerWordsSortKeep):
 		return unsee(ctx, st, e.Task)
 	case string(modapi.OwnerWordsSortClose):
-		if err := p.host.SetTaskDone(ctx, e.Task, false); err != nil {
+		if err := p.setTaskDone(ctx, e.Task, false); err != nil {
 			return err
 		}
 		for _, l := range e.Lines {
