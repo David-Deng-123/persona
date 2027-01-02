@@ -2,9 +2,11 @@ package lists
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/hub/inboxdelta/deltatest"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -74,6 +76,54 @@ func BenchmarkMergedInbox(b *testing.B) {
 					n++
 				}
 			})
+		})
+	}
+}
+
+type benchManagersHost struct {
+	Host
+	connected []string
+	def       string
+	dbReads   int
+}
+
+func (h *benchManagersHost) Connected() []string { return h.connected }
+func (h *benchManagersHost) DefaultOwner(context.Context) string {
+	h.dbReads++
+	return h.def
+}
+
+// Authorize manager ordering before (Managers -> DefaultOwner) vs after (ConnectedManagers -> cached default):
+//
+//	go test ./internal/hub/routeowner/lists -run '^$' -bench BenchmarkAuthorizeManagersLookup -benchmem
+func BenchmarkAuthorizeManagersLookup(b *testing.B) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		connected []string
+		def       string
+	}{
+		{"single", []string{assistantwire.AssistantID}, assistantwire.AssistantID},
+		{"multi", []string{"m-0c0c0c", assistantwire.AssistantID, "m-0b0b0b"}, "m-0b0b0b"},
+	} {
+		b.Run(tc.name+"/before_managers", func(b *testing.B) {
+			host := &benchManagersHost{connected: tc.connected, def: tc.def}
+			r := Reader{host: host}
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = r.Managers(ctx)
+			}
+			b.ReportMetric(float64(host.dbReads)/float64(b.N), "db_reads/op")
+		})
+		b.Run(tc.name+"/after_connected_managers", func(b *testing.B) {
+			host := &benchManagersHost{connected: tc.connected, def: tc.def}
+			r := Reader{host: host}
+			pref := func() string { return tc.def }
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = r.ConnectedManagers(pref)
+			}
+			b.ReportMetric(float64(host.dbReads)/float64(b.N), "db_reads/op")
 		})
 	}
 }

@@ -104,16 +104,21 @@ func (h Reader) ConnectedManagers(preferred func() string) []string {
 		def = preferred()
 	}
 	def = cmp.Or(def, assistantwire.AssistantID)
-	var out, rest []string
+	out := make([]string, 0, len(connected))
 	for _, id := range connected {
 		if id == def {
 			out = append(out, id)
-		} else {
-			rest = append(rest, id)
+			break
 		}
 	}
-	sort.Strings(rest)
-	return append(out, rest...)
+	start := len(out)
+	for _, id := range connected {
+		if id != def {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out[start:])
+	return out
 }
 
 // RetainedManagers also asks installed offline managers, so relayTo can serve their retained GET answers.
