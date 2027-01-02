@@ -119,6 +119,19 @@ func TruncatedNavigation(ctx context.Context) bool {
 	return ctx.Value(truncatedNavigationKey{}) != nil
 }
 
+type highlightEventsKey struct{}
+
+// WithHighlightEvents opts ConversationNavigationIndex and ConversationHighlights into preserving
+// visible non-silent activity turns (include_events=1) without adding a new *DB method.
+func WithHighlightEvents(ctx context.Context) context.Context {
+	return context.WithValue(ctx, highlightEventsKey{}, true)
+}
+
+// HighlightEvents reports whether ctx came from WithHighlightEvents.
+func HighlightEvents(ctx context.Context) bool {
+	return ctx.Value(highlightEventsKey{}) != nil
+}
+
 // ConversationNavigationIndex serves the user-input index (plain, meta-only, or highlights) from
 // the lightweight PostgreSQL projection without decoding stored message bodies. Covered=false
 // asks the caller to fall back to the full durable/source path; Backfill=true says the projection
@@ -182,7 +195,7 @@ func (d *DB) ConversationNavigationIndex(ctx context.Context, machine, session, 
 	if err := ctx.Err(); err != nil {
 		return NavigationIndexResult{}, err
 	}
-	index := transcript.NavigationUserInputs(all, history, metaOnly, highlights, pending, starred)
+	index := transcript.NavigationUserInputsWithEvents(all, history, metaOnly, highlights, highlights && HighlightEvents(ctx), pending, starred)
 	index.ClearFloorSeq = clearFloor
 	if err := ctx.Err(); err != nil {
 		return NavigationIndexResult{}, err
