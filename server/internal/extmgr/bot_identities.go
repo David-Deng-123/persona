@@ -70,7 +70,7 @@ func (h *Manager) reportWeChatIdentity(ctx context.Context, data []byte) error {
 	if h.wechatIdentityEnabled() {
 		id = wechatIdentity(data)
 	}
-	if id != h.reports.BotID("wechat") {
+	if !h.reports.BotIDMatches("wechat", id) {
 		h.sendReport()
 	}
 	return err

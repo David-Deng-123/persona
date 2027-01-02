@@ -17,6 +17,7 @@ import (
 type Publisher struct {
 	sendMu        sync.Mutex
 	mu            sync.Mutex
+	sending       bool
 	sent          []byte
 	botIdentities []extwire.BotIdentity
 }
@@ -26,11 +27,17 @@ type Publisher struct {
 func (p *Publisher) Send(force bool, build func() extwire.Report, notify func(json.RawMessage) error) {
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
+	p.mu.Lock()
+	p.sending = true
 	if force {
-		p.mu.Lock()
 		p.sent = nil
-		p.mu.Unlock()
 	}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.sending = false
+		p.mu.Unlock()
+	}()
 	r := build()
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -46,6 +53,7 @@ func (p *Publisher) Send(force bool, build func() extwire.Report, notify func(js
 		if err := notify(json.RawMessage(raw)); err != nil {
 			p.mu.Lock()
 			p.sent = nil
+			p.botIdentities = nil
 			p.mu.Unlock()
 			return
 		}
@@ -56,14 +64,19 @@ func (p *Publisher) Send(force bool, build func() extwire.Report, notify func(js
 	p.mu.Unlock()
 }
 
-// BotID returns the last delivered bot identity ID for kind, or "" when absent.
-func (p *Publisher) BotID(kind string) string {
+// BotIDMatches reports whether the hub is known to hold id for kind with no report currently in flight.
+// Returning false while a delivery is in flight or unconfirmed ensures callers serialize through Send
+// instead of skipping an update based on a stale cache.
+func (p *Publisher) BotIDMatches(kind, id string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.sending || p.sent == nil {
+		return false
+	}
 	for _, bot := range p.botIdentities {
 		if bot.Kind == kind {
-			return bot.ID
+			return bot.ID == id
 		}
 	}
-	return ""
+	return id == ""
 }
