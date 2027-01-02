@@ -9,7 +9,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/assistant/tui"
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
@@ -21,20 +20,21 @@ import (
 // recoveries and authority. Each method keeps its own lock boundary, exactly where the flow held them before.
 type assistantStopEffects struct{ n *Node }
 
-func (e assistantStopEffects) StopAsked(id string, hubAt time.Time) error {
-	at, _ := e.n.state.Stopped(id, proto.StopUser)
-	at = cmp.Or(at, time.Now().UnixNano())
-	if err := tuisubmit.StopInputsAtHub(tui.InputPath(e.n.dir, id), time.Unix(0, at), hubAt); err != nil {
-		return err
+func (e assistantStopEffects) StopAsked(id string, hubAt time.Time) (func(), error) {
+	at, was := e.n.state.Stopped(id, proto.StopUser)
+	undo := func() { e.n.state.RestoreStopCause(id, was, proto.StopUser, at) }
+	if err := tuisubmit.StopInputsAtHub(tui.InputPath(e.n.dir, id), time.Unix(0, cmp.Or(at, time.Now().UnixNano())), hubAt); err != nil {
+		undo()
+		return nil, err
 	}
-	// An explicit Stop wins over any queued same-model or fallback continuation: cancelled before the session lock, a
-	// recovery send that has not started gives up at once instead of holding Stop behind it (#3495).
 	e.n.processes.CancelExternalStarts(id)
 	e.n.seat().CancelRecovery(id)
-	return nil
+	return undo, nil
 }
 
 func (e assistantStopEffects) RecoveryCancelled(id string) { e.n.seat().CancelRecovery(id) }
+
+func (e assistantStopEffects) Logf(format string, args ...any) { e.n.logf(format, args...) }
 
 func (e assistantStopEffects) InputsClosed(id string) error {
 	if err := tui.StopInputs(e.n.dir, id); err != nil {
@@ -90,7 +90,7 @@ func (n *Node) interruptAssistantTarget(id string, refs ...nodeassistant.Ref) er
 	if err != nil {
 		return err
 	}
-	_, err = target.InterruptRefs(context.Background(), target.Binding(), agentexec.InterruptRequest{}, refs)
+	_, err = target.InterruptRefs(context.Background(), target.Binding(), nodeassistant.InternalInterruptRequest(refs), refs)
 	return err
 }
 

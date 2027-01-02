@@ -283,19 +283,7 @@ func (n *Node) sendRuntimeInput(ctx context.Context, target nodeassistant.Target
 			return "", nodeassistant.RuntimeCompactingRefusal(ctx)
 		}
 	}
-	var pickedModel, pickedEffort, policy, style string
-	if len(modelEffortPolicy) > 0 {
-		pickedModel = modelEffortPolicy[0]
-	}
-	if len(modelEffortPolicy) > 1 {
-		pickedEffort = modelEffortPolicy[1]
-	}
-	if len(modelEffortPolicy) > 2 {
-		policy = modelEffortPolicy[2]
-	}
-	if len(modelEffortPolicy) > 3 {
-		style = modelEffortPolicy[3] // the tone card, joined after the policy (modelExecution.systemLayer)
-	}
+	pickedModel, pickedEffort, policy, style := nodeassistant.UnpackRuntimeModelArgs(modelEffortPolicy)
 	var st record.View
 	var known bool
 	if n.state != nil {
@@ -374,6 +362,14 @@ func (n *Node) sendRuntimeInput(ctx context.Context, target nodeassistant.Target
 			return "", err
 		}
 	}
+	if id != "" && hasInput && !noOwnerData && !terms.Inbox() {
+		if cancelled, err := tui.CancelStoppedRuntimeInput(ctx, n.dir, id, n.serveCtx, n.execution().Input().HubInputStopped, n.logf); err != nil {
+			return "", sessionexec.Refusal(termflow.NotDelivered, i18n.T(i18n.From(ctx), "node-assistant-start.not_delivered"), nil)
+		} else if cancelled {
+			n.notifySessionsSoon()
+			return id, nil
+		}
+	}
 	startedNew := id == ""
 	execMeta, roleKnown := ctx.Value(runtimeCacheExecutionKey{}).(modelExecution) // the execution assistant.go hands the runtime path
 	newRO := startedNew && execMeta.EnforceReadonly
@@ -436,28 +432,9 @@ func (n *Node) sendRuntimeInput(ctx context.Context, target nodeassistant.Target
 			agyScope = agyChannel.Scope
 		}
 	}
-	orch := sessionassistant.OrchestratorFrom(ctx)
-	if err := orch.Validate(); err != nil {
-		return "", sessionexec.Refusal("invalid_orchestrator_model", err.Error(), nil)
-	}
-	if isGuest {
-		if !orch.Empty() {
-			return "", sessionexec.Refusal("unsupported", "guest sessions do not support orchestrator settings", nil)
-		}
-		orch = nil
-	} else if visitor {
-		orch = nil
-	}
-	if !orch.Empty() {
-		if !isAgy {
-			return "", sessionexec.Refusal("unsupported", "orchestrator settings require an Antigravity runtime", nil)
-		}
-		if pickedModel != "" && !proto.IsOrchestratorModelID(pickedModel) {
-			return "", sessionexec.Refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
-		}
-	}
-	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
-		pickedEffort = ""
+	orch, pickedEffort, err := nodeassistant.ValidateRuntimeOrchestrator(sessionassistant.OrchestratorFrom(ctx), isGuest, visitor, isAgy, pickedModel, pickedEffort)
+	if err != nil {
+		return "", err
 	}
 	if isAgy && pickedModel != "" && pickedEffort != "" {
 		pickedModel, pickedEffort = n.agyRuntimeModelEffort(launcher, pickedModel, pickedEffort)
@@ -979,6 +956,9 @@ func (n *Node) sendRuntimeInput(ctx context.Context, target nodeassistant.Target
 	}
 	bindCache(id)
 	n.state.AcceptInput(id, previousStopAt, false, sessionassistant.HeldID(ctx))
+	if hubAt, _ := tui.HubTime(ctx); !hubAt.IsZero() {
+		n.execution().Input().AcceptHubInput(id, hubAt)
+	}
 	if h.Agent() == agyAgent {
 		n.clearAgyStopped(id, sentAt)
 	}
@@ -1029,21 +1009,25 @@ func (n *Node) assistantModeOf(id string) string {
 
 // assistantInterruptRuntime stops the turn of an assistant conversation a runtime runs; nothing when it is away.
 func (n *Node) assistantInterruptRuntime(ctx context.Context, id string, sourceReason ...string) error {
+	source, reason := nodekit.InterruptSourceReason(sourceReason...)
+	_, err := n.assistantInterruptRuntimeOutcome(ctx, id, agentexec.InterruptRequest{Source: source, Reason: reason})
+	return err
+}
+
+// assistantInterruptRuntimeOutcome stops the turn of an assistant conversation a runtime runs, preserving interactive
+// and source/reason metadata and returning the runtime driver's actual InterruptOutcome.
+func (n *Node) assistantInterruptRuntimeOutcome(ctx context.Context, id string, req agentexec.InterruptRequest) (agentexec.InterruptOutcome, error) {
 	h, label, _ := n.runtimes.Belongs(id)
 	if h == nil {
-		return n.runtimeAway(ctx, label)
+		return 0, n.runtimeAway(ctx, label)
 	}
-	_, err := n.interruptRuntimeTurn(ctx, h, id, false, nodekit.DefaultSourceReason(sourceReason, "assistant_interrupt", "stop")...)
+	outcome, err := n.interruptRuntimeTurn(ctx, h, id, req.Interactive, nodekit.AssistantRuntimeInterruptArgs(req.Interactive, req.Source, req.Reason)...)
 	if err == nil {
 		n.runtimes.RevokeOriginStartsForSession(h, id)
 		n.runtimes.RevokeGuestStartsForSession(h, id)
 	}
-	return err
+	return outcome, err
 }
-
-// sender is h's own driver, for a message.
-
-// closer is h's own driver, for a close.
 
 // interruptRuntimeTurn stops just the turn, through h's own driver. Only an explicit Stop revokes startup authorizations.
 func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeowner.Conn, id string, interactive bool, sourceReason ...string) (agentexec.InterruptOutcome, error) {

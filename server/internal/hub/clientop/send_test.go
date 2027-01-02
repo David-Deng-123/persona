@@ -185,3 +185,52 @@ func TestSendOutcomeDispatchBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptParamsPreservesAndSanitizesMetadata(t *testing.T) {
+	received := time.Date(2027, 1, 2, 12, 30, 0, 0, time.UTC)
+
+	t.Run("defaults app stop source and reason while replacing spoofed fields", func(t *testing.T) {
+		p := map[string]any{
+			"Hub_Input_At": "2000-01-01T00:00:00Z",
+			"Interactive":  false,
+			"Session_ID":   "other",
+		}
+		InterruptParams(p, "agy-123", received)
+		if p["session_id"] != "agy-123" || p["interactive"] != true || p["hub_input_at"] != received {
+			t.Fatalf("unexpected core fields: %+v", p)
+		}
+		if p["source"] != "user_interrupt" || p["reason"] != "app_stop" {
+			t.Fatalf("unexpected defaults: %+v", p)
+		}
+		if _, dup := p["Hub_Input_At"]; dup {
+			t.Fatalf("case-variant hub_input_at remained: %+v", p)
+		}
+	})
+
+	t.Run("preserves and sanitizes explicit caller source and reason", func(t *testing.T) {
+		p := map[string]any{
+			"Source": "voice\ninjected",
+			"reason": "  slash/stop\tnow  ",
+		}
+		InterruptParams(p, "agy-456", received)
+		if p["source"] != "voice_injected" || p["reason"] != "slash/stop_now" {
+			t.Fatalf("unexpected sanitized metadata: %+v", p)
+		}
+		if _, dup := p["Source"]; dup {
+			t.Fatalf("case-variant Source remained: %+v", p)
+		}
+	})
+
+	t.Run("PrepareInterrupt formats sanitized structured log with defaults and caller overrides", func(t *testing.T) {
+		p := map[string]any{"source": "voice", "reason": "user_stop"}
+		line := PrepareInterrupt(p, "box", "agy-s1", received, "full", "", "ios", "1.2.3")
+		if p["interactive"] != true || p["source"] != "voice" || p["reason"] != "user_stop" {
+			t.Fatalf("PrepareInterrupt params = %+v", p)
+		}
+		for _, want := range []string{"hub session.interrupt", "machine=box", "session=agy-s1", "origin=full", `client="ios/1.2.3"`, "source=voice", "reason=user_stop", "hub_input_at=2027-01-02T12:30:00Z"} {
+			if !strings.Contains(line, want) {
+				t.Fatalf("log line %q missing %q", line, want)
+			}
+		}
+	})
+}

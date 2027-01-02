@@ -793,7 +793,7 @@ func (h *Hub) interruptSession(w http.ResponseWriter, r *http.Request, m *Machin
 	if !ok {
 		return
 	}
-	clientop.InterruptParams(p, sid, received)
+	h.logf("%s", clientop.PrepareInterrupt(p, m.cfg.ID, sid, received, principalOf(r.Context()).Role, principalOf(r.Context()).Extension, requestClientOf(r.Context()).Platform, requestClientOf(r.Context()).Version))
 	r = h.captureHumanSubmission(r, "")
 	out, ok := h.callNode(w, r, m, "session.interrupt", p, 90*time.Second, "", nil)
 	if !ok {

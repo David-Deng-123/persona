@@ -3,6 +3,8 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 type stopTestEffects struct {
 	stopAsked    int
+	stopUndone   int
 	recovery     int
 	inputsClosed int
 	stopping     int
@@ -20,18 +23,28 @@ type stopTestEffects struct {
 	turnStopped  int
 	forgotten    int
 	lastP        *Process
+	logs         []string
 }
 
-func (e *stopTestEffects) StopAsked(string, time.Time) error { e.stopAsked++; return nil }
-func (e *stopTestEffects) RecoveryCancelled(string)          { e.recovery++ }
-func (e *stopTestEffects) InputsClosed(string) error         { e.inputsClosed++; return nil }
-func (e *stopTestEffects) Stopping(string) *Process          { e.stopping++; return nil }
+func (e *stopTestEffects) StopAsked(string, time.Time) (func(), error) {
+	e.stopAsked++
+	return func() { e.stopUndone++ }, nil
+}
+func (e *stopTestEffects) RecoveryCancelled(string) { e.recovery++ }
+func (e *stopTestEffects) InputsClosed(string) error {
+	e.inputsClosed++
+	return nil
+}
+func (e *stopTestEffects) Stopping(string) *Process { e.stopping++; return nil }
 func (e *stopTestEffects) LetGo(string) *Process {
 	e.letGo++
 	return e.lastP
 }
 func (e *stopTestEffects) TurnStopped(p *Process, _ bool) { e.turnStopped++; e.lastP = p }
 func (e *stopTestEffects) TasksForgotten(string)          { e.forgotten++ }
+func (e *stopTestEffects) Logf(format string, args ...any) {
+	e.logs = append(e.logs, fmt.Sprintf(format, args...))
+}
 
 type stopTestDriver struct{}
 
@@ -149,4 +162,257 @@ func TestProvisionalIdentitiesCarrySnapshotRef(t *testing.T) {
 	if len(got) != 1 || got[0].Ref().Process() != p || got[0].Identity().Key != "proc-1" {
 		t.Fatalf("snapshot = %+v", got)
 	}
+}
+
+type recordingRuntimeDriver struct {
+	outcome agentexec.InterruptOutcome
+	reqs    []agentexec.InterruptRequest
+}
+
+func (d *recordingRuntimeDriver) Carries(string) bool { return true }
+func (d *recordingRuntimeDriver) Interrupt(_ context.Context, _ agentexec.Binding, req agentexec.InterruptRequest) (agentexec.InterruptOutcome, error) {
+	d.reqs = append(d.reqs, req)
+	return d.outcome, nil
+}
+func (d *recordingRuntimeDriver) Close(context.Context, agentexec.Binding, agentexec.CloseRequest) (agentexec.CloseAnswer, error) {
+	return agentexec.CloseAnswer{}, nil
+}
+
+func TestTargetInterruptPreservesMetadataAndOutcome(t *testing.T) {
+	const id = "agy-11111111-2222-3333-4444-555555555555"
+	for _, tc := range []struct {
+		name        string
+		req         agentexec.InterruptRequest
+		driverOut   agentexec.InterruptOutcome
+		wantReq     agentexec.InterruptRequest
+		wantOutcome agentexec.InterruptOutcome
+	}{
+		{
+			name:        "interactive caller metadata and settled outcome preserved",
+			req:         agentexec.InterruptRequest{Interactive: true, Source: "voice", Reason: "voice_stop"},
+			driverOut:   agentexec.InterruptSettled,
+			wantReq:     agentexec.InterruptRequest{Interactive: true, Source: "voice", Reason: "voice_stop"},
+			wantOutcome: agentexec.InterruptSettled,
+		},
+		{
+			name:        "non-interactive internal caller metadata and cancelling outcome preserved",
+			req:         agentexec.InterruptRequest{Interactive: false, Source: "supervise_review", Reason: "review_done"},
+			driverOut:   agentexec.InterruptCancelling,
+			wantReq:     agentexec.InterruptRequest{Interactive: false, Source: "supervise_review", Reason: "review_done"},
+			wantOutcome: agentexec.InterruptCancelling,
+		},
+		{
+			name:        "empty fields fall back by interactive flag",
+			req:         agentexec.InterruptRequest{Interactive: true},
+			driverOut:   agentexec.InterruptRequested,
+			wantReq:     agentexec.InterruptRequest{Interactive: true, Source: "user_interrupt", Reason: "assistant_stop"},
+			wantOutcome: agentexec.InterruptRequested,
+		},
+		{
+			name:        "non-interactive empty fields default to assistant_interrupt",
+			req:         agentexec.InterruptRequest{},
+			driverOut:   agentexec.InterruptRequested,
+			wantReq:     agentexec.InterruptRequest{Interactive: false, Source: "assistant_interrupt", Reason: "assistant_stop"},
+			wantOutcome: agentexec.InterruptRequested,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var o Owner
+			ef := &stopTestEffects{}
+			drv := &recordingRuntimeDriver{outcome: tc.driverOut}
+			dir := sessionexec.NewDirectory()
+			hubAt := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+			target, err := o.Bind(id, NewInput(hubAt, drv, ef, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := target.Interrupt(context.Background(), target.Binding(), tc.req)
+			if err != nil {
+				t.Fatalf("Interrupt: %v", err)
+			}
+			if got != tc.wantOutcome {
+				t.Fatalf("outcome = %v, want %v", got, tc.wantOutcome)
+			}
+			if len(drv.reqs) != 1 || drv.reqs[0] != tc.wantReq {
+				t.Fatalf("driver reqs = %+v, want [%+v]", drv.reqs, tc.wantReq)
+			}
+			if len(ef.logs) == 0 || !strings.Contains(ef.logs[0], "applied") || !strings.Contains(ef.logs[0], tc.wantReq.Source) {
+				t.Fatalf("interrupt logs = %v, want applied log with source %q", ef.logs, tc.wantReq.Source)
+			}
+		})
+	}
+}
+
+func TestTargetInterruptHubOrderingGuards(t *testing.T) {
+	const id = "agy-22222222-3333-4444-5555-666666666666"
+	t0 := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Second)
+	t2 := t0.Add(2 * time.Second)
+
+	t.Run("stale stop after accepted newer turn is skipped without side effects", func(t *testing.T) {
+		var o Owner
+		ef := &stopTestEffects{}
+		drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+		dir := sessionexec.NewDirectory()
+		dir.Input().AcceptHubInput(id, t2)
+
+		target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{Interactive: true, Source: "user_interrupt", Reason: "app_stop"})
+		if err != nil {
+			t.Fatalf("Interrupt: %v", err)
+		}
+		if got != agentexec.InterruptNotRunning {
+			t.Fatalf("outcome = %v, want InterruptNotRunning", got)
+		}
+		if ef.stopAsked != 0 || ef.recovery != 0 || len(drv.reqs) != 0 {
+			t.Fatalf("stale stop caused side effects: effects=%+v reqs=%+v", ef, drv.reqs)
+		}
+		if len(ef.logs) != 1 || !strings.Contains(ef.logs[0], "skipped_stale") {
+			t.Fatalf("logs = %v, want skipped_stale", ef.logs)
+		}
+	})
+
+	t.Run("explicit stop with T_stop >= T_turn and zero hub_input_at still apply", func(t *testing.T) {
+		for _, stopAt := range []time.Time{t2, t2.Add(time.Second), {}} {
+			var o Owner
+			ef := &stopTestEffects{}
+			drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+			dir := sessionexec.NewDirectory()
+			dir.Input().AcceptHubInput(id, t2)
+
+			target, err := o.Bind(id, NewInput(stopAt, drv, ef, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{Interactive: !stopAt.IsZero()})
+			if err != nil || got != agentexec.InterruptSettled {
+				t.Fatalf("stopAt=%v: got (%v, %v), want InterruptSettled", stopAt, got, err)
+			}
+			if ef.stopAsked != 1 || len(drv.reqs) != 1 {
+				t.Fatalf("stopAt=%v: stopAsked=%d reqs=%d, want 1 each", stopAt, ef.stopAsked, len(drv.reqs))
+			}
+		}
+	})
+
+	t.Run("concurrent late stop waiting behind newer in-flight turn never clobbers StopUser or cancels it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var o Owner
+			ef := &stopTestEffects{}
+			drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+			dir := sessionexec.NewDirectory()
+
+			release := dir.Writes().Take(id)
+			finishInFlight := dir.Input().BeginHubInput(id, t2)
+
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan agentexec.InterruptOutcome, 1)
+			go func() {
+				out, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{Interactive: true, Source: "user_interrupt", Reason: "app_stop"})
+				if err != nil {
+					t.Errorf("Interrupt: %v", err)
+				}
+				done <- out
+			}()
+			synctest.Wait()
+			if ef.stopAsked != 0 {
+				t.Fatalf("late stop called StopAsked before write lock while newer turn in flight: %+v", ef)
+			}
+			// Newer turn finishes and records its accepted hub_input_at before releasing the write lock.
+			dir.Input().AcceptHubInput(id, t2)
+			finishInFlight()
+			release()
+			synctest.Wait()
+
+			if out := <-done; out != agentexec.InterruptNotRunning {
+				t.Fatalf("outcome = %v, want InterruptNotRunning", out)
+			}
+			if ef.stopAsked != 0 || ef.recovery != 0 || len(drv.reqs) != 0 {
+				t.Fatalf("late stop mutated state or cancelled newer turn: effects=%+v reqs=%+v", ef, drv.reqs)
+			}
+			if !dir.Input().HubInputStopped(id, t1) {
+				t.Fatal("hub stop cutoff was not recorded for older inputs")
+			}
+		})
+	})
+
+	t.Run("stop deferred behind newer in-flight turn that fails still interrupts active turn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var o Owner
+			ef := &stopTestEffects{}
+			drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+			dir := sessionexec.NewDirectory()
+
+			release := dir.Writes().Take(id)
+			finishInFlight := dir.Input().BeginHubInput(id, t2)
+
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan agentexec.InterruptOutcome, 1)
+			go func() {
+				out, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{Interactive: true})
+				if err != nil {
+					t.Errorf("Interrupt: %v", err)
+				}
+				done <- out
+			}()
+			synctest.Wait()
+			// Newer turn was refused (no AcceptHubInput) and releases the write lock.
+			finishInFlight()
+			release()
+			synctest.Wait()
+
+			if out := <-done; out != agentexec.InterruptSettled {
+				t.Fatalf("outcome = %v, want InterruptSettled", out)
+			}
+			if ef.stopAsked != 1 || len(drv.reqs) != 1 {
+				t.Fatalf("deferred stop did not apply after failed newer send: effects=%+v reqs=%+v", ef, drv.reqs)
+			}
+		})
+	})
+
+	t.Run("pre-lock StopAsked rolls back StopUser if a newer turn commits before write lock", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var o Owner
+			ef := &stopTestEffects{}
+			drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+			dir := sessionexec.NewDirectory()
+
+			// Simulate a write-lock holder that had not yet registered BeginHubInput when StopAsked ran.
+			release := dir.Writes().Take(id)
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan agentexec.InterruptOutcome, 1)
+			go func() {
+				out, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{Interactive: true})
+				if err != nil {
+					t.Errorf("Interrupt: %v", err)
+				}
+				done <- out
+			}()
+			synctest.Wait()
+			if ef.stopAsked != 1 {
+				t.Fatalf("expected pre-lock StopAsked, got %d", ef.stopAsked)
+			}
+			dir.Input().AcceptHubInput(id, t2)
+			release()
+			synctest.Wait()
+
+			if out := <-done; out != agentexec.InterruptNotRunning {
+				t.Fatalf("outcome = %v, want InterruptNotRunning", out)
+			}
+			if ef.stopUndone != 1 || len(drv.reqs) != 0 {
+				t.Fatalf("expected StopUser rollback without driver cancel: effects=%+v reqs=%+v", ef, drv.reqs)
+			}
+		})
+	})
 }

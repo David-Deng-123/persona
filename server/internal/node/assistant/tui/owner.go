@@ -77,9 +77,34 @@ func EffortStale(p *nodeassistant.Process, savedEffort, rawEffort string, execut
 	return p.EffortNeedsRestart(effort)
 }
 
-// InputPath is where a session's owner input journal lives ("" when the data dir or id is invalid).
+func validInputSessionID(id string) bool {
+	if nodeclient.ValidSessionID(id) {
+		return true
+	}
+	if len(id) == 0 || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlnum {
+				return false
+			}
+			continue
+		}
+		if !isAlnum && c != '_' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// InputPath is where a session's owner input journal and hub stop cutoff live ("" when the data dir or id is invalid).
+// Both bare UUIDs and prefixed runtime session IDs (such as agy-<uuid>) are accepted so hub stop watermarks persist
+// across runtime restarts without risking path traversal.
 func InputPath(dir, id string) string {
-	if dir == "" || !nodeclient.ValidSessionID(id) {
+	if dir == "" || !validInputSessionID(id) {
 		return ""
 	}
 	return filepath.Join(dir, "claude-inputs", id+".json")
@@ -88,6 +113,37 @@ func InputPath(dir, id string) string {
 // StopInputs marks a session's inputs stopped at the current time.
 func StopInputs(dir, id string) error {
 	return tuisubmit.StopInputs(InputPath(dir, id), time.Now())
+}
+
+// CancelStoppedRuntimeInput checks whether the recoverable owner input on ctx was superseded by an explicit hub Stop
+// (either in memory or persisted on disk under InputPath). When stopped, it persists a cancelled model-input report,
+// schedules report delivery, marks ctx cancelled and logs the skip without touching runtime state.
+func CancelStoppedRuntimeInput(ctx context.Context, dir, id string, serveCtx context.Context, stoppedInMem func(string, time.Time) bool, logf func(string, ...any)) (bool, error) {
+	recoverID := OwnerInputID(ctx)
+	hubAt, ok := HubTime(ctx)
+	if id == "" || recoverID == "" || !ok || hubAt.IsZero() {
+		return false, nil
+	}
+	path := InputPath(dir, id)
+	stopped := stoppedInMem != nil && stoppedInMem(id, hubAt)
+	if !stopped {
+		stopped = tuisubmit.InputStopped(path, hubAt)
+	}
+	if !stopped {
+		return false, nil
+	}
+	if path != "" {
+		if err := tuisubmit.CancelInput(ctx, path, recoverID, hubAt, false); err != nil {
+			return false, err
+		}
+		ScheduleReports(serveCtx, id)
+	}
+	MarkInputCancelled(ctx)
+	if logf != nil {
+		logf("assistant %s: skipped pre-stop runtime owner input (client_msg_id=%s, hub_input_at=%s)",
+			shortID(id), recoverID, hubAt.UTC().Format(time.RFC3339Nano))
+	}
+	return true, nil
 }
 
 // OwnerInput returns the client message id of a message a person's own app sent for p, or "" when it is not the
@@ -213,6 +269,11 @@ func (o *Owner) Recover(ctx, parentCtx, serveCtx context.Context, id string) {
 	ctx = nodekit.StartContext(ctx)
 	path := o.inputPath(id)
 	if ctx.Err() != nil || !tuisubmit.HasInputs(path) {
+		return
+	}
+	if !nodeclient.ValidSessionID(id) {
+		// Runtime session journals persist hub stop cutoffs and cancelled-input reports only; never restart Claude for them.
+		o.settleInputs(ctx, serveCtx, id)
 		return
 	}
 	st, known := o.state.Get(id)

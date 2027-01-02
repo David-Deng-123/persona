@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // RuntimeResume is a conversation to go on with that no connected runtime takes, as the node has it: its record, whether
@@ -50,4 +52,49 @@ func ResumeEmptySegment(ctx context.Context, agent string) (settled bool, err er
 		return true, SegmentMissingGeneration(ctx)
 	}
 	return false, nil
+}
+
+// UnpackRuntimeModelArgs unpacks the optional (model, effort, policy, style) tuple passed to runtime sends.
+func UnpackRuntimeModelArgs(args []string) (pickedModel, pickedEffort, policy, style string) {
+	if len(args) > 0 {
+		pickedModel = args[0]
+	}
+	if len(args) > 1 {
+		pickedEffort = args[1]
+	}
+	if len(args) > 2 {
+		policy = args[2]
+	}
+	if len(args) > 3 {
+		style = args[3]
+	}
+	return pickedModel, pickedEffort, policy, style
+}
+
+// ValidateRuntimeOrchestrator validates orchestrator overrides for runtime sends and clears effort when an
+// Antigravity orchestrator model is active.
+func ValidateRuntimeOrchestrator(orch *proto.OrchestratorConfig, isGuest, visitor, isAgy bool, pickedModel, pickedEffort string) (*proto.OrchestratorConfig, string, error) {
+	if err := orch.Validate(); err != nil {
+		return nil, "", sessionexec.Refusal("invalid_orchestrator_model", err.Error(), nil)
+	}
+	if isGuest {
+		if !orch.Empty() {
+			return nil, "", sessionexec.Refusal("unsupported", "guest sessions do not support orchestrator settings", nil)
+		}
+		orch = nil
+	} else if visitor {
+		orch = nil
+	}
+	if !orch.Empty() {
+		if !isAgy {
+			return nil, "", sessionexec.Refusal("unsupported", "orchestrator settings require an Antigravity runtime", nil)
+		}
+		if pickedModel != "" && !proto.IsOrchestratorModelID(pickedModel) {
+			return nil, "", sessionexec.Refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+		}
+	}
+	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
+		pickedEffort = ""
+	}
+	return orch, pickedEffort, nil
 }

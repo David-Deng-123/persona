@@ -54,10 +54,7 @@ type assistantRuntimeDriver struct{ n *Node }
 func (d assistantRuntimeDriver) Carries(id string) bool { return d.n.runtimeAssistant(id) }
 
 func (d assistantRuntimeDriver) Interrupt(ctx context.Context, b agentexec.Binding, req agentexec.InterruptRequest) (agentexec.InterruptOutcome, error) {
-	if err := d.n.assistantInterruptRuntime(ctx, string(b.SessionID), req.Source, req.Reason); err != nil {
-		return 0, err
-	}
-	return agentexec.InterruptRequested, nil
+	return d.n.assistantInterruptRuntimeOutcome(ctx, string(b.SessionID), req)
 }
 
 // Close stops a runtime-carried conversation: startup authorizations go, a Cursor ACP connection gets its empty close

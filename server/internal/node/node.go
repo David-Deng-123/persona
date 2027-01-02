@@ -2281,6 +2281,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ctx = withRelayFrom(ctx, dialogwire.HeldSend{From: opts.RelayFrom, FromRuntime: opts.RelayFromRuntime, FromSession: opts.RelayFromSession}, opts.RelayFromMachine)
 		ctx, waits := claude.WithComputerWait(ctx) // claudebg.go: an outside Claude took it behind a dialog
 		ctx, compacted := withCompactNote(ctx)     // compact_before_send.go: compacted first, or held for it (#11137)
+		ctx, inputCancelled := tui.WithInputCancelled(ctx)
 		var owner *ownerDelivery
 		if opts.OwnerInput && peer.OwnerInputExact(params) {
 			ctx, owner = withOwnerDelivery(ctx) // which way the owner's message went in
@@ -2368,6 +2369,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return ok(withOwnerRoute(err, owner)) // an unconfirmed relay still says why it was relayed
 		}
 		res := map[string]any{"ok": true}
+		if *inputCancelled {
+			res["cancelled"] = true
+		}
 		if termflow.ReportQueued(runtimeextras.NewQueueReports(n.peer), p.SessionID, opts, receipt) {
 			res["queued"] = true
 		}

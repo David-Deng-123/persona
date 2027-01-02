@@ -1181,6 +1181,9 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 			c.dropKeptLocked(id, k.ID)
 			settle = c.host.ClaimSupervisorSettleLocked(k)
 			c.host.Logf("undelivered: sent a kept message to %s after %d tries", textfmt.Short(id), k.Attempts)
+		case errors.Is(err, errKeptStopped):
+			c.dropKeptLocked(id, k.ID)
+			c.host.Logf("undelivered: dropped pre-stop kept message for %s after explicit stop", textfmt.Short(id))
 		case errors.Is(err, errKeptSignedOut):
 			b.recordRevocationLocked(k.CredentialID)
 			c.failRevokedKeptLocked()
@@ -1263,7 +1266,7 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 			c.host.Logf("undelivered: the outcome of a try to %s is not saved: %v", textfmt.Short(id), saveErr)
 		}
 		changed = true
-		if err != nil && !errors.Is(err, errKeptSignedOut) {
+		if err != nil && !errors.Is(err, errKeptSignedOut) && !errors.Is(err, errKeptStopped) {
 			return machine
 		}
 	}
@@ -1294,6 +1297,7 @@ func unavailableRefusal(err error) bool {
 var (
 	errKeptSignedOut       = errors.New("kept message's sending device was signed out")
 	errKeptCredentialCheck = errors.New("kept message's sending credential could not be checked")
+	errKeptStopped         = errors.New("kept message was cancelled by an explicit stop")
 )
 
 // undeliveredLook looks for kept message k of conversation id, whose latest try may have gone in, in the
@@ -1599,9 +1603,17 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 		return false, resolvedLauncher, errKeptSignedOut
 	}
 	tried := time.Now()
-	err = c.host.Call(sctx, machine, assistantwire.DeviceSessionSend, params, nil)
+	var sendReply struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	err = c.host.Call(sctx, machine, assistantwire.DeviceSessionSend, params, &sendReply)
 	if err == nil {
 		laterSettled = true
+		if sendReply.Cancelled {
+			laterDone(false)
+			c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationFailed)
+			return false, resolvedLauncher, errKeptStopped
+		}
 		laterDone(true)
 		c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationDelivered)
 		return false, resolvedLauncher, nil

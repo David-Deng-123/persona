@@ -2,10 +2,12 @@ package sessionops_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -97,7 +99,7 @@ func TestInterruptNotDeclaredByEachCaller(t *testing.T) {
 		sent   int
 		want   reply
 	}{
-		{"an assistant conversation", interrupt, nil, accepted, 1, reply{result: `{"ok":true}`}},
+		{"an assistant conversation", interrupt, nil, accepted, 1, cancelling},
 		{"an assistant conversation, refused by the plugin", interrupt, nil, refused, 1, reply{code: "busy", message: "not now", data: `{"retry":true}`}},
 		{"another session's urgent message", "session.a2a.send", breakIn, accepted, 1, reply{code: "a2a_turn_interrupted"}},
 		{"a message that breaks in", "session.send", map[string]any{"text": "now", "steer": true}, accepted, 0, reply{code: "steer_interrupt_failed"}},
@@ -115,8 +117,8 @@ func TestInterruptNotDeclaredByEachCaller(t *testing.T) {
 	}
 }
 
-// What each caller tells the plugin about who asked and why. The manager's own words are cleaned and passed on for a
-// plugin's session. An assistant conversation's stop names the assistant, whatever the manager said.
+// What each caller tells the plugin about who asked and why. Both ordinary and assistant conversations clean and pass
+// on caller-supplied source/reason metadata, falling back to defaults only when omitted.
 func TestInterruptSaysWhoAskedAndWhy(t *testing.T) {
 	words := map[string]any{"source": " phone app\n", "reason": "too slow"}
 	breakIn := map[string]any{"text": "now", "client_msg_id": "m-1", "a2a_priority": "p0", "a2a_interrupt": true}
@@ -130,7 +132,8 @@ func TestInterruptSaysWhoAskedAndWhy(t *testing.T) {
 		{"the manager", interrupt, false, nil, "interrupt", "rpc_interrupt"},
 		{"the manager, in its own words", interrupt, false, words, "too_slow", "phone_app"},
 		{"the manager, with a source alone", interrupt, false, map[string]any{"source": "phone"}, "interrupt", "phone"},
-		{"an assistant conversation", interrupt, true, words, "assistant_stop", "user_interrupt"},
+		{"an assistant conversation", interrupt, true, words, "too_slow", "phone_app"},
+		{"an assistant conversation, default metadata", interrupt, true, nil, "assistant_stop", "assistant_interrupt"},
 		{"another session's urgent message", "session.a2a.send", true, breakIn, "urgent_delivery", "a2a_urgent"},
 		{"a message that breaks in", "session.send", true, map[string]any{"text": "now", "steer": true}, "steer_interrupt", "steer"},
 	} {
@@ -215,5 +218,93 @@ func TestInterruptIsCheckedAgainBeforeItIsSent(t *testing.T) {
 		if sent := slices.Concat(had.asked("session.send")[sends:], has.asked("session.send")); len(sent) != 0 {
 			t.Errorf("the message was sent: %v", sent)
 		}
+	})
+}
+
+// Runtime assistant sessions (including prefixed agy-* IDs) preserve interactive/source/reason metadata and settled
+// outcomes, persist hub_input_at stop cutoffs on disk, skip pre-stop redeliveries with cancelled:true, allow newer
+// turns, and skip late/stale stops without cancelling the newer turn.
+func TestAssistantRuntimeInterruptMetadataAndHubOrdering(t *testing.T) {
+	eachMode(t, func(t *testing.T, n *testNode) {
+		const sid = "agy-11111111-2222-3333-4444-555555555555"
+		dir := filepath.Join(filepath.Dir(n.socket), "assistant")
+		p := plugin{id: "agy", caps: map[string]bool{"start": true, "send": true, "assistant": true, "interrupt": true}}
+		p.answer = func(_ *pluginConn, method string, _ json.RawMessage) (any, error) {
+			switch method {
+			case "session.start":
+				return map[string]any{"session": map[string]any{"session_id": sid, "cwd": dir, "status": proto.StatusIdle, "agent": "agy"}}, nil
+			case interrupt:
+				return map[string]any{"ok": true, "settled": true}, nil
+			default:
+				return map[string]any{"ok": true}, nil
+			}
+		}
+		agy := n.connect(p)
+		n.must("assistant.send", map[string]any{"launcher": "agy", "cwd": dir, "text": "initial"})
+		agy.list(sid)
+		sendsBefore := len(agy.asked("session.send"))
+
+		t0 := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+		tStop := t0.Add(2 * time.Second)
+		tNew := t0.Add(5 * time.Second)
+
+		// 1. Explicit Stop preserves interactive/source/reason and settled outcome, and persists stop-hub for agy-*.
+		got(t, n.ask(interrupt, sid, map[string]any{
+			"interactive":  true,
+			"source":       "user_interrupt",
+			"reason":       "app_stop",
+			"hub_input_at": tStop,
+		}), reply{result: `{"ok":true,"settled":true}`}, map[*pluginConn]int{agy: 1})
+		wantIntr := []string{`{"interactive":true,"reason":"app_stop","session_id":"` + sid + `","source":"user_interrupt"}`}
+		if asked := agy.asked(interrupt); !slices.Equal(asked, wantIntr) {
+			t.Fatalf("runtime interrupt params = %v, want %v", asked, wantIntr)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(n.socket), "claude-inputs", sid+".json.stop-hub")); err != nil {
+			t.Fatalf("expected persisted stop-hub file for prefixed agy-* session: %v", err)
+		}
+
+		// 2. Pre-stop undelivered redelivery (T_msg <= T_stop) is cancelled before reaching the runtime.
+		preReply := n.ask("session.send", sid, map[string]any{
+			"text":                "queued before stop",
+			"client_msg_id":       "pre-stop-1",
+			"recover_owner_input": true,
+			"hub_input_at":        t0,
+		})
+		var preDecoded struct {
+			OK        bool `json:"ok"`
+			Cancelled bool `json:"cancelled"`
+		}
+		if preReply.code != "" || json.Unmarshal([]byte(preReply.result), &preDecoded) != nil || !preDecoded.OK || !preDecoded.Cancelled {
+			t.Fatalf("pre-stop reply = %+v, want ok+cancelled", preReply)
+		}
+		if len(agy.asked("session.send")) != sendsBefore {
+			t.Fatalf("pre-stop redelivery unexpectedly reached runtime: sends=%d want %d", len(agy.asked("session.send")), sendsBefore)
+		}
+
+		// 3. Newer owner message (T_new > T_stop) runs normally.
+		newReply := n.ask("session.send", sid, map[string]any{
+			"text":                "fresh after stop",
+			"client_msg_id":       "post-stop-1",
+			"recover_owner_input": true,
+			"hub_input_at":        tNew,
+		})
+		var newDecoded struct {
+			OK        bool `json:"ok"`
+			Cancelled bool `json:"cancelled"`
+		}
+		if newReply.code != "" || json.Unmarshal([]byte(newReply.result), &newDecoded) != nil || !newDecoded.OK || newDecoded.Cancelled {
+			t.Fatalf("post-stop reply = %+v, want ok without cancelled", newReply)
+		}
+		if len(agy.asked("session.send")) != sendsBefore+1 {
+			t.Fatalf("post-stop send did not reach runtime: sends=%d want %d", len(agy.asked("session.send")), sendsBefore+1)
+		}
+
+		// 4. Late/stale Stop (T_late < T_new) does not cancel the newer turn.
+		got(t, n.ask(interrupt, sid, map[string]any{
+			"interactive":  true,
+			"source":       "user_interrupt",
+			"reason":       "app_stop",
+			"hub_input_at": tStop.Add(time.Second),
+		}), reply{result: `{"not_running":true,"ok":true,"settled":true}`}, map[*pluginConn]int{agy: 1})
 	})
 }

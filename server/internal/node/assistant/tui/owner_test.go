@@ -343,15 +343,37 @@ func TestTUIInputPathAndContext(t *testing.T) {
 	if path != filepath.Join(h.dir, "claude-inputs", testSessionID+".json") {
 		t.Fatalf("path %q", path)
 	}
-	if InputPath(o.dir, "bad id") != "" {
-		t.Fatal("invalid id accepted")
+	const runtimeID = "agy-" + testSessionID
+	if got := InputPath(o.dir, runtimeID); got != filepath.Join(h.dir, "claude-inputs", runtimeID+".json") {
+		t.Fatalf("runtime path %q", got)
+	}
+	for _, bad := range []string{"bad id", "../escape", "agy-a..b", "a/b", ".leadingdot"} {
+		if InputPath(o.dir, bad) != "" {
+			t.Fatalf("invalid id %q accepted", bad)
+		}
 	}
 	ctx := WithHubTime(WithOwnerInput(context.Background(), "msg-1"), time.Unix(123, 0))
-	if id := ctx.Value(ownerInputKey{}).(string); id != "msg-1" {
+	if id := OwnerInputID(ctx); id != "msg-1" {
 		t.Fatalf("owner key %q", id)
 	}
 	if at, ok := HubTime(ctx); !ok || at.Unix() != 123 {
 		t.Fatalf("hub time %v %v", at, ok)
+	}
+	ctx, cancelled := WithInputCancelled(ctx)
+	if *cancelled {
+		t.Fatal("cancelled flag started true")
+	}
+	MarkInputCancelled(ctx)
+	if !*cancelled {
+		t.Fatal("cancelled flag not set")
+	}
+	// Runtime session IDs must never trigger Claude restart during Recover.
+	if err := tuisubmit.AcceptInput(InputPath(o.dir, runtimeID), tuisubmittest.Line("runtime owner words")); err != nil {
+		t.Fatal(err)
+	}
+	o.Recover(context.Background(), context.Background(), context.Background(), runtimeID)
+	if h.decidedCount() != 0 {
+		t.Fatalf("Recover attempted Claude restart for runtime session id: decided=%d", h.decidedCount())
 	}
 }
 

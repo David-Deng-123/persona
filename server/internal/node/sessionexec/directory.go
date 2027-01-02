@@ -121,12 +121,20 @@ func (d *Directory) TakeIdle(id string) (func(), bool) {
 func (d *Directory) Waiting(id string) <-chan struct{} { return d.order.Tail(id) }
 
 type Input struct {
-	clock     func() time.Time
-	mu        sync.Mutex
-	activity  map[string]activity
-	last      map[string]typedText
-	nextWatch uint64
-	watchers  map[string]map[uint64]func()
+	clock        func() time.Time
+	mu           sync.Mutex
+	activity     map[string]activity
+	last         map[string]typedText
+	nextWatch    uint64
+	watchers     map[string]map[uint64]func()
+	hubOrder     map[string]*hubOrder
+	nextInFlight uint64
+}
+
+type hubOrder struct {
+	accepted time.Time
+	stopped  time.Time
+	inFlight map[uint64]time.Time
 }
 
 func (t *Input) UseClock(clock func() time.Time) {
@@ -246,4 +254,114 @@ func (t *Input) CommitIdle(id string, commit func() bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.activity[id].pending == 0 && commit()
+}
+
+func (t *Input) hubOrderLocked(id string) *hubOrder {
+	if t.hubOrder == nil {
+		t.hubOrder = map[string]*hubOrder{}
+	}
+	o := t.hubOrder[id]
+	if o == nil {
+		o = &hubOrder{}
+		t.hubOrder[id] = o
+	}
+	return o
+}
+
+// BeginHubInput registers an in-flight hub-timed owner input while it holds the session write lock so a concurrent
+// older Stop defers mutating StopUser until the write lock resolves whether this newer turn was accepted.
+func (t *Input) BeginHubInput(id string, at time.Time) func() {
+	if t == nil || id == "" || at.IsZero() {
+		return func() {}
+	}
+	t.mu.Lock()
+	o := t.hubOrderLocked(id)
+	t.nextInFlight++
+	tok := t.nextInFlight
+	if o.inFlight == nil {
+		o.inFlight = map[uint64]time.Time{}
+	}
+	o.inFlight[tok] = at
+	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		if cur := t.hubOrder[id]; cur != nil && cur.inFlight != nil {
+			delete(cur.inFlight, tok)
+			if len(cur.inFlight) == 0 {
+				cur.inFlight = nil
+			}
+		}
+		t.mu.Unlock()
+	}
+}
+
+// AcceptHubInput advances the session's accepted hub_input_at watermark when a turn carrying hub_input_at is admitted.
+func (t *Input) AcceptHubInput(id string, at time.Time) {
+	if t == nil || id == "" || at.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	o := t.hubOrderLocked(id)
+	if at.After(o.accepted) {
+		o.accepted = at
+	}
+	t.mu.Unlock()
+}
+
+// RecordHubStop advances the session's hub stop cutoff watermark.
+func (t *Input) RecordHubStop(id string, at time.Time) {
+	if t == nil || id == "" || at.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	o := t.hubOrderLocked(id)
+	if at.After(o.stopped) {
+		o.stopped = at
+	}
+	t.mu.Unlock()
+}
+
+// HubInputStopped reports whether an explicit Stop at hub time >= at has already been recorded for id.
+func (t *Input) HubInputStopped(id string, at time.Time) bool {
+	if t == nil || id == "" || at.IsZero() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o := t.hubOrder[id]
+	return o != nil && !o.stopped.IsZero() && !at.After(o.stopped)
+}
+
+// StopSuperseded reports whether a hub-timed Stop at stopAt is strictly older than an already accepted turn's
+// hub_input_at (T_stop < T_turn). A zero stopAt (internal/legacy caller) is never superseded.
+func (t *Input) StopSuperseded(id string, stopAt time.Time) (time.Time, bool) {
+	if t == nil || id == "" || stopAt.IsZero() {
+		return time.Time{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o := t.hubOrder[id]
+	if o == nil || o.accepted.IsZero() || !stopAt.Before(o.accepted) {
+		return time.Time{}, false
+	}
+	return o.accepted, true
+}
+
+// HasNewerInFlightHubInput reports whether an input with hub_input_at strictly after stopAt is currently in flight.
+func (t *Input) HasNewerInFlightHubInput(id string, stopAt time.Time) bool {
+	if t == nil || id == "" || stopAt.IsZero() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o := t.hubOrder[id]
+	if o == nil {
+		return false
+	}
+	for _, at := range o.inFlight {
+		if stopAt.Before(at) {
+			return true
+		}
+	}
+	return false
 }

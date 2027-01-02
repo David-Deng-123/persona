@@ -118,3 +118,43 @@ func TestBusyBeforePromptRetriesOnIdleOrOwnerRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestPreStopCancelledRedeliveryDropsWithoutLoopOrStallingNewerMessage(t *testing.T) {
+	c, h := newBook(t)
+	tPre := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	tPost := time.Date(2027, 1, 2, 12, 0, 5, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := c.KeepUndelivered(t.Context(), assistantwire.KeepUndeliveredParams{
+		MachineID: "server", SessionID: "agy-conv1",
+		Params: map[string]any{"text": "before stop", "client_msg_id": "pre", "hub_input_at": tPre},
+		Human:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.KeepUndelivered(t.Context(), assistantwire.KeepUndeliveredParams{
+		MachineID: "server", SessionID: "agy-conv1",
+		Params: map[string]any{"text": "after stop", "client_msg_id": "post", "hub_input_at": tPost},
+		Human:  true,
+		Code:   assistantwire.CodeUndeliveredAhead,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sentIDs []string
+	h.HandleCalls(func(_ context.Context, _, method string, params any) (any, error) {
+		if method != assistantwire.DeviceSessionSend {
+			return nil, nil
+		}
+		id, _ := params.(map[string]any)["client_msg_id"].(string)
+		sentIDs = append(sentIDs, id)
+		if id == "pre" {
+			return map[string]any{"ok": true, "cancelled": true}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	c.undeliveredPass(t.Context(), time.Now().Add(time.Hour))
+	if len(sentIDs) != 2 || sentIDs[0] != "pre" || sentIDs[1] != "post" {
+		t.Fatalf("sent order = %v, want [pre post]", sentIDs)
+	}
+	if c.HasKept(t.Context(), "agy-conv1", "pre") || c.HasKept(t.Context(), "agy-conv1", "post") {
+		t.Fatalf("expected both pre-stop cancelled and post-stop delivered messages drained")
+	}
+}

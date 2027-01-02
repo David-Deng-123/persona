@@ -105,10 +105,17 @@ type control struct {
 
 type ownerInputKey struct{}
 type hubTimeKey struct{}
+type inputCancelledKey struct{}
 
 // WithOwnerInput carries the client_msg_id of a message a person's own app sent (the hub's recover_owner_input).
 func WithOwnerInput(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, ownerInputKey{}, id)
+}
+
+// OwnerInputID returns the client_msg_id carried by WithOwnerInput, or "" when absent.
+func OwnerInputID(ctx context.Context) string {
+	id, _ := ctx.Value(ownerInputKey{}).(string)
+	return id
 }
 
 // WithHubTime carries the hub input time the stop check compares against.
@@ -120,6 +127,19 @@ func WithHubTime(ctx context.Context, at time.Time) context.Context {
 func HubTime(ctx context.Context) (time.Time, bool) {
 	at, ok := ctx.Value(hubTimeKey{}).(time.Time)
 	return at, ok
+}
+
+// WithInputCancelled attaches a flag set when a pre-stop owner input is cancelled without starting a turn.
+func WithInputCancelled(ctx context.Context) (context.Context, *bool) {
+	cancelled := new(bool)
+	return context.WithValue(ctx, inputCancelledKey{}, cancelled), cancelled
+}
+
+// MarkInputCancelled records that the current owner input was cancelled by an explicit Stop before execution.
+func MarkInputCancelled(ctx context.Context) {
+	if cancelled, ok := ctx.Value(inputCancelledKey{}).(*bool); ok && cancelled != nil {
+		*cancelled = true
+	}
 }
 
 // effortAuto is the model pool's "auto" effort, kept here for the start-mode rule.

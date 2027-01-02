@@ -418,12 +418,16 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 		}
 	}
 	var previousStopAt int64
+	hubInputAt, _ := tui.HubTime(ctx)
 	if id != "" {
 		release, err := n.assistantExec().BeginInput(ctx, n.state, id, sessionexec.AdmissionFrom(ctx), n.SendHeld)
 		if err != nil {
 			return "", err
 		}
 		defer release()
+		if !hubInputAt.IsZero() {
+			defer n.execution().Input().BeginHubInput(id, hubInputAt)()
+		}
 		state, _ := n.state.Get(id)
 		previousStopAt = state.StopCauseAt()
 		if m.input.Superseded(&n.processes, state.StopCause().UserStopped()) {
@@ -1703,6 +1707,9 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 		}
 		timing.Mark("codex_input_accepted", true)
 		n.state.AcceptInput(id, previousStopAt, false, assistant.HeldID(ctx))
+		if !hubInputAt.IsZero() && previousStopAt != -1 {
+			n.execution().Input().AcceptHubInput(id, hubInputAt)
+		}
 		n.processes.CommitModelChoice(n.recoveryRecords(), id, execution.Execution)
 		commit()
 		timing.Mark("codex_list_wait", true)
@@ -1796,6 +1803,7 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 				if err != nil {
 					return "", sessionexec.Refusal(termflow.NotDelivered, i18n.T(i18n.From(ctx), "node-assistant-start.not_delivered"), nil)
 				}
+				tui.MarkInputCancelled(ctx)
 				tui.ScheduleReports(n.serveCtx, id)
 				n.notifySessionsSoon()
 				return id, nil
@@ -1905,6 +1913,9 @@ func (n *Node) admitAssistant(ctx context.Context, m assistantMessage, options .
 		return "", err
 	}
 	n.state.AcceptInput(id, previousStopAt, round.rewind || forceFreshRewind, assistant.HeldID(ctx))
+	if !hubInputAt.IsZero() && previousStopAt != -1 {
+		n.execution().Input().AcceptHubInput(id, hubInputAt)
+	}
 	commit()
 	nodeassistant.AwaitList(n.notifySessionsSoon(), listPushWait)
 	return id, nil

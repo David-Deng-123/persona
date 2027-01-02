@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -295,15 +296,87 @@ func RecoverOwnerInput(p, asSent map[string]any) {
 	}
 }
 
-// InterruptParams replaces caller metadata with the hub's own receipt.
+const (
+	defaultAppInterruptSource = "user_interrupt"
+	defaultAppInterruptReason = "app_stop"
+)
+
+func sanitizeInterruptToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), 64))
+	for i := 0; i < len(s) && b.Len() < 64; i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == ':' || c == '/' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func takeCanonicalString(p map[string]any, canonical string) string {
+	var exact string
+	var fallback string
+	for k, v := range p {
+		if !strings.EqualFold(k, canonical) {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			if k == canonical {
+				exact = s
+			} else if fallback == "" {
+				fallback = s
+			}
+		}
+		delete(p, k)
+	}
+	if exact != "" {
+		return exact
+	}
+	return fallback
+}
+
+// InterruptParams replaces caller timing/session metadata with the hub's own receipt, preserves sanitized
+// caller-supplied source/reason values, and defaults app-originated stops to user_interrupt/app_stop.
 func InterruptParams(p map[string]any, sid string, received time.Time) {
-	p["session_id"], p["interactive"] = sid, true
 	for k := range p {
-		if strings.EqualFold(k, "hub_input_at") {
+		if strings.EqualFold(k, "hub_input_at") || strings.EqualFold(k, "interactive") || strings.EqualFold(k, "session_id") {
 			delete(p, k)
 		}
 	}
+	source := sanitizeInterruptToken(takeCanonicalString(p, "source"))
+	if source == "" {
+		source = defaultAppInterruptSource
+	}
+	reason := sanitizeInterruptToken(takeCanonicalString(p, "reason"))
+	if reason == "" {
+		reason = defaultAppInterruptReason
+	}
+	p["session_id"], p["interactive"] = sid, true
+	p["source"], p["reason"] = source, reason
 	p["hub_input_at"] = received
+}
+
+// PrepareInterrupt applies InterruptParams to p and returns a concise, sanitized structured log line for the hub.
+func PrepareInterrupt(p map[string]any, machineID, sid string, received time.Time, role, extension, clientPlatform, clientVersion string) string {
+	InterruptParams(p, sid, received)
+	source, _ := p["source"].(string)
+	reason, _ := p["reason"].(string)
+	clientLabel := clientPlatform
+	if clientPlatform != "" && clientVersion != "" {
+		clientLabel = clientPlatform + "/" + clientVersion
+	}
+	origin := role
+	if extension != "" {
+		origin += "/" + extension
+	}
+	return fmt.Sprintf("hub session.interrupt machine=%s session=%s origin=%s client=%q source=%s reason=%s hub_input_at=%s",
+		machineID, sid, origin, clientLabel, source, reason, received.UTC().Format(time.RFC3339Nano))
 }
 
 // LaterBody is the answer to a message its manager keeps to send later; kept is nil for a retry answered from the

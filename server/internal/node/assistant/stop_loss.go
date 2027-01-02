@@ -28,6 +28,15 @@ func StopLossGroups(identities []ProvisionalIdentity) (active [][2]string, refs 
 	return active, refs
 }
 
+// InternalInterruptRequest builds the default InterruptRequest for an internal node interrupt (stop-loss when refs
+// are pinned, otherwise a general internal assistant stop).
+func InternalInterruptRequest(refs []Ref) agentexec.InterruptRequest {
+	if len(refs) > 0 {
+		return agentexec.InterruptRequest{Source: "stop_loss", Reason: "stop_loss_sweep"}
+	}
+	return agentexec.InterruptRequest{Source: "assistant_interrupt", Reason: "internal_stop"}
+}
+
 // InterruptRefs tries every generation ref a sweep grouped for one conversation. A ref that no longer has the
 // conversation is stale; the first one that still owns it is stopped.
 func (t Target) InterruptRefs(ctx context.Context, b agentexec.Binding, req agentexec.InterruptRequest, refs []Ref) (agentexec.InterruptOutcome, error) {

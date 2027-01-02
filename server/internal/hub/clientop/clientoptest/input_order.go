@@ -40,7 +40,10 @@ func CheckOwnerInputAndStop(t *testing.T, install func(rpc.Handler), run func(ht
 			t.Fatalf("stop %v: %d %s", stop, w.Code, w.Body)
 		}
 		var p struct {
-			At time.Time `json:"hub_input_at"`
+			At          time.Time `json:"hub_input_at"`
+			Interactive bool      `json:"interactive"`
+			Source      string    `json:"source"`
+			Reason      string    `json:"reason"`
 		}
 		select {
 		case raw := <-calls:
@@ -52,6 +55,9 @@ func CheckOwnerInputAndStop(t *testing.T, install func(rpc.Handler), run func(ht
 		}
 		if stop && (p.At.Before(before) || p.At.After(time.Now())) || !stop && !p.At.Equal(received) {
 			t.Errorf("stop %v: got %v", stop, p.At)
+		}
+		if stop && (!p.Interactive || p.Source != "user_interrupt" || p.Reason != "app_stop") {
+			t.Errorf("stop metadata: interactive=%v source=%q reason=%q", p.Interactive, p.Source, p.Reason)
 		}
 	}
 }
