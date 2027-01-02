@@ -150,12 +150,21 @@ func PresenceLockOwnedByPIDsAt(
 	if len(holders) == 0 {
 		return false
 	}
-	for _, pid := range pids {
-		if pid > 0 && slices.Contains(holders, pid) {
+	hasUnknownOwner := false
+	for _, holder := range holders {
+		if holder <= 0 {
+			hasUnknownOwner = true
+			continue
+		}
+		if slices.Contains(pids, holder) {
 			return true
 		}
 	}
-	if openFiles == nil {
+	// Only fall back to open-FD matching when /proc/locks cannot identify a
+	// positive holder PID (e.g. -1 for an inherited FLOCK whose creator exited);
+	// when /proc/locks names a different positive holder, a stale open FD in
+	// another pane must never claim ownership (#53515).
+	if !hasUnknownOwner || openFiles == nil {
 		return false
 	}
 	for _, pid := range pids {

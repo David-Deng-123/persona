@@ -21,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
+	"pgregory.net/rapid"
 )
 
 // On Linux, HeldWith + PresenceLockStateAt reads /proc/locks without calling flock: a real LOCK_EX holder is detected,
@@ -178,13 +179,36 @@ func TestPresenceLockOwnedByPIDsLinux(t *testing.T) {
 		t.Fatal("real LOCK_EX owned by self falsely attributed to unrelated PID")
 	}
 
-	// Synthetic /proc/locks entry with pid=-1 (e.g. inherited FLOCK across fork) falls back to open FD check
-	// and ignores brain/<id> directories without the exact presence lock file.
 	info, err := os.Stat(lockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st := info.Sys().(*syscall.Stat_t)
+
+	// When /proc/locks names a positive holder PID (2002), a different PID (1001) that merely
+	// has a stale unlocked FD open on lockPath must NOT be reported as owning the lock.
+	knownLocks := filepath.Join(dir, "proc_locks_known")
+	knownLine := fmt.Sprintf("1: FLOCK ADVISORY WRITE 2002 %02x:%02x:%d 0 EOF\n",
+		unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), st.Ino)
+	if err := os.WriteFile(knownLocks, []byte(knownLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openFilesCalled := false
+	if panebind.PresenceLockOwnedByPIDsAt(t.Context(), lockPath, knownLocks, []int{1001}, func(_ context.Context, _ int) ([]string, bool) {
+		openFilesCalled = true
+		return []string{lockPath}, true
+	}) {
+		t.Fatal("stale open FD in PID 1001 falsely claimed FLOCK owned by positive holder PID 2002")
+	}
+	if openFilesCalled {
+		t.Fatal("openFiles fallback ran even though /proc/locks named positive holder PID 2002")
+	}
+	if !panebind.PresenceLockOwnedByPIDsAt(t.Context(), lockPath, knownLocks, []int{1001, 2002}, nil) {
+		t.Fatal("positive holder PID 2002 not recognized in candidate PIDs")
+	}
+
+	// Synthetic /proc/locks entry with pid=-1 (e.g. inherited FLOCK across fork) falls back to open FD check
+	// and ignores brain/<id> directories without the exact presence lock file.
 	synthLocks := filepath.Join(dir, "proc_locks_synth")
 	line := fmt.Sprintf("1: FLOCK ADVISORY WRITE -1 %02x:%02x:%d 0 EOF\n",
 		unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), st.Ino)
@@ -223,4 +247,50 @@ func TestPresenceLockOwnedByPIDsLinux(t *testing.T) {
 		t.Fatal("shared LOCK_SH lock falsely reported as owned foreground FLOCK")
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}
+
+func TestRapidPresenceLockOwnedByPIDsLinuxFallbackGate(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "presence", migPbTestID+".lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	table := filepath.Join(dir, "proc_locks")
+
+	rapid.Check(t, func(t *rapid.T) {
+		unknownOwner := rapid.Bool().Draw(t, "unknownOwner")
+		holderPID := -1
+		if !unknownOwner {
+			holderPID = rapid.IntRange(1, 50000).Draw(t, "holderPID")
+		}
+		line := fmt.Sprintf("1: FLOCK ADVISORY WRITE %d %02x:%02x:%d 0 EOF\n",
+			holderPID, unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), st.Ino)
+		if err := os.WriteFile(table, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pids := rapid.SliceOfN(rapid.IntRange(1, 50000), 1, 5).Draw(t, "pids")
+		if rapid.Bool().Draw(t, "includeHolder") && holderPID > 0 {
+			pids = append(pids, holderPID)
+		}
+		fdMatches := rapid.Bool().Draw(t, "fdMatches")
+		got := panebind.PresenceLockOwnedByPIDsAt(t.Context(), lockPath, table, pids, func(_ context.Context, _ int) ([]string, bool) {
+			if fdMatches {
+				return []string{lockPath}, true
+			}
+			return []string{filepath.Join(dir, "brain", migPbTestID)}, true
+		})
+		want := (!unknownOwner && slices.Contains(pids, holderPID)) || (unknownOwner && fdMatches)
+		if got != want {
+			t.Fatalf("PresenceLockOwnedByPIDsAt(holder=%d, pids=%v, fdMatches=%v) = %v, want %v",
+				holderPID, pids, fdMatches, got, want)
+		}
+	})
 }
