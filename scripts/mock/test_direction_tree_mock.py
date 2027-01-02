@@ -26,8 +26,8 @@ import mock_process
 MOCK_HUB = HERE / "mock_hub.py"
 # Loopback requests must bypass any proxy configured in the environment.
 OPENER = build_opener(ProxyHandler({}))
-# Contended CI runners can starve Python startup and HTTP handling well past the old 10s/3s limits.
-STARTUP_TIMEOUT_SECONDS = 30
+# Contended CI runners can stall for >30s under shard load; match test_todo_view_mock's 60s budget.
+STARTUP_TIMEOUT_SECONDS = 60
 STOP_TIMEOUT_SECONDS = 15
 HEALTH_PROBE_TIMEOUT_SECONDS = 5
 REQUEST_TIMEOUT_SECONDS = 15
@@ -64,6 +64,7 @@ def start(env, *, startup_timeout=STARTUP_TIMEOUT_SECONDS, script=MOCK_HUB):
             stderr=log,
         )
         base = None
+        last_err = None
         deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:
             code = process.poll()
@@ -75,14 +76,16 @@ def start(env, *, startup_timeout=STARTUP_TIMEOUT_SECONDS, script=MOCK_HUB):
                 if match:
                     base = f"http://127.0.0.1:{match.group(1)}"
             if base is not None:
-                remaining = max(0.1, min(HEALTH_PROBE_TIMEOUT_SECONDS, deadline - time.monotonic()))
+                probe_floor = min(1.0, max(0.1, startup_timeout))
+                remaining = max(probe_floor, min(HEALTH_PROBE_TIMEOUT_SECONDS, deadline - time.monotonic()))
                 try:
                     with OPENER.open(base + "/api/v1/health", timeout=remaining):
                         return base, process, log
                 except HTTPError as err:
+                    last_err = f"HTTP {err.code}"
                     err.close()
-                except (URLError, TimeoutError, OSError):
-                    pass
+                except (URLError, TimeoutError, OSError) as err:
+                    last_err = repr(err)
             sleep_for = min(0.1, deadline - time.monotonic())
             if sleep_for > 0:
                 time.sleep(sleep_for)
@@ -90,7 +93,8 @@ def start(env, *, startup_timeout=STARTUP_TIMEOUT_SECONDS, script=MOCK_HUB):
         output = _read_log(log)[-2000:].strip()
         if code is not None:
             raise RuntimeError(f"mock hub exited before startup (code {code}): {output}")
-        raise RuntimeError(f"mock hub start timed out after {startup_timeout}s: {output}")
+        detail = f" (last probe error: {last_err})" if last_err else ""
+        raise RuntimeError(f"mock hub start timed out after {startup_timeout}s{detail}: {output}")
     except BaseException:
         stop(process, log)
         raise
@@ -259,7 +263,16 @@ class DirectionTreeMockTests(unittest.TestCase):
 
 
 class DirectionSessionsMockTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        base, process, log = start({"MOCK_LEADERS": "1", "MOCK_DIRECTION_SESSIONS": "1"})
+        cls._default_base = base
+        cls.addClassCleanup(stop, process, log)
+
     def start(self, mode="1", **env):
+        if mode == "1" and not env:
+            get(self._default_base, "/mock/reset")
+            return self._default_base
         base, process, log = start({"MOCK_LEADERS": "1", "MOCK_DIRECTION_SESSIONS": mode, **env})
         self.addCleanup(stop, process, log)
         return base
