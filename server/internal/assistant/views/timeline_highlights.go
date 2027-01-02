@@ -365,7 +365,7 @@ func (c *Component) OverlayTimelineHighlightsWithEvents(ctx context.Context, mac
 
 	// 4.5. Cap combined decision/conclusion density to <=10% (at least 1 on short conversations),
 	// keeping needs_you and starred completely exempt.
-	CapTimelineImportanceDensity(index.Inputs, ownerDecisionTurns)
+	capTimelineImportanceDensity(index.Inputs, ownerDecisionTurns, includeEvents)
 
 	// 5. Drop non-user turns whose legacy or pruned marks leave no current importance mark,
 	// unless include_events=1 explicitly asked to preserve visible non-silent activity turns.
@@ -481,6 +481,10 @@ func stripDecisionAndConclusion(marks []string) []string {
 // the conversation (at least 1 turn on short conversations < 10 turns). needs_you and starred
 // are strictly exempt and never removed or counted against the budget.
 func CapTimelineImportanceDensity(inputs []proto.UserInputPosition, ownerDecisions map[int]bool) {
+	capTimelineImportanceDensity(inputs, ownerDecisions, false)
+}
+
+func capTimelineImportanceDensity(inputs []proto.UserInputPosition, ownerDecisions map[int]bool, includeEvents bool) {
 	if len(inputs) == 0 {
 		return
 	}
@@ -512,10 +516,14 @@ func CapTimelineImportanceDensity(inputs []proto.UserInputPosition, ownerDecisio
 		cands = append(cands, candidate{idx: i, tier: tier})
 	}
 	if baseTurns == 0 {
-		for _, pos := range inputs {
-			if len(pos.Marks) > 0 {
-				baseTurns++
+		if includeEvents {
+			for _, pos := range inputs {
+				if len(pos.Marks) > 0 {
+					baseTurns++
+				}
 			}
+		} else {
+			baseTurns = len(inputs)
 		}
 	}
 	limit := max(1, baseTurns/10)

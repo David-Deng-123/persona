@@ -144,4 +144,44 @@ func TestOverlayTimelineHighlightsIncludeEventsAndDensityCapIsolation(t *testing
 	if conclusions != 1 {
 		t.Fatalf("unmarked origin turns inflated density cap: got %d conclusions, want 1", conclusions)
 	}
+
+	// Owner-turn-free conversation: default CapTimelineImportanceDensity preserves legacy
+	// baseTurns = len(inputs) fallback (20 turns -> cap 2), whereas include_events=true
+	// counts only marked turns in the baseTurns == 0 fallback (2 marked -> cap 1).
+	makeOriginOnly := func() []proto.UserInputPosition {
+		out := make([]proto.UserInputPosition, 20)
+		for i := range out {
+			out[i] = proto.UserInputPosition{
+				ID:     "o-" + string(rune('a'+i)),
+				Seq:    i*2 + 1,
+				Origin: proto.OriginScheduledTask,
+			}
+		}
+		out[0].Marks = []string{proto.MarkConclusion}
+		out[1].Marks = []string{proto.MarkConclusion}
+		return out
+	}
+	legacyInputs := makeOriginOnly()
+	CapTimelineImportanceDensity(legacyInputs, nil)
+	if !slices.Contains(legacyInputs[0].Marks, proto.MarkConclusion) || !slices.Contains(legacyInputs[1].Marks, proto.MarkConclusion) {
+		t.Fatalf("default CapTimelineImportanceDensity altered owner-turn-free fallback: %+v", legacyInputs[:2])
+	}
+	eventsOnlyRaw, err := json.Marshal(proto.UserInputIndex{Total: 20, Inputs: makeOriginOnly()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsOnlyOut := c.OverlayTimelineHighlightsWithEvents(ctx, "server", "chat", eventsOnlyRaw, true)
+	var eventsOnlyGot proto.UserInputIndex
+	if err := json.Unmarshal(eventsOnlyOut, &eventsOnlyGot); err != nil {
+		t.Fatal(err)
+	}
+	eventsOnlyConclusions := 0
+	for _, pos := range eventsOnlyGot.Inputs {
+		if slices.Contains(pos.Marks, proto.MarkConclusion) {
+			eventsOnlyConclusions++
+		}
+	}
+	if eventsOnlyConclusions != 1 {
+		t.Fatalf("include_events owner-turn-free fallback should cap at 1 conclusion, got %d", eventsOnlyConclusions)
+	}
 }

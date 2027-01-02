@@ -182,9 +182,13 @@ func (d *DB) ConversationNavigationIndex(ctx context.Context, machine, session, 
 			return NavigationIndexResult{Backfill: backfill}, err
 		}
 		plainOnly := metaOnly && !highlights
+		includeEvents := highlights && HighlightEvents(ctx)
 		for _, row := range page {
 			if !TruncatedNavigation(ctx) && (plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight) {
 				return NavigationIndexResult{}, ctx.Err()
+			}
+			if includeEvents && !transcript.NavigationHighlightPayloadCurrent([]byte(row.Highlight)) {
+				return NavigationIndexResult{Backfill: true}, ctx.Err()
 			}
 		}
 		all = append(all, page...)
@@ -377,7 +381,15 @@ func (d *DB) backfillConversationNavigation(ctx context.Context, machine, sessio
 			done = false
 		}
 		if done {
-			return nil
+			stale, err := hasStaleNavigationHighlightTx(ctx, tx, machine, session, history, clearFloor)
+			if err != nil {
+				return err
+			}
+			if !stale {
+				return nil
+			}
+			afterSeq, afterPos, afterItem = 0, 0, ""
+			done = false
 		}
 		rows, err := tx.Query(ctx, `SELECT item_id,seq,position,payload,complete,source_bytes
 			FROM conversation_items
@@ -475,6 +487,30 @@ func (d *DB) backfillConversationNavigation(ctx context.Context, machine, sessio
 		return nil
 	})
 	return more, err
+}
+
+func hasStaleNavigationHighlightTx(ctx context.Context, tx pgx.Tx, machine, session, history string, clearFloor *int) (bool, error) {
+	floor := 0
+	if clearFloor != nil && *clearFloor > 0 {
+		floor = *clearFloor
+	}
+	rows, err := tx.Query(ctx, `SELECT highlight FROM conversation_navigation_items
+		WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq>$4
+		ORDER BY seq,position,item_id`, machine, session, history, floor)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var highlight []byte
+		if err := rows.Scan(&highlight); err != nil {
+			return false, err
+		}
+		if !transcript.NavigationHighlightPayloadCurrent(highlight) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func queueNavigationUpsert(b *pgx.Batch, machine, session, history string, nav logwire.NavigationRow, incomingComplete bool) {

@@ -38,7 +38,10 @@ type navigationMetaPayload struct {
 	AnswerProse     string                 `json:"a,omitempty"`
 }
 
+const navigationHighlightVersion = 2
+
 type navigationHighlightPayload struct {
+	Version                int    `json:"ver,omitempty"`
 	ToolUseID              string `json:"t,omitempty"`
 	IsError                bool   `json:"e,omitempty"`
 	Queued                 bool   `json:"q,omitempty"`
@@ -168,6 +171,7 @@ func NavigationRow(row logwire.Item, position int) logwire.NavigationRow {
 	}
 	ev := extractHighlightEvent(it)
 	highlight := navigationHighlightPayload{
+		Version:                navigationHighlightVersion,
 		ToolUseID:              ev.toolUseID,
 		IsError:                ev.isError,
 		Queued:                 ev.queued,
@@ -206,6 +210,19 @@ func decodeNavigationMeta(row logwire.NavigationRow) navigationMetaPayload {
 		_ = json.Unmarshal(row.Meta, &meta)
 	}
 	return meta
+}
+
+// NavigationHighlightPayloadCurrent reports whether a stored highlight projection payload
+// was written with the current schema (including schedule_run_quiet receipt fields needed
+// by include_events=1).
+func NavigationHighlightPayloadCurrent(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var header struct {
+		Version int `json:"ver"`
+	}
+	return json.Unmarshal(raw, &header) == nil && header.Version >= navigationHighlightVersion
 }
 
 func decodeNavigationHighlight(row logwire.NavigationRow) highlightEvent {

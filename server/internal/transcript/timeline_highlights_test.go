@@ -586,4 +586,16 @@ func TestTimelineHighlightsIncludeEventsFilteringAndParity(t *testing.T) {
 		previews[2].Preview != "GitHub webhook" {
 		t.Fatalf("unexpected non-user previews: %+v", previews)
 	}
+
+	// Legacy projection payloads without "ver" (even those carrying uppercase "V") must be flagged stale.
+	if NavigationHighlightPayloadCurrent(nil) ||
+		NavigationHighlightPayloadCurrent([]byte(`{}`)) ||
+		NavigationHighlightPayloadCurrent([]byte(`{"g":"scheduled_task","V":"accepted"}`)) {
+		t.Fatal("legacy highlight projection payload must not be treated as current")
+	}
+	for _, row := range navigationTestRows(items) {
+		if !NavigationHighlightPayloadCurrent([]byte(row.Highlight)) {
+			t.Fatalf("fresh NavigationRow %s missing current highlight version: %s", row.ID, row.Highlight)
+		}
+	}
 }
