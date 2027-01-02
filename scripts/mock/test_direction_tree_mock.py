@@ -2,6 +2,7 @@
 and its `direction_sessions` (#11516, scripts/mock/direction_sessions_mock.py): the tree's live filed sessions, the
 single read with every standing, the filing write and its Undo, and the switch for a hub without the routes."""
 import gc
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -566,9 +568,40 @@ class StartHarnessTests(unittest.TestCase):
             self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
     def test_loopback_opener_bypasses_proxies(self):
-        # build_opener(ProxyHandler({})) suppresses urllib's default ProxyHandler so proxy
-        # environment variables cannot intercept loopback health probes or HTTP helpers.
-        self.assertFalse(any(isinstance(h, ProxyHandler) for h in OPENER.handlers))
+        # Exercise real loopback requests with unreachable proxy env vars and empty NO_PROXY so
+        # proxy bypass is verified behaviorally rather than via OpenerDirector internals.
+        class OkHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                payload = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), OkHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        proxy_env = {
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "http_proxy": "http://127.0.0.1:9",
+            "ALL_PROXY": "http://127.0.0.1:9",
+            "all_proxy": "http://127.0.0.1:9",
+            "NO_PROXY": "",
+            "no_proxy": "",
+        }
+        with mock.patch.dict(os.environ, proxy_env):
+            self.assertEqual(get(base, "/api/v1/health"), {"ok": True})
+            fresh = build_opener(ProxyHandler({}))
+            with fresh.open(base + "/api/v1/health", timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                self.assertEqual(json.load(response), {"ok": True})
 
 
 if __name__ == "__main__":
