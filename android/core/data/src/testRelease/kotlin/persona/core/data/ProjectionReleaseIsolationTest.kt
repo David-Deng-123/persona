@@ -27,6 +27,8 @@ class ProjectionReleaseIsolationTest {
             "persona.core.data.ShadowGraphLayoutAdapter", "persona.core.data.ObservedGraphLayout", "persona.core.data.ShadowInboxSourcesAdapter",
             "persona.core.data.ShadowAgentBotsAdapter", "persona.core.data.ShadowPassedUpCardsAdapter",
             "persona.core.data.ShadowDueGroupsAdapter", "persona.core.data.ShadowDueTasks",
+            "persona.core.data.ShadowPlanContinuationAdapter", "persona.core.data.ShadowPersonaCardsAdapter",
+            "persona.core.data.ShadowTodoCountsAdapter",
             "persona.core.data.ShadowApprovalPolicyAdapter", "persona.core.data.ShadowTokenCountAdapter",
             "persona.core.data.ShadowTodoWritesAdapter", "persona.core.data.ShadowSidebarChatsAdapter",
             "persona.core.data.ShadowChatSearchAdapter", "persona.core.data.ShadowFileKindsAdapter",

@@ -58,6 +58,11 @@ import persona.core.inbox.InboxSnapshot
 /** The compiler removes the entire branch, including argument evaluation, before shrinking. */
 object ProjectionAdapters {
     const val enabled = false
+    fun planContinuation(conversation: String, feed: List<FeedItem>, plans: Map<String, TaskPlan>, todos: List<Todo>,
+        earliest: Instant?, projected: Boolean, local: List<persona.core.domain.lines.ChatLine>) = Unit
+    fun personaCards(current: persona.core.contracts.api.CurrentAssistant, assistant: persona.core.contracts.api.AssistantSnapshot,
+        sessions: List<Session>, mutes: persona.core.domain.sort.AgentPreferences, pending: List<Interaction>,
+        local: List<Interaction>, count: Int, fallback: Boolean) = Unit
     fun answerStep(card: Interaction, action: AnswerAction, draft: AnswerDraft, context: AnswerContext, local: AnswerResult) = Unit
     fun backgroundFold(snapshot: persona.core.contracts.api.ChatSnapshot, projection: ChatSnapshot,
         folding: BackgroundFolding, collaborationRoles: Boolean, local: AssistantConversation) = Unit

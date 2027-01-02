@@ -149,10 +149,18 @@ internal class ShellCounts(
      * The Persona tab's badge: prefers server-authoritative `persona_cards` when available for the current assistant,
      * falling back to local [assistantRequests].size.
      */
-    fun personaCards(assistantRequests: List<Interaction>): Int =
-        canonical?.takeIf { it.singleHubScope }?.let {
+    fun personaCards(assistantRequests: List<Interaction>, pending: List<Interaction>,
+        assistant: persona.core.contracts.api.AssistantSnapshot, singleHub: Boolean): Int {
+        val published = canonical?.takeIf { it.singleHubScope }?.let {
             personaCardsCount(it.views, it.hubKey, it.features, it.roster, current.id)
-        } ?: assistantRequests.size
+        }
+        val count = published ?: assistantRequests.size
+        if (persona.core.data.ProjectionAdapters.enabled) {
+            persona.core.data.ProjectionAdapters.personaCards(current, assistant, sessions, mutes, pending, assistantRequests,
+                count, singleHub && canonical?.singleHubScope != false && published == null)
+        }
+        return count
+    }
 
     /**
      * What waits at each assistant ([waiting]): the switcher's badges.

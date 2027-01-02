@@ -610,8 +610,16 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
             .let {
                 when {
                     tasks == null -> it
-                    renderStyle.compactToolSummary -> persona.core.domain.tasks.AssistantTaskCards.lines(it, feed, taskPlans,
-                        taskTodos, taskCardProjection[key.sessionId].orEmpty(), inline = inlineRecords, earliest = earliest)
+                    renderStyle.compactToolSummary -> {
+                        val projected = taskCardProjection[key.sessionId].orEmpty()
+                        val lines = persona.core.domain.tasks.AssistantTaskCards.lines(it, feed, taskPlans,
+                            taskTodos, projected, inline = inlineRecords, earliest = earliest)
+                        if (persona.core.data.ProjectionAdapters.enabled) {
+                            persona.core.data.ProjectionAdapters.planContinuation(key.sessionId, feed, taskPlans,
+                                taskTodos, earliest, projected.isNotEmpty(), lines)
+                        }
+                        lines
+                    }
                     else -> persona.core.domain.tasks.AssistantLines.lines(it,
                         persona.core.domain.tasks.SentToAgents.shown(feed), earliest = earliest)
                 }

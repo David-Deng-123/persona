@@ -25,10 +25,15 @@ import persona.core.domain.tasks.parseDueBoundary
 import persona.core.rustcore.RustCoreProjections
 
 /** Observe the single published response after hub merging, not the store's independently updated flows. */
-internal class ShadowDueTasks(private val delegate: TasksApi, private val observer: ShadowDueGroupsAdapter) : TasksApi by delegate {
+internal class ShadowDueTasks(
+    private val delegate: TasksApi,
+    private val observer: ShadowDueGroupsAdapter,
+    private val counts: ShadowTodoCountsAdapter? = null,
+) : TasksApi by delegate {
     override suspend fun todoList(): TodoListSnapshot {
         val snapshot = delegate.todoList()
         snapshot.board?.due?.let { observer.board(it, snapshot.todos, Instant.now()) }
+        counts?.observe(snapshot)
         return snapshot
     }
 }

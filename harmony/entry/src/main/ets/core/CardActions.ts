@@ -4,6 +4,7 @@
 // wire schema types from `CardActionsWire.ets` (`PendingCard`, `PendingCardAction`, `PendingCardActionKey`, `PendingCardClass`).
 
 import { projectedDecisionActions, projectedReplyDraftActions } from './CardActionsProjection.ts';
+import { projectedPendingAnswer } from './TodoWritesProjection.ts';
 
 export type CardContractClass = 'answer' | 'approve' | 'confirm_send' | 'tell';
 export type CardContractActionKey =
@@ -521,7 +522,7 @@ export function blockedDecisionChoice(
 /** Classify the Hub's `delivered` field from a taken decision answer (#25289). */
 export function classifyRecordedDelivery(delivered?: string): RecordedDeliveryStage {
   const value = (delivered || '').trim();
-  if (value === 'pending') return 'pending';
+  if (projectedPendingAnswer(200, delivered, (): boolean => value === 'pending')) return 'pending';
   if (value === 'none' || value === 'recorded') return 'recorded';
   return 'accepted';
 }

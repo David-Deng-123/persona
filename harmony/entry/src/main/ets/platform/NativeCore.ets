@@ -32,6 +32,9 @@ import { bindRecentsCoreHooks } from '../models/AssistantRecentChats';
 import { bindAgentSetupCoreHooks } from '../models/AgentLaunchChoices';
 import { AgentViewCore } from '../models/AgentViews';
 import { bindAgentNeedsYouCore } from '../models/AgentAttention';
+import { bindNeedsYouCore, clearNeedsYouCore } from '../core/NeedsYouProjection';
+import { bindLinkRoutingCore, clearLinkRoutingCore } from '../core/LinkRoutingProjection';
+import { bindTodoWritesCore, clearTodoWritesCore } from '../core/TodoWritesProjection';
 import { bindSessionSearchCore, clearSessionSearchCore } from '../core/AssistantSearch';
 import { bindInboxCore, clearInboxCore } from '../core/InboxSectionProjection';
 import { bindSidebarChatsCore, clearSidebarChatsCore } from '../core/SidebarChatProjection';
@@ -68,6 +71,33 @@ import { bindCountsViewsCore, clearCountsViewsCore } from '../core/CountsViewPro
 import type { ProjectionWorker } from '../core/BackgroundProjection';
 
 // Keep the registered functions themselves transferable. Never send the registry, model or a closure to another isolate.
+@Concurrent
+function projectLinkRouting(input: string): string {
+  try {
+    return native.coreProjectLinkRouting(input);
+  } catch (_) {
+    return '';
+  }
+}
+
+@Concurrent
+function projectTodoWrites(input: string): string {
+  try {
+    return native.coreProjectTodoWrites(input);
+  } catch (_) {
+    return '';
+  }
+}
+
+@Concurrent
+function projectNeedsYou(input: string): string {
+  try {
+    return native.coreProjectNeedsYou(input);
+  } catch (_) {
+    return '';
+  }
+}
+
 @Concurrent
 function projectSessionSearch(input: string): string {
   try {
@@ -428,6 +458,9 @@ function ensureProjectionTargetsAttached(): void {
       projectTaskIndex: hooks.coreProjectTaskIndex
     });
     bindAgentNeedsYouCore(hooks.coreProjectNeedsYou);
+    bindNeedsYouCore(projectionWorker(hooks.coreProjectNeedsYou));
+    bindLinkRoutingCore(projectionWorker(hooks.coreProjectLinkRouting));
+    bindTodoWritesCore(projectionWorker(hooks.coreProjectTodoWrites));
     bindSessionSearchCore(projectionWorker(hooks.coreProjectSessionSearch));
     bindInboxCore(projectionWorker(hooks.coreProjectInbox));
     bindSidebarChatsCore(projectionWorker(hooks.coreProjectSidebarChats));
@@ -467,6 +500,9 @@ function ensureProjectionTargetsAttached(): void {
   });
   registerCoreProjectionCacheClearer((): void => {
     clearInteractionDecisionCaches();
+    clearNeedsYouCore();
+    clearLinkRoutingCore();
+    clearTodoWritesCore();
     clearSessionSearchCore();
     clearInboxCore();
     clearSidebarChatsCore();
@@ -525,7 +561,8 @@ function buildNativeCoreHooks(): CoreProjectionHooks {
   hooks.coreProjectCardActions = optionalWorker(() => typeof native.coreProjectCardActions === 'function', projectCardActions);
   hooks.coreProjectTriage = optionalWorker(() => typeof native.coreProjectTriage === 'function', projectTriage);
   // Probe each replay separately. Neither older symbols nor these new ones may hide a sibling.
-  bindLinkRouting(hooks);
+  hooks.coreProjectLinkRouting = optionalWorker(() => typeof native.coreProjectLinkRouting === 'function', projectLinkRouting);
+  hooks.coreProjectNeedsYou = optionalWorker(() => typeof native.coreProjectNeedsYou === 'function', projectNeedsYou);
   // Register the transferable functions themselves, not the replay wrapper's capturing closure.
   hooks.coreProjectPermissionTitle = optionalWorker(() => typeof native.coreProjectPermissionTitle === 'function', projectPermissionTitle);
   hooks.coreProjectTokenCount = optionalWorker(() => typeof native.coreProjectTokenCount === 'function', projectTokenCount);
@@ -578,8 +615,7 @@ function buildNativeCoreHooks(): CoreProjectionHooks {
     (input: string): string => native.coreProjectScreenTierSignals(input));
   hooks.coreProjectScreenTierPolicy = displayReplay(() => typeof native.coreProjectScreenTierPolicy === 'function',
     (input: string): string => native.coreProjectScreenTierPolicy(input));
-  hooks.coreProjectTodoWrites = displayReplay(() => typeof native.coreProjectTodoWrites === 'function',
-    (input: string): string => native.coreProjectTodoWrites(input));
+  hooks.coreProjectTodoWrites = optionalWorker(() => typeof native.coreProjectTodoWrites === 'function', projectTodoWrites);
   hooks.coreProjectComments = displayReplay(() => typeof native.coreProjectComments === 'function',
     (input: string): string => native.coreProjectComments(input));
   hooks.coreProjectMapTiles = displayReplay(() => typeof native.coreProjectMapTiles === 'function',
@@ -606,9 +642,6 @@ function buildNativeCoreHooks(): CoreProjectionHooks {
     }
     if (typeof native.coreProjectAgentViews === 'function') {
       hooks.coreProjectAgentViews = (input: string): string => native.coreProjectAgentViews(input);
-    }
-    if (typeof native.coreProjectNeedsYou === 'function') {
-      hooks.coreProjectNeedsYou = (input: string): string => native.coreProjectNeedsYou(input);
     }
     if (typeof native.coreProjectAnswer === 'function') {
       hooks.coreProjectAnswer = (input: string): string => native.coreProjectAnswer(input);
@@ -686,21 +719,6 @@ function buildNativeCoreHooks(): CoreProjectionHooks {
     return hooks;
   }
   return hooks;
-}
-
-function bindLinkRouting(hooks: CoreProjectionHooks): void {
-  try {
-    if (typeof native.coreProjectLinkRouting !== 'function') return;
-    hooks.coreProjectLinkRouting = (input: string): string => {
-      try {
-        return native.coreProjectLinkRouting(input);
-      } catch (_) {
-        return '';
-      }
-    };
-  } catch (_) {
-    return;
-  }
 }
 
 /**

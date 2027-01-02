@@ -1,3 +1,5 @@
+import { projectedPendingAnswer } from './TodoWritesProjection.ts';
+
 export const AGENT_MESSAGE_HOLD = "agent_message_hold";
 export const CLOSEOUT_MARKDOWN_FEATURE = "closeout.markdown.v1";
 export const FEED_FULL_FEATURE = "feed_full";
@@ -82,8 +84,9 @@ export function recordedDecision202(method: string, path: string, body: string):
   if (method !== 'POST' || !decisionAcceptPath.test(path)) return false;
   try {
     const reply = JSON.parse(body) as Record<string, Object>;
-    return reply.ok === true && reply.delivered === 'pending' && reply.state === undefined &&
-      reply.error === undefined && reply.code === undefined && reply.recorded !== false;
+    return reply.ok === true && reply.state === undefined && reply.error === undefined &&
+      reply.code === undefined && reply.recorded !== false &&
+      projectedPendingAnswer(202, reply.delivered, (): boolean => reply.delivered === 'pending');
   } catch { return false; }
 }
 

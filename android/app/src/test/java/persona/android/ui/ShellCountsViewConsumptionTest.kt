@@ -37,6 +37,9 @@ class ShellCountsViewConsumptionTest {
     private fun current(manager: String?, r: ManagerRoster? = roster) =
         CurrentAssistant(r, AssistantManagerChoice.Choice(hubId = "hub-a", manager = manager, defaultId = r?.defaultManagerId ?: "assistant"))
 
+    private fun ShellCounts.personaCards(local: List<Interaction>) =
+        personaCards(local, local, persona.core.contracts.api.AssistantSnapshot(), singleHub = true)
+
     private fun view(
         agents: Int? = null,
         todos: Int? = null,

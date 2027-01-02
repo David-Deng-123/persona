@@ -4,6 +4,11 @@ import java.io.File
 import java.net.JarURLConnection
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.Handle
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 
 class ProjectionReleaseCallSitesTest {
     @Test fun compileTimeStubsContainNoSyntheticCallbacks() {
@@ -15,6 +20,29 @@ class ProjectionReleaseCallSitesTest {
             assertFalse(name, stub.declaredMethods.any { it.isSynthetic || it.name.contains("\$lambda") })
             assertFalse(name, stub.declaredFields.any { it.isSynthetic || !it.type.isPrimitive && it.type != stub })
         }
+    }
+
+    // Include compiler-generated siblings, ordinary calls and bootstrap handles for invokedynamic lambdas.
+    private fun checkCalls(file: String, bytes: ByteArray) {
+        val forbidden = Regex("persona/core/(data/(ProjectionAdapters|Shadow[^;]*)|rustcore/RustCoreProjections)")
+        fun verify(value: String) = assertFalse("$file -> $value", forbidden.containsMatchIn(value))
+        ClassReader(bytes).accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?,
+                exceptions: Array<out String>?): MethodVisitor {
+                verify(descriptor)
+                return object : MethodVisitor(Opcodes.ASM9) {
+                    override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+                        verify(owner)
+                        verify(descriptor)
+                    }
+                    override fun visitInvokeDynamicInsn(name: String, descriptor: String, bootstrap: Handle, vararg args: Any) {
+                        verify(descriptor)
+                        verify(bootstrap.toString())
+                        for (arg in args) verify(arg.toString())
+                    }
+                }
+            }
+        }, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
     }
 
     @Test fun unshrunkReleaseContainsNoCallsToObservers() {
@@ -48,7 +76,9 @@ class ProjectionReleaseCallSitesTest {
             "persona/feature/assistant/UsageCalendarKt", "persona/feature/assistant/overview/OverviewTilesKt",
             "persona/feature/chat/ContextUsage", "persona/core/domain/sort/AgentBotsKt",
             "persona/core/domain/tasks/TrayNeedsYouKt", "persona/core/domain/tasks/TodoDueGroupsKt",
-            "persona/core/hub/HttpTasksApi", "persona/android/di/GroupAgentBotsKt",
+            "persona/android/ui/RootKt", "persona/android/ui/ShellCounts", "persona/core/domain/tasks/AssistantTaskCards",
+            "persona/core/domain/tasks/PlanRunsKt", "persona/core/domain/tasks/AgentHandoffsKt",
+            "persona/core/hub/HttpTasksApi", "persona/core/hub/TaskDomainSupportKt", "persona/android/di/GroupAgentBotsKt",
             "persona/core/hub/HttpChatActions", "persona/core/hub/SessionInfoFallbackKt", "persona/core/data/HubChatRepository",
             "persona/feature/inbox/InboxScreenKt", "persona/feature/chat/AssistantTraysKt", "persona/android/ui/ShellLinksKt")) {
             val root = checkNotNull(javaClass.getResource("/$name.class")) { name }
@@ -61,8 +91,12 @@ class ProjectionReleaseCallSitesTest {
             val classes = siblings.filter { it == "$name.class" || (it.startsWith("$name\$") && it.endsWith(".class")) }.toList()
             check("$name.class" in classes)
             for (file in classes) {
-                val code = checkNotNull(javaClass.getResourceAsStream("/$file")).use { it.readBytes().toString(Charsets.ISO_8859_1) }
+                val bytes = checkNotNull(javaClass.getResourceAsStream("/$file")).use { it.readBytes() }
+                checkCalls(file, bytes)
+                val code = bytes.toString(Charsets.ISO_8859_1)
                 for (ref in listOf("persona/core/data/ProjectionAdapters", "persona/core/rustcore/RustCoreProjections",
+                    "persona/core/data/ShadowPlanContinuationAdapter", "persona/core/data/ShadowPersonaCardsAdapter",
+                    "persona/core/data/ShadowTodoCountsAdapter", "projectPlanContinuation", "projectPersonaCards", "projectTodoCounts",
                     "persona/core/data/ShadowAnswerStepAdapter", "persona/core/data/ShadowBackgroundFoldAdapter",
                     "persona/core/data/ShadowSortOrderAdapter", "projectAnswer", "projectBackgroundFold", "projectSort",
                     "answerStep", "sortOrder", "persona/core/data/ShadowSidebarChatsAdapter", "persona/core/data/ShadowChatSearchAdapter",

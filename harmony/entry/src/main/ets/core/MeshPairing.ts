@@ -5,6 +5,7 @@
  */
 
 import { canonicalPersonaLink } from './WireCompatibility.ts';
+import { projectedPrivateHost } from './LinkRoutingProjection.ts';
 
 export const MAX_ALT_CANDIDATES: number = 8;
 export const MAX_VIA_CANDIDATES: number = 8;
@@ -787,7 +788,11 @@ export function candidateTlsPinNext(
 export function isPrivateOrLanHost(rawUrl: string): boolean {
   const parts = parseCandidateUrlParts(rawUrl, false);
   if (!parts) return false;
-  let host = parts.host.toLowerCase();
+  const host = parts.host.toLowerCase();
+  return projectedPrivateHost(host, (): boolean => privateOrLanHostTS(host));
+}
+
+function privateOrLanHostTS(host: string): boolean {
   if (host.startsWith('[') && host.endsWith(']')) {
     host = host.slice(1, -1);
     const zoneIdx = host.indexOf('%');

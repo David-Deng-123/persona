@@ -9,6 +9,7 @@ import type { SessionRouteOwner } from './SessionRouteOwner.ts';
 export { buildCardUri } from './CardRoutes.ts';
 import { countdownMs, elapsedSinceMs } from './WidgetSnapshot.ts';
 import { requiresLockRedaction } from './LockScreenLiveFormState.ts';
+import { projectedNeedsYouOrder } from './NeedsYouProjection.ts';
 export { MeetingEventFence } from './LockScreenLiveFormState.ts';
 import { payloadRequiresReview } from './QuickApprovalGuard.ts';
 
@@ -593,6 +594,7 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
   const working: FleetItem[] = [];
   const unread: FleetItem[] = [];
   let earliestWorkingSince = 0;
+  let cardless = true;
 
   for (const s of sessions) {
     if (!s.machine || !s.session) continue;
@@ -600,6 +602,7 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
     if (s.muted && !isNeeds) continue;
     const id = s.machine + '/' + s.session;
     if (isNeeds) {
+      if (s.interactionId || s.interactionKind || s.interactionCreatedAt || s.muted || s.allowBlocked) cardless = false;
       const kind: FleetItemKind = s.interactionKind === 'permission' || s.interactionKind === 'plan' || s.interactionKind === 'question'
         ? s.interactionKind as FleetItemKind : 'screen';
       const interaction = lockDetails ? sanitizeFleetInteractionId(s.interactionId || '') : '';
@@ -653,11 +656,12 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
     }
   }
 
-  needs.sort((a, b) => (a.since || 0) - (b.since || 0));
+  const oldestFirst = (): FleetItem[] => needs.sort((a, b) => (a.since || 0) - (b.since || 0));
+  const ordered = cardless ? projectedNeedsYouOrder(needs, oldestFirst) : oldestFirst();
   working.sort((a, b) => (a.since || 0) - (b.since || 0));
   unread.sort((a, b) => (b.since || 0) - (a.since || 0));
 
-  const items = needs.concat(working, unread).slice(0, 3);
+  const items = ordered.concat(working, unread).slice(0, 3);
   const phase: FleetPhase = needs.length > 0 ? 'needsYou' : working.length > 0 ? 'working' : unread.length > 0 ? 'done' : 'none';
   return {
     phase: phase,

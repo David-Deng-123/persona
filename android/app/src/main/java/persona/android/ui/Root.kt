@@ -784,7 +784,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
     val inboxUnread = remember(shownRecords, inboxConversationList) {
         inboxUnreadCount(shownRecords, inboxConversationList)
     }
-    val badges = mapOf(AppTab.Agents to agentNeeds, AppTab.Persona to counts.personaCards(assistantRequests))
+    val badges = mapOf(AppTab.Agents to agentNeeds, AppTab.Persona to counts.personaCards(assistantRequests, pending, assistant, hubGroups.size <= 1))
     // "Needs you now" on the Persona home across every style (#4339 C17): single source of truth aligned with
     // the Agents tab's badge (session-deduplicated agentRows), then the inbox's "Needs you".
     val needsMessages = remember(shownRecords) {

@@ -99,6 +99,7 @@ object ProjectionAdapters {
     private val bots = ShadowAgentBotsAdapter(worker)
     private val passedUp = ShadowPassedUpCardsAdapter(worker)
     private val due = ShadowDueGroupsAdapter(worker)
+    private val filed = ShadowTodoCountsAdapter(worker)
     private val approvals = ShadowApprovalPolicyAdapter(worker)
     private val writes = ShadowTodoWritesAdapter(worker)
     private val tokens = ShadowTokenCountAdapter(worker)
@@ -108,6 +109,16 @@ object ProjectionAdapters {
     private val answers = ShadowAnswerStepAdapter(worker)
     private val rounds = ShadowBackgroundFoldAdapter(worker)
     private val sort = ShadowSortOrderAdapter(worker)
+    private val planLines = ShadowPlanContinuationAdapter(worker)
+    private val persona = ShadowPersonaCardsAdapter(worker)
+
+    fun planContinuation(conversation: String, feed: List<FeedItem>, plans: Map<String, TaskPlan>, todos: List<Todo>,
+        earliest: Instant?, projected: Boolean, local: List<persona.core.domain.lines.ChatLine>) =
+        planLines.observe(conversation, feed, plans, todos, earliest, projected, local)
+    fun personaCards(current: persona.core.contracts.api.CurrentAssistant, assistant: persona.core.contracts.api.AssistantSnapshot,
+        sessions: List<Session>, mutes: persona.core.domain.sort.AgentPreferences, pending: List<Interaction>,
+        local: List<Interaction>, count: Int, fallback: Boolean) =
+        persona.observe(current, assistant, sessions, mutes, pending, local, count, fallback)
 
     fun answerStep(card: Interaction, action: AnswerAction, draft: AnswerDraft, context: AnswerContext, local: AnswerResult) =
         answers.observe(card, action, draft, context, local)
@@ -138,7 +149,7 @@ object ProjectionAdapters {
     fun passedUpCards(main: String?, manager: String?, sessions: List<Session>, pending: List<Interaction>,
         from: PassedUpFrom, local: TrayNeedsYou) = passedUp.observe(main, local.conversation, manager,
         AssistantManagerChoice.current.value, sessions, pending, from, local.own, local.asking)
-    fun dueTasks(delegate: TasksApi): TasksApi = ShadowDueTasks(delegate, due)
+    fun dueTasks(delegate: TasksApi): TasksApi = ShadowDueTasks(delegate, due, filed)
     fun dueWait(boundary: String?, now: Instant) = due.waitStep(boundary, now, 0)
     fun personalDue(board: TodoBoardDue, shown: List<PersonalTodoItem>, narrowed: Boolean,
         sections: () -> List<TodoDueSection<PersonalTodoItem>>) = due.personal(board, shown, narrowed, sections)

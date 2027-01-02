@@ -272,7 +272,8 @@ export function registerCoreProjections(hooks: CoreProjectionHooks): void {
   const merged = cloneHooks(activeHooks);
   if (hooks.coreProjectSort) merged.coreProjectSort = hooks.coreProjectSort;
   if (hooks.coreProjectAgentViews) merged.coreProjectAgentViews = hooks.coreProjectAgentViews;
-  if (hooks.coreProjectNeedsYou) merged.coreProjectNeedsYou = hooks.coreProjectNeedsYou;
+  const needsYou = optionalReplay(() => hooks.coreProjectNeedsYou);
+  if (needsYou) merged.coreProjectNeedsYou = needsYou;
   if (hooks.coreProjectEntries) merged.coreProjectEntries = hooks.coreProjectEntries;
   if (hooks.coreProjectTriage) merged.coreProjectTriage = hooks.coreProjectTriage;
   if (hooks.coreProjectSidebarChats) merged.coreProjectSidebarChats = hooks.coreProjectSidebarChats;
@@ -286,7 +287,8 @@ export function registerCoreProjections(hooks: CoreProjectionHooks): void {
   if (pages) merged.coreProjectDeepLinks = pages;
   if (hooks.coreProjectSideFold) merged.coreProjectSideFold = hooks.coreProjectSideFold;
   if (hooks.coreProjectCardActions) merged.coreProjectCardActions = hooks.coreProjectCardActions;
-  if (hooks.coreProjectLinkRouting) merged.coreProjectLinkRouting = hooks.coreProjectLinkRouting;
+  const links = optionalReplay(() => hooks.coreProjectLinkRouting);
+  if (links) merged.coreProjectLinkRouting = links;
   if (hooks.coreProjectPermissionTitle) merged.coreProjectPermissionTitle = hooks.coreProjectPermissionTitle;
   const injected = optionalReplay(() => hooks.coreProjectInjected);
   if (injected) merged.coreProjectInjected = injected;
@@ -323,7 +325,8 @@ export function registerCoreProjections(hooks: CoreProjectionHooks): void {
   if (hooks.coreProjectScreenTierLadder) merged.coreProjectScreenTierLadder = hooks.coreProjectScreenTierLadder;
   if (hooks.coreProjectScreenTierSignals) merged.coreProjectScreenTierSignals = hooks.coreProjectScreenTierSignals;
   if (hooks.coreProjectScreenTierPolicy) merged.coreProjectScreenTierPolicy = hooks.coreProjectScreenTierPolicy;
-  if (hooks.coreProjectTodoWrites) merged.coreProjectTodoWrites = hooks.coreProjectTodoWrites;
+  const writes = optionalReplay(() => hooks.coreProjectTodoWrites);
+  if (writes) merged.coreProjectTodoWrites = writes;
   if (hooks.coreProjectComments) merged.coreProjectComments = hooks.coreProjectComments;
   if (hooks.coreProjectMapTiles) merged.coreProjectMapTiles = hooks.coreProjectMapTiles;
   const echo = optionalReplay(() => hooks.coreProjectMeetingEcho);

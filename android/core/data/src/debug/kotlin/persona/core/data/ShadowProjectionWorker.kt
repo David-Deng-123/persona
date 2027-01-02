@@ -23,7 +23,7 @@ internal enum class ProjectionKind {
     BotLine, BotOrder, PassedUpCards, DueBoard, DuePersonal, DueWait,
     ApprovalPolicy, TodoOutcome, TodoSettlement, TokenCount,
     SidebarChats, ChatSearch, FilesIcon, AttachmentIcon,
-    Answer, BackgroundFold, Sort,
+    Answer, BackgroundFold, Sort, PlanContinuation, PersonaCards, TodoCounts,
 }
 internal enum class ProjectionRule {
     Match, Unsupported, Rejected, Failure, Rows, BadgeRows, Badge, SearchMembership, SearchOrder, Groups, Counts, Bar,
@@ -43,6 +43,7 @@ internal enum class ProjectionRule {
     ApprovalActions, TodoState, TokenLabel,
     SidebarMain, SidebarSections, SidebarOthers, ChatFields, FileIcon,
     AnswerGate, AnswerPage, AnswerPicks, AnswerOther, AnswerResolution, RoundFold, SortGroups, SortRows, SortVisible,
+    PlanCards, PersonaMembership, FiledCounts,
 }
 
 internal const val MAX_PROJECTION_RECORDS = 4096
@@ -131,6 +132,13 @@ internal class ShadowProjectionWorker(
 
 internal fun projectSnapshot(input: JsonObject, project: (String) -> String, strict: Boolean = false,
     check: (JsonElement) -> ProjectionRule): ProjectionRule = projectRawSnapshot(input.toString(), project, strict, check)
+
+// replay_record enforces a smaller UTF-8 budget than the general JNI bridge.
+internal fun projectRecord(input: JsonObject, project: (String) -> String, check: (JsonElement) -> ProjectionRule): ProjectionRule {
+    val raw = input.toString()
+    if (raw.length > 512 * 1024 || raw.encodeToByteArray().size > 512 * 1024) return ProjectionRule.Unsupported
+    return projectRawSnapshot(raw, project, strict = true, check)
+}
 
 internal fun projectRawSnapshot(raw: String, project: (String) -> String, strict: Boolean,
     check: (JsonElement) -> ProjectionRule): ProjectionRule {
