@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"pgregory.net/rapid"
 )
 
 type stopTestEffects struct {
@@ -414,5 +415,119 @@ func TestTargetInterruptHubOrderingGuards(t *testing.T) {
 				t.Fatalf("expected StopUser rollback without driver cancel: effects=%+v reqs=%+v", ef, drv.reqs)
 			}
 		})
+	})
+}
+
+// TestRapidTargetInterruptHubOrdering verifies the Target.Interrupt + hub_input_at ordering state machine across
+// randomized combinations of accepted turn times, in-flight turn times, stop times, interleaving modes (settled,
+// in-flight accepted, in-flight refused, pre-lock overtake), and subsequent redelivery checks.
+func TestRapidTargetInterruptHubOrdering(t *testing.T) {
+	base := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	const id = "agy-33333333-4444-5555-6666-777777777777"
+
+	rapid.Check(t, func(t *rapid.T) {
+		var o Owner
+		dir := sessionexec.NewDirectory()
+		ef := &stopTestEffects{}
+		drv := &recordingRuntimeDriver{outcome: agentexec.InterruptSettled}
+
+		drawTime := func(name string) time.Time {
+			sec := rapid.IntRange(0, 15).Draw(t, name)
+			if sec == 0 {
+				return time.Time{}
+			}
+			return base.Add(time.Duration(sec) * time.Second)
+		}
+
+		priorAccepted := drawTime("prior_accepted")
+		if !priorAccepted.IsZero() {
+			dir.Input().AcceptHubInput(id, priorAccepted)
+		}
+		stopAt := drawTime("stop_at")
+		inFlightAt := drawTime("in_flight_at")
+		// mode 0: no concurrent holder; 1: holder registered BeginHubInput and accepts;
+		// 2: holder registered BeginHubInput and fails; 3: holder commits AcceptHubInput before lock without prior BeginHubInput.
+		mode := rapid.IntRange(0, 3).Draw(t, "mode")
+		interactive := rapid.Bool().Draw(t, "interactive")
+
+		var release, finishInFlight func()
+		if mode != 0 {
+			release = dir.Writes().Take(id)
+			if (mode == 1 || mode == 2) && !inFlightAt.IsZero() {
+				finishInFlight = dir.Input().BeginHubInput(id, inFlightAt)
+			}
+		}
+
+		target, err := o.Bind(id, NewInput(stopAt, drv, ef, dir).WithLogf(ef.Logf))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan agentexec.InterruptOutcome, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			out, err := target.Interrupt(context.Background(), target.Binding(), agentexec.InterruptRequest{
+				Interactive: interactive,
+				Source:      "user_interrupt",
+				Reason:      "app_stop",
+			})
+			done <- out
+			errCh <- err
+		}()
+
+		effectiveAccepted := priorAccepted
+		if mode != 0 {
+			if mode == 1 || mode == 3 {
+				if !inFlightAt.IsZero() {
+					dir.Input().AcceptHubInput(id, inFlightAt)
+					if inFlightAt.After(effectiveAccepted) {
+						effectiveAccepted = inFlightAt
+					}
+				}
+			}
+			if finishInFlight != nil {
+				finishInFlight()
+			}
+			release()
+		}
+
+		out := <-done
+		if err := <-errCh; err != nil {
+			t.Fatalf("Interrupt returned error: %v", err)
+		}
+
+		wantStale := !stopAt.IsZero() && !effectiveAccepted.IsZero() && stopAt.Before(effectiveAccepted)
+		netStopUser := ef.stopAsked - ef.stopUndone
+		if wantStale {
+			if out != agentexec.InterruptNotRunning {
+				t.Fatalf("stale stop (stopAt=%v < accepted=%v, mode=%d): outcome=%v, want InterruptNotRunning", stopAt, effectiveAccepted, mode, out)
+			}
+			if len(drv.reqs) != 0 {
+				t.Fatalf("stale stop cancelled newer turn (stopAt=%v < accepted=%v, mode=%d): reqs=%+v", stopAt, effectiveAccepted, mode, drv.reqs)
+			}
+			if netStopUser != 0 {
+				t.Fatalf("stale stop clobbered StopUser (stopAt=%v < accepted=%v, mode=%d): stopAsked=%d stopUndone=%d", stopAt, effectiveAccepted, mode, ef.stopAsked, ef.stopUndone)
+			}
+		} else {
+			if out != agentexec.InterruptSettled {
+				t.Fatalf("valid stop (stopAt=%v, accepted=%v, mode=%d): outcome=%v, want InterruptSettled", stopAt, effectiveAccepted, mode, out)
+			}
+			if len(drv.reqs) != 1 || drv.reqs[0].Interactive != interactive {
+				t.Fatalf("valid stop driver reqs=%+v, want 1 req with interactive=%v", drv.reqs, interactive)
+			}
+			if netStopUser != 1 {
+				t.Fatalf("valid stop did not keep StopUser: stopAsked=%d stopUndone=%d", ef.stopAsked, ef.stopUndone)
+			}
+			// Any redelivery carrying hub_input_at <= stopAt must be intercepted; strictly newer ones must pass.
+			if !stopAt.IsZero() {
+				msgAt := drawTime("redelivery_at")
+				if !msgAt.IsZero() {
+					wantBlocked := !msgAt.After(stopAt)
+					if got := dir.Input().HubInputStopped(id, msgAt); got != wantBlocked {
+						t.Fatalf("HubInputStopped(msgAt=%v, stopAt=%v) = %v, want %v", msgAt, stopAt, got, wantBlocked)
+					}
+				}
+			}
+		}
 	})
 }
