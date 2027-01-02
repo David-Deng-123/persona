@@ -53,7 +53,7 @@ async function parent() {
       else if (message?.type === "deadline-ignored" && process.connected) process.send(message);
     });
     watchdog.on("disconnect", () => finish(outcome(1, null, { error: "test watchdog disconnected before reporting a result" })));
-    watchdog.once("close", (code, signal) => finish(outcome(code ?? 1, signal, { error: "test watchdog exited before reporting a result" })));
+    watchdog.once("close", (code, signal) => finish(outcome(code || (signal ? null : 1), signal, { error: "test watchdog exited before reporting a result" })));
   });
   watchdog.send({ type: "start", timeout, command });
   // A parent embedding this runner can arm the same watchdog deadline after its
@@ -75,16 +75,24 @@ async function parent() {
 
 function procGroupAliveLinux(pgid) {
   const entries = readdirSync("/proc");
+  let unreadable = false;
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue;
     let stat;
-    try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch { continue; }
+    try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); }
+    catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ESRCH") continue;
+      unreadable = true;
+      continue;
+    }
     const close = stat.lastIndexOf(")");
-    if (close === -1) continue;
+    if (close === -1) { unreadable = true; continue; }
     const fields = stat.slice(close + 2).trim().split(/\s+/);
     if (Number(fields[2]) === pgid && fields[0] && !fields[0].startsWith("Z")) return true;
   }
-  return false;
+  // If any /proc/<pid>/stat entry was unreadable while kill(-pgid, 0) still
+  // reported the group present, fail closed rather than claiming cleanup succeeded.
+  return unreadable;
 }
 
 async function groupAlive(pgid) {
@@ -92,6 +100,9 @@ async function groupAlive(pgid) {
     process.kill(-pgid, 0);
   } catch (error) {
     if (error.code === "ESRCH") return false;
+    // Any other error (notably EPERM) means the group still exists or cannot be
+    // proven absent, so fail closed.
+    return true;
   }
   if (process.platform === "linux") {
     try { return procGroupAliveLinux(pgid); } catch {}
