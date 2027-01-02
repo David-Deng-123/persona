@@ -815,7 +815,7 @@ func (s *Service) leaderReview(ctx context.Context, lead todobook.TodoAgent, arg
 		}
 	}
 	if err := taskapp.CleanCheckArtifacts(a.Checks, func(in []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-		return cleanCriterionArtifactsForSession(t, lead.MachineID, "", in, s.settings(ctx).PRValidation)
+		return cleanCriterionArtifactsForSession(t, lead.MachineID, "", in, s.settings(ctx).PRValidation, nil)
 	}); err != nil {
 		return "", err
 	}

@@ -20,6 +20,8 @@ func TestPreflightWorkerReportArgs(t *testing.T) {
 		{"criteria evidence array", `{"criteria":[{"number":1,"state":"met","evidence":["x"]}]}`, `criteria[1].evidence`},
 		{"criteria number string", `{"criteria":[{"number":"1","state":"met","evidence":"x"}]}`, `criteria[1].number`},
 		{"artifact head_oid number", `{"criteria":[{"number":1,"state":"met","evidence":"x","artifacts":[{"kind":"pr","url":"u","head_oid":7}]}]}`, `criteria[1].artifacts[1].head_oid`},
+		{"artifact head_oid malformed", `{"kind":"done","text":"x","criteria":[{"number":1,"state":"met","evidence":"x","artifacts":[{"kind":"pr","url":"https://github.com/o/r/pull/1","head_oid":"not-a-sha"}]}]}`, `criteria[1].artifacts[1].head_oid`},
+		{"artifact deploy head_oid malformed", `{"kind":"done","text":"x","criteria":[{"number":1,"state":"met","evidence":"x","artifacts":[{"kind":"deploy","build":"v1","head_oid":"abc"}]}]}`, `criteria[1].artifacts[1].head_oid`},
 		{"top evidence string", `{"evidence":"not-an-array"}`, `field "evidence"`},
 		{"invalid json", `{"kind":"done",`, "invalid JSON"},
 	}
@@ -76,6 +78,37 @@ func TestDurableReportCallPreflightsBeforeQueue(t *testing.T) {
 	}
 	if _, statErr := os.Stat(ReportQueuePath()); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("malformed report was queued: stat err=%v", statErr)
+	}
+}
+
+func TestDurableReportCallRejectsMalformedHeadOIDBeforeQueue(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	sendCalls := 0
+	req := Request{
+		Kind:          "cli.call",
+		Name:          "report_to_supervisor",
+		CodexThreadID: "worker-thread",
+		Args:          json.RawMessage(`{"kind":"done","text":"x","criteria":[{"number":1,"state":"met","evidence":"x","artifacts":[{"kind":"pr","url":"https://github.com/o/r/pull/1","head_oid":"abc"}]}]}`),
+	}
+	line, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) {
+		sendCalls++
+		return nil, ErrNoNode
+	})
+	if err != nil {
+		t.Fatalf("preflight result must be a tool result, not transport error: %v", err)
+	}
+	var res proto.ToolResult
+	if json.Unmarshal(line, &res) != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "head_oid") {
+		t.Fatalf("expected head_oid guidance error result: %s", line)
+	}
+	if !strings.Contains(res.Content[0].Text, "not queued or sent") {
+		t.Fatalf("malformed report must be rejected before queueing: %s", res.Content[0].Text)
+	}
+	if sendCalls != 0 {
+		t.Fatalf("malformed head_oid report was sent %d times", sendCalls)
+	}
+	if _, statErr := os.Stat(ReportQueuePath()); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("malformed head_oid report was queued: stat err=%v", statErr)
 	}
 }
 

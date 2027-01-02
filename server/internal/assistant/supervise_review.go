@@ -501,7 +501,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 	}
 	checks, err := taskapp.PrepareReviewChecks(a.Checks, returnedCriteria, func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-		return cleanCriterionArtifactsForSession(t, toolCallerMachine(ctx), "", artifacts, s.settings(ctx).PRValidation)
+		return cleanCriterionArtifactsForSession(t, toolCallerMachine(ctx), "", artifacts, s.settings(ctx).PRValidation, nil)
 	})
 	if err != nil {
 		return "", err

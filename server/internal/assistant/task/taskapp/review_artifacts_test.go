@@ -400,3 +400,29 @@ func TestCleanCriterionArtifactsPRBindLocator(t *testing.T) {
 		t.Fatalf("observed head should be preserved: %+v, %v", got, err)
 	}
 }
+
+// TestReportPRHeadOIDsSharesHeadAcrossCriteria pins report-wide propagation:
+// a head supplied on one criterion's pr artifact covers sibling artifacts for
+// the same normalized PR URL, while malformed heads and non-pr artifacts do not.
+func TestReportPRHeadOIDsSharesHeadAcrossCriteria(t *testing.T) {
+	const url = "https://github.com/example/demo/pull/53558"
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	reports := []assistantwire.CriterionReport{
+		{Number: 1, Artifacts: []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: url}}},
+		{Number: 2, Artifacts: []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: url + "/", HeadOid: head}}},
+	}
+	heads := ReportPRHeadOIDs(reports)
+	if got := PRHeadWithReport("", heads, url); got != head {
+		t.Fatalf("sibling artifact should inherit report head, got %q", got)
+	}
+	if got := PRHeadWithReport("hub-observed", heads, url); got != "hub-observed" {
+		t.Fatalf("hub-observed head must take precedence, got %q", got)
+	}
+	bad := ReportPRHeadOIDs([]assistantwire.CriterionReport{{Artifacts: []assistantwire.CriterionArtifact{
+		{Kind: assistantwire.CriterionArtifactKindPr, URL: url, HeadOid: "abc"},
+		{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "v1", HeadOid: head},
+	}}})
+	if len(bad) != 0 {
+		t.Fatalf("malformed or non-pr heads must not propagate: %+v", bad)
+	}
+}

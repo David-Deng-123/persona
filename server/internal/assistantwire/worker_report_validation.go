@@ -1,12 +1,22 @@
 package assistantwire
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
 )
+
+// ValidHeadOID reports whether s is a 40-character hexadecimal commit SHA.
+func ValidHeadOID(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
 
 // ValidateReportKind checks the normalized report kind and returns an actionable error when invalid.
 func ValidateReportKind(kind string) error {
@@ -134,6 +144,11 @@ func preflightArtifact(a CriterionArtifact) error {
 		if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
 			return errors.New(`url requires a full HTTP(S) URL without credentials; for a reference use {"kind":"url","url":"https://example.com"}`)
 		}
+	}
+	// Commit-identifying artifacts must carry a real SHA before the report is
+	// spooled; the hub still decides observed heads and custom PR URL prefixes.
+	if a.HeadOid != "" && (a.Kind == CriterionArtifactKindPr || a.Kind == CriterionArtifactKindDeploy) && !ValidHeadOID(a.HeadOid) {
+		return errors.New(`head_oid must be the 40-character hexadecimal commit SHA (0-9, a-f); pass the PR head SHA, or omit head_oid when the hub has already observed the PR`)
 	}
 	if (a.Kind == CriterionArtifactKindFile || a.Kind == CriterionArtifactKindImage) && strings.TrimSpace(a.Path) == "" {
 		return fmt.Errorf("path is required; example: %s", workerReportFileArtifactExample)

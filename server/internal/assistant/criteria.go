@@ -32,7 +32,7 @@ func (s *Service) recordCriterionReports(ctx context.Context, t todobook.Todo, m
 	}
 	for i := range reports {
 		var err error
-		reports[i].Artifacts, err = cleanCriterionArtifactsForSession(t, machine, session, reports[i].Artifacts, s.settings(ctx).PRValidation)
+		reports[i].Artifacts, err = cleanCriterionArtifactsForSession(t, machine, session, reports[i].Artifacts, s.settings(ctx).PRValidation, taskapp.ReportPRHeadOIDs(reports))
 		if err != nil {
 			return supervisequeue.InvalidReport(fmt.Errorf("criteria[%d].%w", reports[i].Number, err))
 		}

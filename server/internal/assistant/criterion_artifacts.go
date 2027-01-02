@@ -11,10 +11,10 @@ import (
 )
 
 func cleanCriterionArtifacts(t todobook.Todo, callerMachine string, input []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-	return cleanCriterionArtifactsForSession(t, callerMachine, "", input, prvalidation.Settings{})
+	return cleanCriterionArtifactsForSession(t, callerMachine, "", input, prvalidation.Settings{}, nil)
 }
 
-func cleanCriterionArtifactsForSession(t todobook.Todo, callerMachine, callerSession string, input []assistantwire.CriterionArtifact, prVal prvalidation.Settings) ([]assistantwire.CriterionArtifact, error) {
+func cleanCriterionArtifactsForSession(t todobook.Todo, callerMachine, callerSession string, input []assistantwire.CriterionArtifact, prVal prvalidation.Settings, reportHeads map[string]string) ([]assistantwire.CriterionArtifact, error) {
 	baseDir := taskapp.ResolveAgentArtifactBase(callerMachine, callerSession, len(t.Agents), func(i int) (string, string, string, bool) {
 		a := t.Agents[i]
 		return a.MachineID, a.SessionID, a.Cwd, a.DismissedAt == nil && a.ReleasedAt == nil
@@ -23,7 +23,7 @@ func cleanCriterionArtifactsForSession(t todobook.Todo, callerMachine, callerSes
 		m := todobook.CiPRURL.FindStringIndex(a.URL)
 		return prVal.ValidateCriterionPR(a, m != nil && m[0] == 0, func(u string) string {
 			f, _ := todobook.TodoObservedPRState(t, u)
-			return f.HeadOID
+			return taskapp.PRHeadWithReport(f.HeadOID, reportHeads, u)
 		})
 	}, func(machine wireids.MachineID) bool {
 		return slices.ContainsFunc(t.Agents, func(agent todobook.TodoAgent) bool {

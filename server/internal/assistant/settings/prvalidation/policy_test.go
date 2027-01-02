@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -167,6 +168,36 @@ func TestValidateCriterionPR(t *testing.T) {
 	a = assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/example/demo/pull/12"}
 	if err := withPrefix.ValidateCriterionPR(&a, true, nil); err == nil || !strings.Contains(err.Error(), "head_oid required") {
 		t.Fatalf("unobserved GitHub PR error = %v, want head_oid required", err)
+	}
+}
+
+// TestValidateCriterionPRInheritsReportHeadOID covers the same-report sibling
+// case: the hub has not observed the new PR, but another criterion artifact in
+// the report supplied the 40-char head_oid, so the sibling artifact validates.
+func TestValidateCriterionPRInheritsReportHeadOID(t *testing.T) {
+	const url = "https://github.com/example/demo/pull/53558"
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	reports := []assistantwire.CriterionReport{
+		{Number: 1, Artifacts: []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: url}}},
+		{Number: 2, Artifacts: []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: url, HeadOid: head}}},
+	}
+	heads := taskapp.ReportPRHeadOIDs(reports)
+	var s Settings
+	observedHead := func(u string) string { return taskapp.PRHeadWithReport("", heads, u) }
+
+	sibling := assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindPr, URL: url}
+	if err := s.ValidateCriterionPR(&sibling, true, observedHead); err != nil {
+		t.Fatalf("sibling artifact should inherit head_oid from the same report: %v", err)
+	}
+	if sibling.HeadOid != head {
+		t.Fatalf("inherited head_oid = %q, want %q", sibling.HeadOid, head)
+	}
+
+	// No head supplied anywhere and no hub observation still rejects.
+	headless := assistantwire.CriterionArtifact{Kind: assistantwire.CriterionArtifactKindPr, URL: url}
+	if err := s.ValidateCriterionPR(&headless, true, func(string) string { return "" }); err == nil ||
+		!strings.Contains(err.Error(), "head_oid required") {
+		t.Fatalf("unobserved PR without any report head_oid should be rejected, got %v", err)
 	}
 }
 
