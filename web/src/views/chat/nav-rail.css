@@ -410,7 +410,7 @@
 
 .nav-hl-popover-section {
   padding: 4px 8px 2px;
-  font-size: 0.625rem;
+  font-size: var(--text-submeta);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -453,7 +453,7 @@
   border: none;
   background: transparent;
   color: var(--ink-2);
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   line-height: 1.25;
   text-align: left;
   cursor: pointer;
