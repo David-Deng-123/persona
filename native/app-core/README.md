@@ -7,7 +7,7 @@ One Rust library under the iOS, Android and HarmonyOS clients' native UIs. Desig
 
 | Crate | What it is |
 | --- | --- |
-| `persona-core` | Pure logic: no IO, no clock, no FFI, no `unsafe`. It holds `continuity`, `sync`, `transport` / `wire_envelope`, `sort` / `state` / `needs_you` / `entries` / `triage` / `sidebar_chats` / `session_search` / `chat_search` / `inbox` / `deep_links` / `side_fold` / `card_actions` / `link_routing` / `permission_title` / `injected` / `star_prompt` / `model_names` / `file_kinds` / `counts_views` / `token_count` / `reply_language` / `look_colors` / `navigation` / `usage_windows` / `agent_names` / `todo_counts` / `pref_scope` / `file_types` / `recents` / `agent_bots` / `attention`, `forward` / `time_rule` / `input_clip` / `rewind_edit`, `graph_layout` / `minutes_wait` / `prompt_cache`, `bot_sessions` / `passed_up_cards` / `chat_export`, `due_groups` / `attention_decay` / `screen_input`, `approval_policy` / `screen_link` / `screen_video` / `screen_tiers`, `todo_writes` / `comments` / `map_tiles`, `turns` / `task_index` / `tool_names` / `viewed_images` / `fold_changes` / `fold_sources` / `background_fold`, `answer`, `stream_chunks` and the bounded `stream_repair` slices. Each implements only the fixtures and source-derived behavior listed below; no domain is a complete client UI model. |
+| `persona-core` | Pure logic: no IO, no clock, no FFI, no `unsafe`. It holds `continuity`, `sync`, `transport` / `wire_envelope`, `sort` / `state` / `needs_you` / `entries` / `triage` / `sidebar_chats` / `session_search` / `chat_search` / `inbox` / `deep_links` / `side_fold` / `card_actions` / `link_routing` / `permission_title` / `injected` / `star_prompt` / `model_names` / `file_kinds` / `counts_views` / `token_count` / `reply_language` / `look_colors` / `navigation` / `usage_windows` / `agent_names` / `todo_counts` / `pref_scope` / `file_types` / `recents` / `agent_bots` / `attention`, `forward` / `time_rule` / `input_clip` / `rewind_edit`, `graph_layout` / `minutes_wait` / `prompt_cache`, `bot_sessions` / `passed_up_cards` / `chat_export`, `due_groups` / `attention_decay` / `screen_input`, `approval_policy` / `screen_link` / `screen_video` / `screen_tiers`, `todo_writes` / `comments` / `map_tiles`, `speakers_align` / `agent_highlights` / `todo_push`, `turns` / `task_index` / `tool_names` / `viewed_images` / `fold_changes` / `fold_sources` / `background_fold`, `answer`, `stream_chunks` and the bounded `stream_repair` slices. Each implements only the fixtures and source-derived behavior listed below; no domain is a complete client UI model. |
 | `persona-core-runtime` | Runs `persona-core` on one worker thread. `dispatch` is lock-free on the caller: it pushes an encoded action onto the worker's channel, with the pending count and stop flag in atomics. The worker applies actions, sends requests to the client and builds each chat's patch. `changed` wakes the client once per batch, and the client pulls the patch with `drain`. `wire` holds every type that crosses the boundary. |
 | `persona-core-ffi` | The entry points, built as `libpersona_core`: C functions for Swift (`include/persona_core.h`) and JNI functions for Android's `persona.core.rustcore.NativeBridge`. Each catches panics and returns its failure value. The JNI dispatch moves the action bytes into the worker's channel without a second copy. |
 | `persona-core-ohos` | HarmonyOS's single NAPI library. Its default host build tests the close-safe runtime registry and all shared fixtures; the `ohos` feature adds ohos-rs's NAPI entry points and thread-safe callbacks, supplied by the device runtime. |
@@ -154,6 +154,7 @@ emulator results never fill the physical-device column.
 | `due_groups` / `attention_decay` / `screen_input` | [Nine lists](../../spec/fixtures/due-groups/cases.json), [four windows](../../spec/fixtures/attention-decay/cases.json), [11 policies](../../spec/fixtures/attention-decay-policy/cases.json), [15 records](../../spec/fixtures/screen-input/README.md) and bounded matrices | All 93 results under CheckJNI, host/debug only | All 93, independent C11 client | | All 93 through the helper and optional hooks | Compile and declaration checks only | Offline replay only (#52866) | No device run |
 | `approval_policy` / `screen_link` / `screen_video` | [80 approval cells](../../spec/fixtures/approval/README.md), [17 link](../../spec/fixtures/screen-link/README.md) and [20 video](../../spec/fixtures/screen-video/README.md) frames, bounds and malformed records | All 117 under CheckJNI, host/debug only | All 117, independent C11 client | | All 117 through the helper and optional hooks | Compile and declaration checks only | Offline replay only (#53038) | No device run |
 | `screen_tiers` | [13 ladders, 14 receiver timelines and 29 policy timelines](../../spec/fixtures/screen-tiers/README.md), threshold and refusal tests | All 56 under CheckJNI, host/debug only | All 56, independent C11 client | | All 56 through the helper and optional hooks | Compile and declaration checks only | Offline replay only (#53105) | No device run |
+| `speakers_align` / `agent_highlights` / `todo_push` | [23 timelines](../../spec/fixtures/speakers-align/cases.json), [four inventories](../../spec/fixtures/agent-highlights/ranking.json), [eight decisions](../../spec/fixtures/todo-push/todo_decide_push.json), bounded matrices and refusals | All 35 under CheckJNI, host/debug only | All 35, independent C11 client | | All 35 through the helper and optional hooks | All 35 via the Linux Node-API host, not the device loader | Offline replay only (#53152) | No device run |
 | `todo_counts` / `pref_scope` / `file_types` | [11 filed lists](../../spec/fixtures/todo-counts/README.md), [nine snapshots](../../spec/fixtures/pref-scope/cases.json), [two real files](../../spec/fixtures/file-types/README.md), bounded matrices and refusals | All 22, host/debug only | All 22, independent C11 client | | All 22 through the helper and optional hooks | Exports and declarations checked, module not loaded | Replay only (#52668) | No device run |
 | `turns` / `task_index` | 57 static turn cases and five task-index cases + receipt; four operation cases have host-JNI coverage | Turns 57 + 10 operation checkpoints; task index 5 + receipt | Turns 57; task index 5 + receipt | Turns 57; task index 5 + receipt on macOS (#8952) | Turns 57 + 10 operation checkpoints (#9235); task index 5 + receipt | Turns and task-index NAPI unexecuted; host turns is not #8808's Linux loader | Native everywhere | No domain-specific physical run; acceptance blocked |
 | `answer` | 15 question + 9 recommendation cases (#9233), including newline / NBSP / TAB trimming, and the draft each click leaves (#9238) | Full 15 + 9 | Full 15 + 9 | Full 15 + 9 on macOS (#8952 plus #9233) | Full 15 + 9 through host projection | Not measured | Native everywhere | No domain-specific physical run; acceptance blocked |
@@ -1288,6 +1289,50 @@ cargo build --locked -p persona-core-ohos --example host_replay
 PERSONA_CORE_HOST_REPLAY="$PWD/target/debug/examples/host_replay" node --test tests/meeting_capabilities_differential.mjs
 ```
 
+## Speaker alignment, agent highlights and to-do pushes (#53152)
+
+For native maintainers comparing snapshots off the UI thread. The default `snapshot-replay` feature adds three
+JSON projections to C, host/debug JNI and HarmonyOS. Android Release builds without this feature and exports
+none of the six replay symbols. Each request is at most 512 KiB of UTF-8. Refusals return empty bytes in C,
+a non-null empty string in JNI or an error in NAPI. An absent, throwing or rejected hook invokes the caller's
+TypeScript fallback once. The [manifest](tests/alignment_highlights_push_manifest.json) stores ordered names
+only. No case name or expected object is a projection input.
+
+- `speakers_align` takes `{operation, input}` with the [original kind and input](../../spec/fixtures/speakers-align/README.md).
+  Omitted or null lists are empty, as in Go. Other types and malformed elements are refused. Without coverage a
+  line falls in a hole; with coverage but no turns it has no overlap.
+  Merge overlapping or touching intervals per original ID before pairing or attributing a line. Pair on rounded
+  nanosecond ticks below 2²² seconds, then numeric ID, first speech and cluster name. Resolve line ties by numeric
+  ID within the reference epsilon (1 ns). Count lines before merging; use the roster to combine seconds and decide
+  certainty. A canonical person with under 20 combined seconds can be minor; a merged-away ID cannot. Check coverage
+  within the supplied duration and use the shared Unicode Han table. Reject invalid timelines, work above 8,388,608
+  interval comparisons (upper bound) or more than 131,072 candidate pairs or returned overlap cells.
+- `agent_highlights` takes `{now, records}`. Filter before deduplicating. Compare windows at nanosecond precision,
+  decay on whole elapsed seconds, and sort Focused by owner or pin priority, then half-point buckets of the rounded
+  score. Cap Focused at 25 and Recently viewed at 15; do not cap Needs you. `seen_at` is a discounted fallback,
+  never a real open. The compact summary omits unset `seen_at` and `state_since`, as in the shared cases. The
+  differential restores those two zero timestamps before comparing with Go's compatibility encoder.
+- `todo_push` takes `{owner, todo}`. Only `answer` can offer distinct, whole options. Promote the recommendation
+  if present before limiting to four. An unknown rule opens the app without actions. Preserve the legacy payload
+  when the rule is absent. Only an accepted HTTP(S) link is forwarded. Compare the projected envelope byte for byte,
+  including escaping, key order and UTC nanoseconds. Alert fitting, transport, authorization and delivery stay outside.
+
+Run the [offline Go differential](tests/alignment_highlights_push_differential.py) from `native/app-core` with
+Python 3.10+ and the server's Go toolchain. Temporary `go test -overlay` files call the real domain methods,
+`agenthighlightsadapt.Project` and `pushburst.DecidePayloadIn`. Inputs include the 35 cases, seeded fleets,
+threshold neighbors, ties, sparse subrecords, future values and refusals. No server checkout changes are needed.
+
+```sh
+cargo build --locked -p persona-core-ohos --example host_replay
+PERSONA_CORE_HOST_REPLAY="$PWD/target/debug/examples/host_replay" python3 -I tests/alignment_highlights_push_differential.py
+```
+
+For an additional Linux Node-API pass, run `bash tests/snapshot_napi.sh` with Node 24, its headers
+(`NODE_INCLUDE_DIR` if not under the Node prefix), a C compiler, a GNU-compatible linker and cached Cargo sources.
+The isolated host link retains the constructor's registration descriptor and name for Node's deferred use. The
+callbacks, argument conversions and return values are the generated binding's. This is not an OHOS device or HAP
+run. The regular core lane uses `host_replay`, checks the OHOS target and verifies the NAPI declarations.
+
 ## Filed counts, preference scope and file types (#52668)
 
 For native maintainers checking existing contracts offline. These synchronous replays belong off the UI thread.
@@ -1867,6 +1912,8 @@ timelines and `persona_core_project_screen_tier_policy` for 29 decision timeline
 14 message cases, `persona_core_project_map_tiles` for nine sources and 11 points,
 `persona_core_project_meeting_echo` for 25 lines, `persona_core_project_meeting_transcription_problems` for
 nine classifications, `persona_core_project_capability_matrix` for six readiness snapshots,
+`persona_core_project_speakers_align` for 23 timelines, `persona_core_project_agent_highlights` for four rankings
+and `persona_core_project_todo_push` for eight decisions,
 `persona_core_project_navigation` for five catalogs and both saved spellings, `persona_core_project_usage_windows`
 for the four account decisions and their visible windows, `persona_core_project_agent_names` for ten singles and three batches,
 `persona_core_project_todo_counts` for 11 lists, `persona_core_project_pref_scope` for nine snapshots and both reports,
@@ -2197,6 +2244,7 @@ The `ohos`-feature NAPI projection exports are `coreProjectSort`, `coreProjectAg
 `coreProjectApprovalPolicy`, `coreProjectScreenLink`, `coreProjectScreenVideo`,
 `coreProjectScreenTierLadder`, `coreProjectScreenTierSignals`, `coreProjectScreenTierPolicy`,
 `coreProjectMeetingEcho`, `coreProjectMeetingTranscriptionProblems`, `coreProjectCapabilityMatrix`,
+`coreProjectSpeakersAlign`, `coreProjectAgentHighlights`, `coreProjectTodoPush`,
 `coreProjectTodoCounts`, `coreProjectPrefScope`, `coreProjectFileTypesExt`, `coreProjectFileTypes`,
 `coreProjectAnswer`, `coreDisplayAnswer`, `coreProjectMarkdown`,
 `coreProjectStreamChunks`, `coreProjectStreamRepair` (#9241), `coreProjectPlainOpenFence` (#9563),
