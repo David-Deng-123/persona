@@ -622,6 +622,55 @@ func TestCompactProjectMemoryDeduplicatesIdenticalEntriesAndKeepsDistinctDecisio
 		t.Fatalf("second CompactProjectMemory = (%d, %v), want (0, nil)", second, err)
 	}
 
+	// Identical pitfalls with different evidence Links must NOT merge, and a record carrying a unique
+	// SupersedesID must NOT be dropped by content dedup (otherwise its superseded target would resurrect).
+	putMemoryProject(t, e, "links-and-supersedes")
+	if err := e.AppendProjectMemoryBatch("links-and-supersedes", []ProjectMemoryRecord{
+		{ID: "pit-link-1", TodoID: "t1", Type: ProjectMemoryPitfall, Conclusion: "Check timeout", Links: []string{"https://example.com/1"}, Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T01:00:00Z"},
+		{ID: "pit-link-2", TodoID: "t2", Type: ProjectMemoryPitfall, Conclusion: "Check timeout", Links: []string{"https://example.com/2"}, Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T02:00:00Z"},
+		{ID: "pit-A", TodoID: "t3", Type: ProjectMemoryPitfall, Conclusion: "Old wording", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T03:00:00Z"},
+		{ID: "pit-B", TodoID: "t3", Type: ProjectMemoryPitfall, Conclusion: "Shared updated rule", SupersedesID: "pit-A", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T04:00:00Z"},
+		{ID: "pit-C", TodoID: "t4", Type: ProjectMemoryPitfall, Conclusion: "Shared updated rule", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T05:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompactProjectMemory("links-and-supersedes", now); err != nil {
+		t.Fatal(err)
+	}
+	lsDisp, ok := e.ProjectMemoryForDispatch("links-and-supersedes", 10, 10, 10)
+	if !ok {
+		t.Fatal("links-and-supersedes dispatch returned ok=false")
+	}
+	lsGotIDs := make([]string, len(lsDisp.Pitfalls))
+	for i, p := range lsDisp.Pitfalls {
+		lsGotIDs[i] = p.ID
+	}
+	// pit-link-1 and pit-link-2 both survive (different Links); pit-B survives (holds SupersedesID="pit-A"),
+	// unpinned pit-C collapses into pit-B, and pit-A stays hidden (never resurrects).
+	wantLS := []string{"pit-B", "pit-link-2", "pit-link-1"}
+	if !slices.Equal(lsGotIDs, wantLS) {
+		t.Fatalf("links-and-supersedes effective pitfalls = %v, want %v", lsGotIDs, wantLS)
+	}
+	if _, status, err := e.RetireProjectMemoryDetailed("links-and-supersedes", "pit-A", "", ProjectMemoryOwner, now); err != nil || status != retireStatusHidden {
+		t.Fatalf("RetireProjectMemoryDetailed(pit-A) = (%q, %v), want (%q, nil)", status, err, retireStatusHidden)
+	}
+	// An expired agent_reported record that holds the sole SupersedesID hiding an accepted record must
+	// not be dropped by TTL eviction (regression recorded from TestProjectMemoryCoreInvariantsRapid).
+	if err := e.AppendProjectMemoryBatch("links-and-supersedes", []ProjectMemoryRecord{
+		{ID: "pit-old-acc", TodoID: "t5", Type: ProjectMemoryPitfall, Conclusion: "Superseded accepted", Verification: ProjectMemoryAccepted, RecordedAt: now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "dec-old-agent-sup", TodoID: "t5", Type: ProjectMemoryDecision, Question: "Q", Decision: "D", SupersedesID: "pit-old-acc", Verification: ProjectMemoryAgentReported, RecordedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339Nano)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompactProjectMemory("links-and-supersedes", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range e.ProjectMemoryEffective("links-and-supersedes") {
+		if en.ID == "pit-old-acc" {
+			t.Fatalf("TTL compaction dropped sole superseder and resurrected pit-old-acc: %+v", en)
+		}
+	}
+
 	// Auto-compaction triggers on append once a project's memory.jsonl crosses the byte threshold.
 	oldBytes, oldGrowth := projectMemoryAutoCompactBytes, projectMemoryAutoCompactGrowth
 	t.Cleanup(func() {
@@ -688,9 +737,11 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		t.Fatal(err)
 	}
 
-	// Periodic Prune compacts project memory automatically.
-	if pruned := e.Prune(now); pruned < 5 {
-		t.Fatalf("Prune removed = %d, want at least 5 (3 superseded + 2 expired agent_reported)", pruned)
+	// Periodic Prune compacts project memory automatically:
+	// 3 superseded agent_reported rows + 1 expired agent_reported pitfall are pruned, while the
+	// expired unaccepted base outcome stays intact to preserve its durable worker replay ID.
+	if pruned := e.Prune(now); pruned < 4 {
+		t.Fatalf("Prune removed = %d, want at least 4 (3 superseded + 1 expired agent_reported pitfall)", pruned)
 	}
 
 	after := readProjectMemoryFile(t, e, "persona")
@@ -700,7 +751,6 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 	}
 	for _, gone := range []string{
 		"expired-agent-pit",
-		"expired-agent-out",
 		"t-settled/w1/1/0/decision/1",
 		"t-settled/w1/1/0/pitfall/1",
 		"t-settled/w1/1/0",
@@ -711,6 +761,7 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 	}
 	for _, kept := range []string{
 		"dec-old-accepted",
+		"expired-agent-out",
 		"active-agent-pit",
 		"t-unsettled/w2/1/0/pitfall/1",
 		settleIn.settlementID(),
@@ -718,6 +769,9 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		if !present[kept] {
 			t.Fatalf("expected %s to survive compaction, missing from %+v", kept, after)
 		}
+	}
+	if !e.ProjectMemoryHas("persona", "expired-agent-out") {
+		t.Fatal("ProjectMemoryHas lost unaccepted base outcome replay ID after TTL compaction")
 	}
 
 	// Replay idempotency: compacted-away superseded worker ID is still recognized via its accepted successor's SupersedesID.
@@ -942,20 +996,25 @@ func TestCompactProjectMemoryConcurrentAtomicRace(t *testing.T) {
 	// Every line in memory.jsonl must be valid JSONL and all distinct accepted decisions must survive.
 	records := readProjectMemoryFile(t, e, "persona")
 	foundDecisions := map[string]bool{}
-	pitfalls := 0
+	agentPitfalls := 0
+	acceptedPitfalls := 0
 	for _, r := range records {
 		if r.Type == ProjectMemoryDecision && strings.HasPrefix(r.ID, "live-dec-") {
 			foundDecisions[r.ID] = true
 		}
 		if r.Type == ProjectMemoryPitfall && r.Conclusion == "Repeated shared pitfall" {
-			pitfalls++
+			if r.Verification == ProjectMemoryAccepted {
+				acceptedPitfalls++
+			} else {
+				agentPitfalls++
+			}
 		}
 	}
 	if len(foundDecisions) != distinctDecisions {
 		t.Fatalf("survived distinct decisions = %d, want %d", len(foundDecisions), distinctDecisions)
 	}
-	if pitfalls != 1 {
-		t.Fatalf("repeated shared pitfalls after final compaction = %d, want 1", pitfalls)
+	if agentPitfalls != 0 || acceptedPitfalls == 0 {
+		t.Fatalf("shared pitfalls after final compaction: accepted=%d agent_reported=%d, want accepted>0 and agent_reported=0", acceptedPitfalls, agentPitfalls)
 	}
 
 	// No stray temp files left behind in the project directory.

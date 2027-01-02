@@ -257,6 +257,7 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 	latestSettlementIdx := make(map[string]int)
 	latestSettlementTime := make(map[string]time.Time)
 	hasVerifiedPitfall := make(map[string]bool)
+	hasVerifiedPitfallText := make(map[string]bool)
 	for i, item := range unique {
 		if !item.parsed {
 			continue
@@ -292,7 +293,8 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		r := item.rec
 		if r.Type == ProjectMemoryPitfall && !allSuperseded[r.ID] && !isAgentReportedMemory(r.Verification) {
 			if text := strings.ToLower(collapseMemoryLine(r.Conclusion)); text != "" {
-				hasVerifiedPitfall[text] = true
+				hasVerifiedPitfallText[text] = true
+				hasVerifiedPitfall[text+"\x00"+normalizedMemoryLinksKey(r.Links)] = true
 			}
 		}
 	}
@@ -349,6 +351,25 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		seenRetiredTarget[r.SupersedesID] = true
 	}
 
+	// Track how many surviving records carry each SupersedesID across all pruning stages (3b, 3c, 3d).
+	// Never drop a record holding the sole remaining SupersedesID link, so superseded entries can
+	// never resurrect and superseded IDs always remain known for replay and retirement.
+	supersedeRefCount := make(map[string]int)
+	for i, item := range unique {
+		if keep[i] && item.parsed && item.rec.SupersedesID != "" {
+			supersedeRefCount[item.rec.SupersedesID]++
+		}
+	}
+	isPinnedSuperseder := func(r ProjectMemoryRecord) bool {
+		return r.SupersedesID != "" && supersedeRefCount[r.SupersedesID] <= 1
+	}
+	dropKept := func(idx int) {
+		keep[idx] = false
+		if unique[idx].parsed && unique[idx].rec.SupersedesID != "" {
+			supersedeRefCount[unique[idx].rec.SupersedesID]--
+		}
+	}
+
 	// Step 3b: Prune superseded or expired unaccepted agent_reported records (outcomes, decisions, pitfalls).
 	// Verified (accepted/owner) records, tombstones, lessons, unparseable lines, and unknown future types
 	// are never dropped here.
@@ -358,6 +379,9 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		}
 		r := item.rec
 		if !isCompactableDispatchMemoryType(r.Type) || !isAgentReportedMemory(r.Verification) {
+			continue
+		}
+		if isPinnedSuperseder(r) {
 			continue
 		}
 		if hasUnsettledRetirement(r, i) {
@@ -372,18 +396,22 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 
 		if supersededByNonTombstone[r.ID] {
 			if !hasLiveLegacyDecision {
-				keep[i] = false
+				dropKept(i)
 			}
 			continue
 		}
 		if retiredByTombstone[r.ID] {
 			if !hasLiveLegacyDecision {
-				keep[i] = false
+				dropKept(i)
 			}
 			continue
 		}
 		if isExpiredAgentReportedMemory(r, now) {
-			keep[i] = false
+			// Exempt unsuperseded base outcomes from TTL eviction so workerPendingProjects and
+			// AppendProjectMemoryBatch retain durable replay-suppression IDs until settlement.
+			if r.Type != "" && r.Type != ProjectMemoryOutcome {
+				dropKept(i)
+			}
 		}
 	}
 
@@ -403,22 +431,59 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			allSuperseded[r.ID+legacyDecisionIDSuffix] {
 			continue
 		}
+		// Drop a linkless unpinned agent_reported pitfall when an identical verified pitfall
+		// already exists (even if the verified pitfall carries additional evidence links).
+		if r.Type == ProjectMemoryPitfall && isAgentReportedMemory(r.Verification) &&
+			len(r.Links) == 0 && !isPinnedSuperseder(r) {
+			if text := strings.ToLower(collapseMemoryLine(r.Conclusion)); text != "" && hasVerifiedPitfallText[text] {
+				dropKept(i)
+				continue
+			}
+		}
 		key := projectMemoryContentDedupKey(r, hasVerifiedPitfall)
 		if key == "" {
 			continue
 		}
-		if prev, ok := bestByContent[key]; !ok {
+		prev, ok := bestByContent[key]
+		if !ok {
 			bestByContent[key] = i
-		} else if projectMemoryEntryBetter(r, i, unique[prev].rec, prev) {
-			keep[prev] = false
-			bestByContent[key] = i
-		} else {
-			keep[i] = false
+			continue
+		}
+		prevRec := unique[prev].rec
+		prevPinned := isPinnedSuperseder(prevRec)
+		curPinned := isPinnedSuperseder(r)
+		switch {
+		case prevPinned && curPinned:
+			// Both carry unique supersession links; keep both.
+			if projectMemoryEntryBetter(r, i, prevRec, prev) {
+				bestByContent[key] = i
+			}
+		case prevPinned:
+			// Cannot drop prev; drop cur unless cur has strictly higher verification rank.
+			if projectMemoryVerificationRank(prevRec.Verification) >= projectMemoryVerificationRank(r.Verification) {
+				dropKept(i)
+			} else {
+				bestByContent[key] = i
+			}
+		case curPinned:
+			// Cannot drop cur; drop prev unless prev has strictly higher verification rank.
+			if projectMemoryVerificationRank(r.Verification) >= projectMemoryVerificationRank(prevRec.Verification) {
+				dropKept(prev)
+				bestByContent[key] = i
+			}
+		default:
+			if projectMemoryEntryBetter(r, i, prevRec, prev) {
+				dropKept(prev)
+				bestByContent[key] = i
+			} else {
+				dropKept(i)
+			}
 		}
 	}
 
-	// Step 3d: Cap remaining live unaccepted agent_reported records to the newest N entries so bursty
-	// unaccepted tasks stay bounded even within the TTL window.
+	// Step 3d: Cap remaining live unaccepted agent_reported decision/pitfall rows to the newest N
+	// entries so bursty unaccepted tasks stay bounded even within the TTL window. Unsuperseded
+	// base outcomes stay exempt to preserve durable worker replay-suppression IDs.
 	if projectMemoryMaxAgentReported > 0 {
 		var liveAgent []int
 		for i, item := range unique {
@@ -426,28 +491,18 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 				continue
 			}
 			r := item.rec
-			if !isCompactableDispatchMemoryType(r.Type) || !isAgentReportedMemory(r.Verification) {
+			if (r.Type != ProjectMemoryDecision && r.Type != ProjectMemoryPitfall) || !isAgentReportedMemory(r.Verification) {
 				continue
 			}
-			if retiredByTombstone[r.ID] || hasUnsettledRetirement(r, i) {
+			if retiredByTombstone[r.ID] || hasUnsettledRetirement(r, i) || isPinnedSuperseder(r) {
 				continue
 			}
 			liveAgent = append(liveAgent, i)
 		}
 		if len(liveAgent) > projectMemoryMaxAgentReported {
-			// Evict non-outcome rows (decisions/pitfalls) before base outcome rows so active
-			// worker base outcome IDs remain available for replay suppression as long as possible;
-			// within each group, sort oldest-first by timestamp then file index.
+			// Sort oldest-first by timestamp (missing timestamps sort oldest), breaking ties by file index.
 			slices.SortStableFunc(liveAgent, func(a, b int) int {
 				ra, rb := unique[a].rec, unique[b].rec
-				aOut := ra.Type == "" || ra.Type == ProjectMemoryOutcome
-				bOut := rb.Type == "" || rb.Type == ProjectMemoryOutcome
-				if aOut != bOut {
-					if !aOut {
-						return -1
-					}
-					return 1
-				}
 				ta, okA := projectMemoryRecordTime(ra)
 				tb, okB := projectMemoryRecordTime(rb)
 				if okA != okB {
@@ -466,7 +521,7 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			})
 			evict := len(liveAgent) - projectMemoryMaxAgentReported
 			for _, idx := range liveAgent[:evict] {
-				keep[idx] = false
+				dropKept(idx)
 			}
 		}
 	}
@@ -570,20 +625,30 @@ func projectMemoryEntryBetter(a ProjectMemoryRecord, idxA int, b ProjectMemoryRe
 	return idxA > idxB
 }
 
+func normalizedMemoryLinksKey(links []string) string {
+	if len(links) == 0 {
+		return ""
+	}
+	norm := mergeUniqueMemoryLinks(links, nil)
+	slices.Sort(norm)
+	return strings.Join(norm, "\x01")
+}
+
 func projectMemoryContentDedupKey(r ProjectMemoryRecord, hasVerifiedPitfall map[string]bool) string {
+	linksKey := normalizedMemoryLinksKey(r.Links)
 	switch r.Type {
 	case ProjectMemoryPitfall:
 		text := strings.ToLower(collapseMemoryLine(r.Conclusion))
 		if text == "" {
 			return ""
 		}
-		// Deduplicate verified pitfalls globally and drop redundant agent_reported copies once an
-		// identical verified pitfall already exists. Otherwise keep agent_reported pitfalls scoped
-		// per TodoID so late settlement still finds each todo's unaccepted source row.
-		if !isAgentReportedMemory(r.Verification) || hasVerifiedPitfall[text] {
-			return "pitfall\x00" + text
+		// Deduplicate verified pitfalls with identical normalized text and links, and collapse
+		// matching agent_reported copies once an identical verified pitfall exists. Otherwise keep
+		// agent_reported pitfalls scoped per TodoID so late settlement still finds each todo's row.
+		if !isAgentReportedMemory(r.Verification) || hasVerifiedPitfall[text+"\x00"+linksKey] {
+			return "pitfall\x00" + text + "\x00" + linksKey
 		}
-		return "pitfall-agent\x00" + r.TodoID + "\x00" + text
+		return "pitfall-agent\x00" + r.TodoID + "\x00" + text + "\x00" + linksKey
 	case ProjectMemoryDecision:
 		q := strings.ToLower(collapseMemoryLine(r.Question))
 		c := strings.ToLower(collapseMemoryLine(r.Decision))
@@ -591,12 +656,12 @@ func projectMemoryContentDedupKey(r ProjectMemoryRecord, hasVerifiedPitfall map[
 		if q == "" && c == "" {
 			return ""
 		}
-		// Keep TodoID in the decision key so per-todo space provenance (spaceanchor) and late
-		// settlement promotion by TodoID are never merged across distinct todos.
-		return "decision\x00" + r.TodoID + "\x00" + q + "\x00" + c + "\x00" + reason
+		// Keep TodoID and Links in the decision key so per-todo space provenance (spaceanchor),
+		// evidence links, and late settlement promotion by TodoID are never merged away.
+		return "decision\x00" + r.TodoID + "\x00" + q + "\x00" + c + "\x00" + reason + "\x00" + linksKey
 	default:
 		// Live outcomes carry unique replay-suppression IDs (workerPendingProjects) and per-round
-		// settlement anchors; superseded or expired agent_reported outcomes are pruned in Step 3b.
+		// settlement anchors; superseded or settled-retired outcomes are pruned in Step 3b.
 		return ""
 	}
 }
