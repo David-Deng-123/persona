@@ -570,9 +570,12 @@ func TestCompactProjectMemoryDeduplicatesIdenticalEntriesAndKeepsDistinctDecisio
 		{ID: "pit-acc-2", TodoID: "t2", Type: ProjectMemoryPitfall, Conclusion: "  avoid holding   mu across rpc ", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T05:00:00Z"},
 		{ID: "pit-agent-newer", TodoID: "t3", Type: ProjectMemoryPitfall, Conclusion: "Avoid holding mu across RPC", Verification: ProjectMemoryAgentReported, RecordedAt: "2027-01-02T01:00:00Z"},
 		{ID: "dec-dup-1", TodoID: "t1", Type: ProjectMemoryDecision, Question: "Store", Decision: "Postgres", Reason: "ACID", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T01:00:00Z"},
-		{ID: "dec-dup-2", TodoID: "t2", Type: ProjectMemoryDecision, Question: "store", Decision: "postgres", Reason: "acid", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T06:00:00Z"},
+		{ID: "dec-dup-2", TodoID: "t1", Type: ProjectMemoryDecision, Question: "store", Decision: "postgres", Reason: "acid", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T06:00:00Z"},
+		{ID: "dec-other-todo", TodoID: "t2", Type: ProjectMemoryDecision, Question: "Store", Decision: "Postgres", Reason: "ACID", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T06:30:00Z"},
 		{ID: "dec-conflict", TodoID: "t3", Type: ProjectMemoryDecision, Question: "Store", Decision: "SQLite", Reason: "Local", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T07:00:00Z"},
 		{ID: "dec-diff-reason", TodoID: "t4", Type: ProjectMemoryDecision, Question: "Store", Decision: "Postgres", Reason: "Multi-writer", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T08:00:00Z"},
+		{ID: "t1/w/1/0", TodoID: "t1", Type: ProjectMemoryOutcome, Conclusion: "Shipped fix", Verification: ProjectMemoryAgentReported, RecordedAt: "2027-01-02T02:00:00Z"},
+		{ID: "t2/w/1/0", TodoID: "t2", Type: ProjectMemoryOutcome, Conclusion: "Shipped fix", Verification: ProjectMemoryAgentReported, RecordedAt: "2027-01-02T02:05:00Z"},
 		{ID: "accepted:t1:2027-01-01T01:00:00Z", TodoID: "t1", Type: ProjectMemoryOutcome, Conclusion: "Shipped fix", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T01:00:00Z"},
 		{ID: "accepted:t2:2027-01-01T06:00:00Z", TodoID: "t2", Type: ProjectMemoryOutcome, Conclusion: "Shipped fix", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T06:00:00Z"},
 		{ID: "lesson-1", TodoID: "t1", Type: ProjectMemoryLesson, Kind: LessonImprovement, Conclusion: "Run -race on store tests", Verification: ProjectMemoryAccepted, RecordedAt: "2027-01-01T02:00:00Z"},
@@ -586,7 +589,7 @@ func TestCompactProjectMemoryDeduplicatesIdenticalEntriesAndKeepsDistinctDecisio
 		t.Fatal(err)
 	}
 	if removed != 3 {
-		t.Fatalf("CompactProjectMemory removed = %d, want 3 (2 duplicate pitfalls + 1 duplicate decision)", removed)
+		t.Fatalf("CompactProjectMemory removed = %d, want 3 (2 duplicate pitfalls + 1 same-todo duplicate decision)", removed)
 	}
 
 	got := readProjectMemoryFile(t, e, "persona")
@@ -597,14 +600,21 @@ func TestCompactProjectMemoryDeduplicatesIdenticalEntriesAndKeepsDistinctDecisio
 	wantIDs := []string{
 		"pit-acc-2",
 		"dec-dup-2",
+		"dec-other-todo",
 		"dec-conflict",
 		"dec-diff-reason",
+		"t1/w/1/0",
+		"t2/w/1/0",
 		"accepted:t1:2027-01-01T01:00:00Z",
 		"accepted:t2:2027-01-01T06:00:00Z",
 		"lesson-1",
 	}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("compacted IDs = %v, want %v", gotIDs, wantIDs)
+	}
+	// Live agent_reported base outcome IDs across distinct todos remain intact for replay suppression.
+	if !e.ProjectMemoryHas("persona", "t1/w/1/0") || !e.ProjectMemoryHas("persona", "t2/w/1/0") {
+		t.Fatal("compaction dropped live agent_reported base outcome IDs")
 	}
 
 	// Second compaction is an idempotent no-op.
@@ -731,6 +741,31 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		t.Fatal("replaying compacted superseded worker ID appended duplicate record")
 	}
 
+	// S1 veto on reopened todo: round 1 already settled t-unsettled earlier, then round 2 retired a new worker
+	// pitfall before round 2 settles. Compaction must NOT treat round 1's older acceptance as settling round 2.
+	round1 := NewAcceptedProjectMemoryInput("t-reopen", "w2", now.Add(-5*time.Hour), "Round 1 done", nil, nil)
+	round1.recordedAt = now.Add(-5 * time.Hour)
+	if err := e.SettleAcceptedProjectMemory("persona", round1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AppendProjectMemoryBatch("persona", []ProjectMemoryRecord{
+		{ID: "t-reopen/w2/2/0/pitfall/1", TodoID: "t-reopen", Agent: "w2", Type: ProjectMemoryPitfall, Conclusion: "REOPEN-DO-NOT-RESURRECT", Verification: ProjectMemoryAgentReported, RecordedAt: now.Add(-2 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "t-reopen/w2/2/0", TodoID: "t-reopen", Agent: "w2", Type: ProjectMemoryOutcome, Conclusion: "Round 2 draft", Verification: ProjectMemoryAgentReported, RecordedAt: now.Add(-2 * time.Hour).Format(time.RFC3339Nano)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RetireProjectMemory("persona", "t-reopen/w2/2/0/pitfall/1", "wrong in round 2", ProjectMemoryOwner, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompactProjectMemory("persona", now); err != nil {
+		t.Fatal(err)
+	}
+	round2 := NewAcceptedProjectMemoryInput("t-reopen", "w2", now, "Round 2 finished", nil, []string{"REOPEN-DO-NOT-RESURRECT"})
+	round2.recordedAt = now
+	if err := e.SettleAcceptedProjectMemory("persona", round2); err != nil {
+		t.Fatal(err)
+	}
+
 	// S1 veto: settling t-unsettled after compaction still does not resurrect the retired pitfall.
 	unsettledIn := NewAcceptedProjectMemoryInput("t-unsettled", "w2", now, "Finished", nil, []string{"DO-NOT-RESURRECT"})
 	unsettledIn.recordedAt = now
@@ -742,7 +777,7 @@ func TestCompactProjectMemoryPrunesSupersededAndExpiredAgentReported(t *testing.
 		t.Fatal("ProjectMemoryForDispatch returned ok=false")
 	}
 	for _, p := range disp.Pitfalls {
-		if p.Conclusion == "DO-NOT-RESURRECT" {
+		if p.Conclusion == "DO-NOT-RESURRECT" || p.Conclusion == "REOPEN-DO-NOT-RESURRECT" {
 			t.Fatalf("retired pitfall resurrected after compaction: %+v", p)
 		}
 	}

@@ -246,12 +246,14 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 		}
 	}
 
-	// Step 2: Index supersession, tombstones, and settled to-dos.
+	// Step 2: Index supersession, tombstones, and per-todo latest settlement rounds.
 	supersededByNonTombstone := make(map[string]bool)
 	retiredByTombstone := make(map[string]bool)
 	allSuperseded := make(map[string]bool)
-	settledTodos := make(map[string]bool)
-	for _, item := range unique {
+	latestSettlementIdx := make(map[string]int)
+	latestSettlementTime := make(map[string]time.Time)
+	hasVerifiedPitfall := make(map[string]bool)
+	for i, item := range unique {
 		r := item.rec
 		if r.SupersedesID != "" {
 			allSuperseded[r.SupersedesID] = true
@@ -264,10 +266,41 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 				supersededByNonTombstone[r.SupersedesID] = true
 			}
 		}
-		if r.TodoID != "" && !isAgentReportedMemory(r.Verification) &&
-			r.Type != ProjectMemoryRetired && r.Type != ProjectMemoryLessonRetired {
-			settledTodos[r.TodoID] = true
+		if r.TodoID != "" &&
+			r.Verification == ProjectMemoryAccepted &&
+			(r.Type == "" || r.Type == ProjectMemoryOutcome) &&
+			strings.HasPrefix(r.ID, "accepted:"+r.TodoID+":") {
+			latestSettlementIdx[r.TodoID] = i
+			if at, ok := projectMemoryRecordTime(r); ok {
+				if prev, had := latestSettlementTime[r.TodoID]; !had || at.After(prev) {
+					latestSettlementTime[r.TodoID] = at
+				}
+			}
 		}
+	}
+	for _, item := range unique {
+		r := item.rec
+		if r.Type == ProjectMemoryPitfall && !allSuperseded[r.ID] && !isAgentReportedMemory(r.Verification) {
+			if text := strings.ToLower(collapseMemoryLine(r.Conclusion)); text != "" {
+				hasVerifiedPitfall[text] = true
+			}
+		}
+	}
+
+	isRetiredRoundSettled := func(r ProjectMemoryRecord, idx int) bool {
+		if r.TodoID == "" {
+			return true
+		}
+		settleIdx, ok := latestSettlementIdx[r.TodoID]
+		if !ok || settleIdx <= idx {
+			return false
+		}
+		if settleAt, hasSettle := latestSettlementTime[r.TodoID]; hasSettle {
+			if recAt, hasRec := projectMemoryRecordTime(r); hasRec && settleAt.Before(recAt) {
+				return false
+			}
+		}
+		return true
 	}
 
 	keep := make([]bool, len(unique))
@@ -310,9 +343,9 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			continue
 		}
 		if retiredByTombstone[r.ID] {
-			// Preserve an unsettled retired worker record while within TTL so SettleAcceptedProjectMemory
-			// still enforces S1 resurrection veto if the task is accepted later.
-			if !hasLiveLegacyDecision && (r.TodoID == "" || settledTodos[r.TodoID] || isExpiredAgentReportedMemory(r, now)) {
+			// Preserve an unsettled retired worker record until a settlement seal for this todo
+			// occurs after it, so reopened todos keep S1 resurrection veto intact.
+			if !hasLiveLegacyDecision && isRetiredRoundSettled(r, i) {
 				keep[i] = false
 			}
 			continue
@@ -338,7 +371,7 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			allSuperseded[r.ID+legacyDecisionIDSuffix] {
 			continue
 		}
-		key := projectMemoryContentDedupKey(r)
+		key := projectMemoryContentDedupKey(r, hasVerifiedPitfall)
 		if key == "" {
 			continue
 		}
@@ -370,10 +403,21 @@ func planProjectMemoryCompaction(raw []byte, now time.Time) projectMemoryCompact
 			liveAgent = append(liveAgent, i)
 		}
 		if len(liveAgent) > projectMemoryMaxAgentReported {
-			// Sort oldest-first by timestamp (missing timestamps sort oldest), breaking ties by file index.
+			// Evict non-outcome rows (decisions/pitfalls) before base outcome rows so active
+			// worker base outcome IDs remain available for replay suppression as long as possible;
+			// within each group, sort oldest-first by timestamp then file index.
 			slices.SortStableFunc(liveAgent, func(a, b int) int {
-				ta, okA := projectMemoryRecordTime(unique[a].rec)
-				tb, okB := projectMemoryRecordTime(unique[b].rec)
+				ra, rb := unique[a].rec, unique[b].rec
+				aOut := ra.Type == "" || ra.Type == ProjectMemoryOutcome
+				bOut := rb.Type == "" || rb.Type == ProjectMemoryOutcome
+				if aOut != bOut {
+					if !aOut {
+						return -1
+					}
+					return 1
+				}
+				ta, okA := projectMemoryRecordTime(ra)
+				tb, okB := projectMemoryRecordTime(rb)
 				if okA != okB {
 					if !okA {
 						return -1
@@ -494,14 +538,20 @@ func projectMemoryEntryBetter(a ProjectMemoryRecord, idxA int, b ProjectMemoryRe
 	return idxA > idxB
 }
 
-func projectMemoryContentDedupKey(r ProjectMemoryRecord) string {
+func projectMemoryContentDedupKey(r ProjectMemoryRecord, hasVerifiedPitfall map[string]bool) string {
 	switch r.Type {
 	case ProjectMemoryPitfall:
 		text := strings.ToLower(collapseMemoryLine(r.Conclusion))
 		if text == "" {
 			return ""
 		}
-		return "pitfall\x00" + text
+		// Deduplicate verified pitfalls globally and drop redundant agent_reported copies once an
+		// identical verified pitfall already exists. Otherwise keep agent_reported pitfalls scoped
+		// per TodoID so late settlement still finds each todo's unaccepted source row.
+		if !isAgentReportedMemory(r.Verification) || hasVerifiedPitfall[text] {
+			return "pitfall\x00" + text
+		}
+		return "pitfall-agent\x00" + r.TodoID + "\x00" + text
 	case ProjectMemoryDecision:
 		q := strings.ToLower(collapseMemoryLine(r.Question))
 		c := strings.ToLower(collapseMemoryLine(r.Decision))
@@ -509,35 +559,12 @@ func projectMemoryContentDedupKey(r ProjectMemoryRecord) string {
 		if q == "" && c == "" {
 			return ""
 		}
-		return "decision\x00" + q + "\x00" + c + "\x00" + reason
-	case "", ProjectMemoryOutcome:
-		body := normalizedOutcomeDedupBody(r)
-		if body == "" {
-			return ""
-		}
-		if isAgentReportedMemory(r.Verification) {
-			return "outcome-agent\x00" + body
-		}
-		// Accepted/owner outcomes across distinct to-dos carry archived task history and
-		// idempotency anchors; only collapse exact duplicates within the same to-do.
-		if r.TodoID != "" {
-			return "outcome-todo\x00" + r.TodoID + "\x00" + body
-		}
-		return ""
+		// Keep TodoID in the decision key so per-todo space provenance (spaceanchor) and late
+		// settlement promotion by TodoID are never merged across distinct todos.
+		return "decision\x00" + r.TodoID + "\x00" + q + "\x00" + c + "\x00" + reason
 	default:
+		// Live outcomes carry unique replay-suppression IDs (workerPendingProjects) and per-round
+		// settlement anchors; superseded or expired agent_reported outcomes are pruned in Step 3b.
 		return ""
 	}
-}
-
-func normalizedOutcomeDedupBody(r ProjectMemoryRecord) string {
-	conc := strings.ToLower(collapseMemoryLine(r.Conclusion))
-	q := strings.ToLower(collapseMemoryLine(r.Question))
-	dec := strings.ToLower(collapseMemoryLine(r.Decision))
-	reason := strings.ToLower(collapseMemoryLine(r.Reason))
-	if conc == "" && dec == "" {
-		return ""
-	}
-	links := mergeUniqueMemoryLinks(r.Links, nil)
-	slices.Sort(links)
-	return conc + "\x00" + strings.Join(links, "\x01") + "\x00" + q + "\x00" + dec + "\x00" + reason
 }
