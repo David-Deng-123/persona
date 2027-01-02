@@ -141,3 +141,110 @@ func TestRapidDispatchMatchPathNormalization(t *testing.T) {
 		}
 	})
 }
+
+func TestScopesProvablyDisjoint(t *testing.T) {
+	isHost := func(_, dir string) bool { return HostDir(dir, "/home/alice", "") }
+	sameMachine := func(a, b string) bool { return strings.EqualFold(a, b) }
+	repos := map[string]string{
+		"box-a\x00/code/app-wt1": "/code/app",
+		"box-a\x00/code/app-wt2": "/code/app",
+	}
+	cachedRepo := func(machine, dir string) string { return repos[machine+"\x00"+dir] }
+
+	cases := []struct {
+		name string
+		task ScopeTarget
+		todo []ScopeTarget
+		want bool
+	}{
+		{
+			name: "different fixed machines even with readonly host dir",
+			task: NewScopeTarget("box-b", false, "/code/repo-b", "", "/code/repo-b", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/home/alice", "", "", false)},
+			want: true,
+		},
+		{
+			name: "flexible task machine fails closed across machines",
+			task: NewScopeTarget("box-b", true, "/code/repo-b", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/home/alice", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine different concrete repos are disjoint",
+			task: NewScopeTarget("box-a", false, "/code/repo-b", "", "/code/repo-b", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/repo-a", "", "/code/repo-a", false)},
+			want: true,
+		},
+		{
+			name: "same machine same directory overlaps",
+			task: NewScopeTarget("box-a", false, "/code/repo-a", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/repo-a", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine nested directory overlaps",
+			task: NewScopeTarget("box-a", false, "/code/repo-a/sub", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/repo-a", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine same repo different worktrees via cache overlaps",
+			task: NewScopeTarget("box-a", false, "/code/app-wt2", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/app-wt1", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine worktree and main checkout overlaps via task repo",
+			task: NewScopeTarget("box-a", false, "/worktrees/app-fix", "", "/code/app", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/app", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine host dir on readonly todo fails closed",
+			task: NewScopeTarget("box-a", false, "/work/code/repo-b", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/home/alice", "", "", false)},
+			want: false,
+		},
+		{
+			name: "same machine scratch workspace fails closed",
+			task: NewScopeTarget("box-a", false, "/code/repo-b", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/home/alice/.persona/scratch/todo_1", "", "", true)},
+			want: false,
+		},
+		{
+			name: "empty task machine fails closed",
+			task: NewScopeTarget("", false, "/code/repo-b", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/repo-a", "", "", false)},
+			want: false,
+		},
+		{
+			name: "empty todo targets fails closed",
+			task: NewScopeTarget("box-b", false, "/code/repo-b", "", "", false),
+			todo: nil,
+			want: false,
+		},
+		{
+			name: "relative path on same machine fails closed",
+			task: NewScopeTarget("box-a", false, "repo-b", "", "", false),
+			todo: []ScopeTarget{NewScopeTarget("box-a", false, "/code/repo-a", "", "", false)},
+			want: false,
+		},
+		{
+			name: "multi-target todo fails if any target overlaps",
+			task: NewScopeTarget("box-b", false, "/code/repo-b", "", "", false),
+			todo: []ScopeTarget{
+				NewScopeTarget("box-a", false, "/home/alice", "", "", false),
+				NewScopeTarget("box-b", false, "/code/repo-b/sub", "", "", false),
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ScopesProvablyDisjoint(tc.task, tc.todo, isHost, sameMachine, cachedRepo); got != tc.want {
+				t.Fatalf("ScopesProvablyDisjoint() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
