@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -52,6 +53,7 @@ async function parent() {
       else if (message?.type === "deadline-ignored" && process.connected) process.send(message);
     });
     watchdog.on("disconnect", () => finish(outcome(1, null, { error: "test watchdog disconnected before reporting a result" })));
+    watchdog.once("close", (code, signal) => finish(outcome(code ?? 1, signal, { error: "test watchdog exited before reporting a result" })));
   });
   watchdog.send({ type: "start", timeout, command });
   // A parent embedding this runner can arm the same watchdog deadline after its
@@ -71,7 +73,29 @@ async function parent() {
   process.exitCode = answer.cleanup === false ? 1 : answer.code;
 }
 
+function procGroupAliveLinux(pgid) {
+  const entries = readdirSync("/proc");
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat;
+    try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch { continue; }
+    const close = stat.lastIndexOf(")");
+    if (close === -1) continue;
+    const fields = stat.slice(close + 2).trim().split(/\s+/);
+    if (Number(fields[2]) === pgid && fields[0] && !fields[0].startsWith("Z")) return true;
+  }
+  return false;
+}
+
 async function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+  }
+  if (process.platform === "linux") {
+    try { return procGroupAliveLinux(pgid); } catch {}
+  }
   try {
     const { stdout } = await execFileAsync("ps", ["-eo", "pgid=,stat="], { timeout: 1_000, maxBuffer: 4 * 1024 * 1024 });
     return stdout.split("\n").some((line) => {
@@ -90,13 +114,21 @@ async function stopPosixGroup(pgid) {
     try { process.kill(-pgid, name); return true; } catch (error) { return error.code === "ESRCH"; }
   };
   if (!signal("SIGTERM")) return false;
+  let alive = await groupAlive(pgid);
   const termDeadline = Date.now() + 250;
-  while (await groupAlive(pgid) && Date.now() < termDeadline) await delay(20);
-  if (!await groupAlive(pgid)) return true;
+  while (alive && Date.now() < termDeadline) {
+    await delay(20);
+    alive = await groupAlive(pgid);
+  }
+  if (!alive) return true;
   if (!signal("SIGKILL")) return false;
+  alive = await groupAlive(pgid);
   const killDeadline = Date.now() + 2_000;
-  while (await groupAlive(pgid) && Date.now() < killDeadline) await delay(20);
-  return !await groupAlive(pgid);
+  while (alive && Date.now() < killDeadline) {
+    await delay(20);
+    alive = await groupAlive(pgid);
+  }
+  return !alive;
 }
 
 async function stopWindowsTree(pid) {
@@ -121,6 +153,8 @@ async function watchdog() {
     clearTimeout(timer);
     let cleanup = true;
     if (session?.pid) cleanup = process.platform === "win32" ? await stopWindowsTree(session.pid) : await stopPosixGroup(session.pid);
+    if (session?.connected) session.disconnect();
+    session?.unref?.();
     const result = { ...answer, cleanup };
     finished = true;
     if (notify && process.connected) process.send({ type: "result", outcome: result });
