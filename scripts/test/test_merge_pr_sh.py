@@ -51,13 +51,15 @@ RATCHET_SCRIPTS = ("_proc.py", "changed_ratchets.py", "sleep_ratchet.py", "web_f
 GO_TEST = "server/internal/demo/demo_test.go"
 
 # Throwaway local git operations and merge-pr.sh runs execute under multi-worker CI shard contention where
-# host I/O spikes can exceed 30s without a real hang (#53502). Keep generous per-command caps with clear
-# timeout diagnostics, and disable throwaway-repo fsync/gc/pack contention in the isolated test gitconfig.
-GIT_TIMEOUT = 120
+# host I/O spikes can exceed 30s without a real hang (#53502). Keep generous per-command caps that stay
+# below scripts/ci/python-tests.py's default 180s per-suite watchdog (leaving setup/cleanup headroom so
+# timeout diagnostics remain reachable), and disable throwaway-repo fsync/gc/pack contention in the
+# isolated test gitconfig.
+GIT_TIMEOUT = 90
 MERGE_PR_TIMEOUT = 120
-MERGE_VERIFY_TIMEOUT = 180
+MERGE_VERIFY_TIMEOUT = 120
 LOCK_HOLD_WAIT_TIMEOUT = 5
-NODE_TIMEOUT = 120
+NODE_TIMEOUT = 90
 TEST_GIT_CONFIG = (
     "[commit]\n"
     "\tgpgSign = false\n"
