@@ -91,6 +91,36 @@ func (h Reader) Managers(ctx context.Context) []string {
 	return append(out, rest...)
 }
 
+// ConnectedManagers returns connected managers in lookup order without blocking on DefaultOwner:
+// at most one connected manager needs no preference read, and multiple connected managers prefer
+// preferred() (falling back to assistantwire.AssistantID) ahead of the remaining sorted IDs.
+func (h Reader) ConnectedManagers(preferred func() string) []string {
+	connected := h.host.Connected()
+	if len(connected) <= 1 {
+		return connected
+	}
+	def := ""
+	if preferred != nil {
+		def = preferred()
+	}
+	def = cmp.Or(def, assistantwire.AssistantID)
+	out := make([]string, 0, len(connected))
+	for _, id := range connected {
+		if id == def {
+			out = append(out, id)
+			break
+		}
+	}
+	start := len(out)
+	for _, id := range connected {
+		if id != def {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out[start:])
+	return out
+}
+
 // RetainedManagers also asks installed offline managers, so relayTo can serve their retained GET answers.
 // Identities, never cache keys, decide who still belongs to the roster (kept a moment, busIdentities). An
 // unreadable roster fails closed.
