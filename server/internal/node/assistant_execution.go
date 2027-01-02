@@ -45,7 +45,7 @@ func (n *Node) Assistants() *nodeassistant.Owner { return &n.processes }
 
 // assistantInput builds the request input with the root-owned services the owner calls back into.
 func (n *Node) assistantInput(hubAt time.Time) nodeassistant.Input {
-	return nodeassistant.NewInput(hubAt, assistantRuntimeDriver{n}, assistantStopEffects{n}, n.assistantExec().Execution())
+	return nodeassistant.NewInput(hubAt, assistantRuntimeDriver{n}, assistantStopEffects{n}, n.assistantExec().Execution()).WithLogf(n.logf)
 }
 
 // assistantRuntimeDriver reaches the runtime that has a conversation at the moment it is asked.

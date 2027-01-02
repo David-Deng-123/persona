@@ -32,8 +32,6 @@ type StopEffects interface {
 	TurnStopped(p *Process, failed bool)
 	// TasksForgotten clears the conversation's remembered task list.
 	TasksForgotten(id string)
-	// Logf records structured, sanitized interrupt diagnostics.
-	Logf(format string, args ...any)
 }
 
 // ErrStaleGeneration is returned to an internal sweep whose selected process was replaced by the time it acts. It
@@ -55,7 +53,7 @@ func resolveAssistantInterruptRequest(req agentexec.InterruptRequest) agentexec.
 }
 
 func (t Target) logInterrupt(action, id string, req agentexec.InterruptRequest, hubAt, acceptedAt time.Time) {
-	if t.in.effects == nil {
+	if t.in.logf == nil {
 		return
 	}
 	resolved := resolveAssistantInterruptRequest(req)
@@ -64,11 +62,11 @@ func (t Target) logInterrupt(action, id string, req agentexec.InterruptRequest, 
 		hubStr = hubAt.UTC().Format(time.RFC3339Nano)
 	}
 	if !acceptedAt.IsZero() {
-		t.in.effects.Logf("assistant session.interrupt %s (session=%s, source=%s, reason=%s, interactive=%v, hub_input_at=%s, accepted_hub_at=%s)",
+		t.in.logf("assistant session.interrupt %s (session=%s, source=%s, reason=%s, interactive=%v, hub_input_at=%s, accepted_hub_at=%s)",
 			action, id, resolved.Source, resolved.Reason, resolved.Interactive, hubStr, acceptedAt.UTC().Format(time.RFC3339Nano))
 		return
 	}
-	t.in.effects.Logf("assistant session.interrupt %s (session=%s, source=%s, reason=%s, interactive=%v, hub_input_at=%s)",
+	t.in.logf("assistant session.interrupt %s (session=%s, source=%s, reason=%s, interactive=%v, hub_input_at=%s)",
 		action, id, resolved.Source, resolved.Reason, resolved.Interactive, hubStr)
 }
 

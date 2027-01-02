@@ -222,7 +222,7 @@ func TestTargetInterruptPreservesMetadataAndOutcome(t *testing.T) {
 			drv := &recordingRuntimeDriver{outcome: tc.driverOut}
 			dir := sessionexec.NewDirectory()
 			hubAt := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
-			target, err := o.Bind(id, NewInput(hubAt, drv, ef, dir))
+			target, err := o.Bind(id, NewInput(hubAt, drv, ef, dir).WithLogf(ef.Logf))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -256,7 +256,7 @@ func TestTargetInterruptHubOrderingGuards(t *testing.T) {
 		dir := sessionexec.NewDirectory()
 		dir.Input().AcceptHubInput(id, t2)
 
-		target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+		target, err := o.Bind(id, NewInput(t1, drv, ef, dir).WithLogf(ef.Logf))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestTargetInterruptHubOrderingGuards(t *testing.T) {
 			release := dir.Writes().Take(id)
 			finishInFlight := dir.Input().BeginHubInput(id, t2)
 
-			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir).WithLogf(ef.Logf))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +351,7 @@ func TestTargetInterruptHubOrderingGuards(t *testing.T) {
 			release := dir.Writes().Take(id)
 			finishInFlight := dir.Input().BeginHubInput(id, t2)
 
-			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir).WithLogf(ef.Logf))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,7 +387,7 @@ func TestTargetInterruptHubOrderingGuards(t *testing.T) {
 
 			// Simulate a write-lock holder that had not yet registered BeginHubInput when StopAsked ran.
 			release := dir.Writes().Take(id)
-			target, err := o.Bind(id, NewInput(t1, drv, ef, dir))
+			target, err := o.Bind(id, NewInput(t1, drv, ef, dir).WithLogf(ef.Logf))
 			if err != nil {
 				t.Fatal(err)
 			}

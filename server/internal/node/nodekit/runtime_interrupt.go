@@ -51,29 +51,6 @@ func DefaultSourceReason(sourceReason []string, defaultSource, defaultReason str
 	return sourceReason
 }
 
-// InterruptSourceReason converts variadic source/reason arguments into explicit (source, reason) fields.
-func InterruptSourceReason(sourceReason ...string) (source, reason string) {
-	if len(sourceReason) > 0 {
-		source = sourceReason[0]
-	}
-	if len(sourceReason) > 1 {
-		reason = sourceReason[1]
-	}
-	return source, reason
-}
-
-// AssistantRuntimeInterruptArgs resolves the source/reason slice for an assistant runtime interrupt, preserving
-// explicit caller values and keeping non-interactive empty calls on assistant_interrupt/stop.
-func AssistantRuntimeInterruptArgs(interactive bool, source, reason string) []string {
-	if source != "" || reason != "" {
-		return []string{source, reason}
-	}
-	if !interactive {
-		return []string{"assistant_interrupt", "stop"}
-	}
-	return nil
-}
-
 // ResolveInterruptMeta returns sanitized source and reason strings for a runtime session.interrupt RPC.
 func ResolveInterruptMeta(interactive bool, sourceReason ...string) (string, string) {
 	defaultSource, defaultReason := "rpc_interrupt", "interrupt"

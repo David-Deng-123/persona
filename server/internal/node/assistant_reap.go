@@ -34,8 +34,6 @@ func (e assistantStopEffects) StopAsked(id string, hubAt time.Time) (func(), err
 
 func (e assistantStopEffects) RecoveryCancelled(id string) { e.n.seat().CancelRecovery(id) }
 
-func (e assistantStopEffects) Logf(format string, args ...any) { e.n.logf(format, args...) }
-
 func (e assistantStopEffects) InputsClosed(id string) error {
 	if err := tui.StopInputs(e.n.dir, id); err != nil {
 		return err

@@ -1009,7 +1009,7 @@ func (n *Node) assistantModeOf(id string) string {
 
 // assistantInterruptRuntime stops the turn of an assistant conversation a runtime runs; nothing when it is away.
 func (n *Node) assistantInterruptRuntime(ctx context.Context, id string, sourceReason ...string) error {
-	source, reason := nodekit.InterruptSourceReason(sourceReason...)
+	source, reason := nodeassistant.InterruptSourceReason(sourceReason...)
 	_, err := n.assistantInterruptRuntimeOutcome(ctx, id, agentexec.InterruptRequest{Source: source, Reason: reason})
 	return err
 }
@@ -1021,7 +1021,7 @@ func (n *Node) assistantInterruptRuntimeOutcome(ctx context.Context, id string, 
 	if h == nil {
 		return 0, n.runtimeAway(ctx, label)
 	}
-	outcome, err := n.interruptRuntimeTurn(ctx, h, id, req.Interactive, nodekit.AssistantRuntimeInterruptArgs(req.Interactive, req.Source, req.Reason)...)
+	outcome, err := n.interruptRuntimeTurn(ctx, h, id, req.Interactive, nodeassistant.RuntimeInterruptArgs(req.Interactive, req.Source, req.Reason)...)
 	if err == nil {
 		n.runtimes.RevokeOriginStartsForSession(h, id)
 		n.runtimes.RevokeGuestStartsForSession(h, id)

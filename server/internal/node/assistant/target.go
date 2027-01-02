@@ -27,6 +27,7 @@ type Input struct {
 	driver     Driver
 	effects    StopEffects
 	execution  *sessionexec.Directory
+	logf       func(string, ...any)
 	carrier    carrier // what a send goes through, nil until the request was given it
 }
 
@@ -45,6 +46,12 @@ func (in Input) Superseded(o *Owner, userStopped bool) bool {
 // local), the root-owned stop/close effects and the shared execution directory.
 func NewInput(hubInputAt time.Time, driver Driver, effects StopEffects, execution *sessionexec.Directory) Input {
 	return Input{hubInputAt: hubInputAt, driver: driver, effects: effects, execution: execution}
+}
+
+// WithLogf attaches an optional diagnostic logger to the request input.
+func (in Input) WithLogf(logf func(string, ...any)) Input {
+	in.logf = logf
+	return in
 }
 
 var errProvisional = errors.New("a provisional key names no conversation")

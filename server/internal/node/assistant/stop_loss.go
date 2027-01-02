@@ -37,6 +37,29 @@ func InternalInterruptRequest(refs []Ref) agentexec.InterruptRequest {
 	return agentexec.InterruptRequest{Source: "assistant_interrupt", Reason: "internal_stop"}
 }
 
+// InterruptSourceReason converts variadic source/reason arguments into explicit (source, reason) fields.
+func InterruptSourceReason(sourceReason ...string) (source, reason string) {
+	if len(sourceReason) > 0 {
+		source = sourceReason[0]
+	}
+	if len(sourceReason) > 1 {
+		reason = sourceReason[1]
+	}
+	return source, reason
+}
+
+// RuntimeInterruptArgs resolves the source/reason slice for an assistant runtime interrupt, preserving
+// explicit caller values and keeping non-interactive empty calls on assistant_interrupt/stop.
+func RuntimeInterruptArgs(interactive bool, source, reason string) []string {
+	if source != "" || reason != "" {
+		return []string{source, reason}
+	}
+	if !interactive {
+		return []string{"assistant_interrupt", "stop"}
+	}
+	return nil
+}
+
 // InterruptRefs tries every generation ref a sweep grouped for one conversation. A ref that no longer has the
 // conversation is stale; the first one that still owns it is stopped.
 func (t Target) InterruptRefs(ctx context.Context, b agentexec.Binding, req agentexec.InterruptRequest, refs []Ref) (agentexec.InterruptOutcome, error) {
