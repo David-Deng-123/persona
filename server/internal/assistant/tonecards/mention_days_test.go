@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -163,12 +162,12 @@ func TestMentionBlockCountsTheOwnersDaysInTheKnowledgeBase(t *testing.T) {
 		{"large group", "group", team, 40, assistantwire.ToneSettingLargeGroup, formal},
 		{"chat of unknown shape", "", often, 0, assistantwire.ToneSettingPublicProfessional, formal},
 	} {
-		got, ref := tonecards.New(sessionHost{&sessionSets{set: owners}}).SetChats(chats).MentionBlock(ctx, true, "larkx", tc.kind, tc.chat, tc.members)
+		got, ref := newSessionComponent(owners).SetChats(chats).MentionBlock(ctx, true, "larkx", tc.kind, tc.chat, tc.members)
 		want := map[string]proto.ToneCardID{casual: "tc_00000000000000c1", formal: "tc_00000000000000c2"}[tc.rules]
 		if !strings.Contains(got, tc.rules) || ref != (proto.ToneCardRef{ID: want, Version: 1}) {
 			t.Errorf("%s: card %+v, want the card with %q", tc.name, ref, tc.rules)
 		}
-		_, ref = tonecards.New(sessionHost{&sessionSets{set: perSetting}}).SetChats(chats).MentionBlock(ctx, true, "larkx", tc.kind, tc.chat, tc.members)
+		_, ref = newSessionComponent(perSetting).SetChats(chats).MentionBlock(ctx, true, "larkx", tc.kind, tc.chat, tc.members)
 		if settingOf[ref.ID] != tc.setting {
 			t.Errorf("%s: setting %q, want %q", tc.name, settingOf[ref.ID], tc.setting)
 		}

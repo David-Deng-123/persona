@@ -32,7 +32,7 @@ func openStore(t *testing.T) *tonecardstore.Store {
 // database and resolves with it.
 func TestOnPostgres(t *testing.T) {
 	store := openStore(t)
-	c := tonecards.New(newHost(store))
+	c := newComponent(newHost(store))
 	cur, err := c.Current(t.Context(), 0) // the binary's tests share one database: start from its head
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func TestOnPostgres(t *testing.T) {
 	if rev, ok := c.Applied(t.Context(), approval); !ok || rev != saved.Revision {
 		t.Fatalf("Applied(%s) = %d, %v; want revision %d", approval, rev, ok, saved.Revision)
 	}
-	restarted := tonecards.New(newHost(store))
+	restarted := newComponent(newHost(store))
 	res := restarted.Resolve(t.Context(), ownerPlace)
 	if res.Revision != saved.Revision || res.Card == nil || res.Card.ID != id || res.Block == "" {
 		t.Fatalf("after a restart: %+v, want revision %d's card", res, saved.Revision)

@@ -1523,9 +1523,12 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 		if NewTonecards(full) == nil {
 			t.Fatal("NewTonecards returned nil")
 		}
-		h := tonecardsHost{tonecardsPorts: full}
-		if got := h.InternalSources(t.Context()); len(got) != 1 || got[0] != "lark" {
-			t.Fatalf("tonecardsHost.InternalSources = %v, want [lark]", got)
+		chats := tonecardsChats{internalSources: full.InternalSources, ownerDays: full.OwnerDays}
+		if got := chats.InternalSources(t.Context()); len(got) != 1 || got[0] != "lark" {
+			t.Fatalf("tonecardsChats.InternalSources = %v, want [lark]", got)
+		}
+		if got := chats.OwnerDays(t.Context(), []string{"lark"}, "chat-1", assistantwire.ToneChatDirect); got != nil {
+			t.Fatalf("tonecardsChats.OwnerDays = %v, want nil", got)
 		}
 	})
 

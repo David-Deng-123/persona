@@ -14,14 +14,15 @@ import (
 // owner or an Agent, one with no channel and one whose setting is given are left as they are, since no setting is
 // derived for them.
 func (c *Component) reached(ctx context.Context, place assistantwire.TonePlace) assistantwire.TonePlace {
+	chats := c.chatsPort()
 	switch {
-	case c.chats == nil, place.Signals.Reach != "", place.Setting != "", place.Channel == "":
+	case chats == nil, place.Signals.Reach != "", place.Setting != "", place.Channel == "":
 		return place
 	case place.Audience != assistantwire.ToneAudienceContact && place.Audience != assistantwire.ToneAudienceGroup:
 		return place
 	}
 	ch := toneChannel(string(place.Channel))
-	if ch != "" && slices.ContainsFunc(c.chats.InternalSources(ctx), func(src string) bool { return toneChannel(src) == ch }) {
+	if ch != "" && slices.ContainsFunc(chats.InternalSources(ctx), func(src string) bool { return toneChannel(src) == ch }) {
 		place.Signals.Reach = assistantwire.ToneReachInternal
 	}
 	return place

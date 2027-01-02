@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
-	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -147,7 +146,7 @@ func TestMentionBlockPicksTheCardBySetting(t *testing.T) {
 		{"private chat on a source not marked internal", "examplechat", "direct", "oc_dm", 0, assistantwire.ToneSettingPublicProfessional, formal, false},
 	} {
 		f := chats()
-		got, ref := tonecards.New(sessionHost{&sessionSets{set: owners}}).SetChats(f).MentionBlock(ctx, true, tc.channel, tc.kind, tc.chat, tc.members)
+		got, ref := newSessionComponent(owners).SetChats(f).MentionBlock(ctx, true, tc.channel, tc.kind, tc.chat, tc.members)
 		want := map[string]proto.ToneCardID{casual: "tc_00000000000000c1", formal: "tc_00000000000000c2"}[tc.rules]
 		if !strings.Contains(got, tc.rules) || ref != (proto.ToneCardRef{ID: want, Version: 1}) || !strings.Contains(got, "in first person") {
 			t.Errorf("%s: card %+v, block %q, want the card with %q", tc.name, ref, got, tc.rules)

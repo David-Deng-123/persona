@@ -14,7 +14,7 @@ import (
 
 func planConversation(t *testing.T, conversation assistantwire.ToneConversation) tonecards.Ask {
 	t.Helper()
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	ask, err := c.Plan(t.Context(), "example-style", assistantwire.ToneProposal{
 		Base:         0,
 		Conversation: conversation,
@@ -89,7 +89,7 @@ func planSizedConversation(t *testing.T, variableRules int) tonecards.Ask {
 	draft.DefaultUse = ""
 	drafts = append(drafts, draft)
 
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	ask, err := c.Plan(t.Context(), "example-style", assistantwire.ToneProposal{
 		Base:         0,
 		Conversation: "lark:oc_title_size",

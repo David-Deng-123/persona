@@ -31,20 +31,20 @@ func (s *sessionSets) CardVersion(context.Context, assistantwire.ToneCardID) (as
 	return 0, nil
 }
 
-// sessionHost is a Host over one set, in English.
-type sessionHost struct{ sets *sessionSets }
-
-func (h sessionHost) Store() tonecards.Sets                               { return h.sets }
-func (h sessionHost) Now() time.Time                                      { return time.Now() }
-func (h sessionHost) Owner(context.Context) string                        { return "Sam" }
-func (h sessionHost) AssistantName(context.Context) string                { return "" }
-func (h sessionHost) Lang(context.Context) assistantwire.ToneLang         { return assistantwire.ToneLangEN }
-func (h sessionHost) Changed(context.Context, assistantwire.ToneRevision) {}
-func (h sessionHost) AskOwner(context.Context, tonecards.Ask) (assistantwire.ToneApprovalID, error) {
-	return "", nil
-}
-func (h sessionHost) Proposal(context.Context, assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error) {
-	return assistantwire.ToneProposalStatus{}, nil
+func newSessionComponent(set assistantwire.ToneSet, opts ...tonecards.Option) *tonecards.Component {
+	sets := &sessionSets{set: set}
+	all := make([]tonecards.Option, 0, 3+len(opts))
+	all = append(all,
+		tonecards.WithStore(func() tonecards.Sets { return sets }),
+		tonecards.WithClock(time.Now),
+		tonecards.WithVoice(
+			func(context.Context) string { return "Sam" },
+			func(context.Context) string { return "" },
+			func(context.Context) assistantwire.ToneLang { return assistantwire.ToneLangEN },
+		),
+	)
+	all = append(all, opts...)
+	return tonecards.New(nil, all...)
 }
 
 const (
@@ -62,7 +62,7 @@ func sessionComponent(bindings ...assistantwire.ToneBinding) *tonecards.Componen
 	set := assistantwire.ToneSet{Revision: 1, Cards: []assistantwire.ToneCard{card("tc_00000000000000a1", "mine", ownerRules),
 		card("tc_00000000000000a2", "formal", outwardRules), card("tc_00000000000000a3", "push", pushRules),
 		card("tc_00000000000000a4", "lark", larkRules)}, Bindings: bindings}
-	return tonecards.New(sessionHost{&sessionSets{set: set}})
+	return newSessionComponent(set)
 }
 
 // The defaults' shape: the owner's card for the owner, the formal card for the formal settings.
@@ -159,7 +159,7 @@ func TestSessionBlockTwinCarriesOnlyItsOverride(t *testing.T) {
 
 // Once a set was saved, a set with no card left (the last card retired) still carries: "" clears what nodes keep.
 func TestSessionBlockClearsTheLastRetiredCard(t *testing.T) {
-	c := tonecards.New(sessionHost{&sessionSets{set: assistantwire.ToneSet{Revision: 3}}})
+	c := newSessionComponent(assistantwire.ToneSet{Revision: 3})
 	if block, owner, carries, ownerCleared := c.SessionBlockCleared(context.Background(), tonecards.NewSession("s1").Known(true).Main(true)); !carries ||
 		block != "" || owner != "" || !ownerCleared {
 		t.Fatalf("an empty saved set must clear the owner slot and snapshot: carries=%v block=%q owner=%q ownerCleared=%v", carries, block, owner, ownerCleared)
@@ -181,7 +181,7 @@ func TestSessionBlockClearsTheLastRetiredCard(t *testing.T) {
 
 // With no card stored nothing carries a card, so every send stays as it was.
 func TestSessionBlockWithoutCards(t *testing.T) {
-	c := tonecards.New(sessionHost{&sessionSets{}})
+	c := newSessionComponent(assistantwire.ToneSet{})
 	if _, _, carries := c.SessionBlock(context.Background(), tonecards.NewSession("s1").Known(true).Main(true)); carries {
 		t.Fatal("no cards must leave the key out")
 	}

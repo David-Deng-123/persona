@@ -86,8 +86,8 @@ type tonecardsPorts struct {
 	OwnerDays       func(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int
 }
 
-// NewTonecards constructs the tone cards component on the root's narrow ports; the same adapter answers its Chats
-// port.
+// NewTonecards constructs the tone cards component on the root's narrow ports, wiring its collaborators through
+// construction-time options and its Chats port through a narrow adapter.
 func NewTonecards(p TonecardsPorts) *tonecards.Component {
 	requirePorts("NewTonecards",
 		portCheck{"Store", p.Store != nil},
@@ -101,46 +101,26 @@ func NewTonecards(p TonecardsPorts) *tonecards.Component {
 		portCheck{"InternalSources", p.InternalSources != nil},
 		portCheck{"OwnerDays", p.OwnerDays != nil},
 	)
-	h := tonecardsHost{tonecardsPorts: p}
-	return tonecards.New(h).SetChats(h)
+	return tonecards.New(nil,
+		tonecards.WithStore(p.Store),
+		tonecards.WithClock(p.Now),
+		tonecards.WithVoice(p.Owner, p.AssistantName, p.Lang),
+		tonecards.WithProposals(p.AskOwner, p.Proposal, p.Changed),
+		tonecards.WithChats(tonecardsChats{internalSources: p.InternalSources, ownerDays: p.OwnerDays}),
+	)
 }
 
-type tonecardsHost struct{ tonecardsPorts }
-
-var (
-	_ tonecards.Host  = tonecardsHost{}
-	_ tonecards.Chats = tonecardsHost{}
-)
-
-func (h tonecardsHost) Store() tonecards.Sets { return h.tonecardsPorts.Store() }
-func (h tonecardsHost) Now() time.Time        { return h.tonecardsPorts.Now() }
-
-func (h tonecardsHost) Owner(ctx context.Context) string { return h.tonecardsPorts.Owner(ctx) }
-
-func (h tonecardsHost) AssistantName(ctx context.Context) string {
-	return h.tonecardsPorts.AssistantName(ctx)
+type tonecardsChats struct {
+	internalSources func(ctx context.Context) []string
+	ownerDays       func(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int
 }
 
-func (h tonecardsHost) Lang(ctx context.Context) assistantwire.ToneLang {
-	return h.tonecardsPorts.Lang(ctx)
+var _ tonecards.Chats = tonecardsChats{}
+
+func (h tonecardsChats) InternalSources(ctx context.Context) []string {
+	return h.internalSources(ctx)
 }
 
-func (h tonecardsHost) AskOwner(ctx context.Context, ask tonecards.Ask) (assistantwire.ToneApprovalID, error) {
-	return h.tonecardsPorts.AskOwner(ctx, ask)
-}
-
-func (h tonecardsHost) Proposal(ctx context.Context, id assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error) {
-	return h.tonecardsPorts.Proposal(ctx, id)
-}
-
-func (h tonecardsHost) Changed(ctx context.Context, rev assistantwire.ToneRevision) {
-	h.tonecardsPorts.Changed(ctx, rev)
-}
-
-func (h tonecardsHost) InternalSources(ctx context.Context) []string {
-	return h.tonecardsPorts.InternalSources(ctx)
-}
-
-func (h tonecardsHost) OwnerDays(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int {
-	return h.tonecardsPorts.OwnerDays(ctx, sources, chat, shape)
+func (h tonecardsChats) OwnerDays(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int {
+	return h.ownerDays(ctx, sources, chat, shape)
 }

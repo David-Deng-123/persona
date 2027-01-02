@@ -103,7 +103,7 @@ func (a Ask) WithConversationTitle(title string, found bool) (Ask, error) {
 // two bindings that could meet), tone_invalid, or tone_too_large when the owner's card could not show the whole change
 // (Summary longer than ToneSummaryMost in any language): nothing is ever cut from what the owner allows.
 func (c *Component) Plan(ctx context.Context, by string, p assistantwire.ToneProposal) (Ask, error) {
-	store := c.host.Store()
+	store := c.store()
 	if store == nil {
 		return Ask{}, errUnavailable()
 	}
@@ -277,7 +277,7 @@ func cardIDValid(id assistantwire.ToneCardID) bool {
 // it, and tells the Host. A card that already saved its change (a late Allow, a finish that failed) gets that revision
 // again, once.
 func (c *Component) Commit(ctx context.Context, ask Ask, approval assistantwire.ToneApprovalID) (assistantwire.ToneSet, error) {
-	store := c.host.Store()
+	store := c.store()
 	if store == nil {
 		return assistantwire.ToneSet{}, errUnavailable()
 	}
@@ -288,7 +288,7 @@ func (c *Component) Commit(ctx context.Context, ask Ask, approval assistantwire.
 		return assistantwire.ToneSet{}, err
 	}
 	next := ask.next
-	next.At = c.host.Now()
+	next.At = c.now()
 	saved, err := store.Save(ctx, ask.base.Revision, next, ask.by, ask.reason, approval)
 	if errors.Is(err, tonecardstore.ErrStale) {
 		if rev, ok := c.Applied(ctx, approval); ok { // saved before, its card not finished: it stays saved, once
@@ -300,16 +300,16 @@ func (c *Component) Commit(ctx context.Context, ask Ask, approval assistantwire.
 		return assistantwire.ToneSet{}, err
 	}
 	c.mu.Lock()
-	c.keep(saved, c.host.Now())
+	c.keep(saved, c.now())
 	c.mu.Unlock()
-	c.host.Changed(ctx, saved.Revision)
+	c.changed(ctx, saved.Revision)
 	return saved, nil
 }
 
 // Applied is the revision the owner's confirmation card approval saved, false when it saved none: matched by the card,
 // never by content, so a declined proposal never reads as applied because the same change was saved another way.
 func (c *Component) Applied(ctx context.Context, approval assistantwire.ToneApprovalID) (assistantwire.ToneRevision, bool) {
-	store := c.host.Store()
+	store := c.store()
 	if store == nil || approval == "" {
 		return 0, false
 	}

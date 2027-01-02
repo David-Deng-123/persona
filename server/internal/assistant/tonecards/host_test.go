@@ -80,7 +80,7 @@ func (m *memSets) CardVersion(_ context.Context, id assistantwire.ToneCardID) (v
 	return v, nil
 }
 
-// fakeHost is the component's Host in its tests: a store, a clock the test moves, the owner's card kept in a list.
+// fakeHost holds test collaborators for tonecards.Component: a store, a movable clock, voice metadata, and proposal records.
 type fakeHost struct {
 	mu      sync.Mutex
 	store   tonecards.Sets
@@ -93,6 +93,18 @@ type fakeHost struct {
 
 func newHost(store tonecards.Sets) *fakeHost {
 	return &fakeHost{store: store, now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), lang: assistantwire.ToneLangEN}
+}
+
+func newComponent(h *fakeHost, opts ...tonecards.Option) *tonecards.Component {
+	all := make([]tonecards.Option, 0, 4+len(opts))
+	all = append(all,
+		tonecards.WithStore(h.Store),
+		tonecards.WithClock(h.Now),
+		tonecards.WithVoice(h.Owner, h.AssistantName, h.Lang),
+		tonecards.WithProposals(h.AskOwner, h.Proposal, h.Changed),
+	)
+	all = append(all, opts...)
+	return tonecards.New(h, all...)
 }
 
 func (h *fakeHost) Store() tonecards.Sets { return h.store }

@@ -394,18 +394,12 @@ func TestMentionChannelMainTurnCarriesOriginContextAndPublicCaution(t *testing.T
 	}
 }
 
-// mentionTones is a tone cards Host and store over one set, the owner's card and an outward one for
+// mentionTones is a tone cards store over one set, the owner's card and an outward one for
 // public_professional: only what resolving a place reads.
 type mentionTones struct {
-	tonecards.Host
 	tonecards.Sets
 }
 
-func (h mentionTones) Store() tonecards.Sets                       { return h }
-func (h mentionTones) Now() time.Time                              { return time.Now() }
-func (h mentionTones) Owner(context.Context) string                { return "" }
-func (h mentionTones) AssistantName(context.Context) string        { return "" }
-func (h mentionTones) Lang(context.Context) assistantwire.ToneLang { return assistantwire.ToneLangEN }
 func (h mentionTones) Current(context.Context) (assistantwire.ToneSet, error) {
 	return assistantwire.ToneSet{Revision: 1, Cards: []assistantwire.ToneCard{
 		{ID: "tc_00000000000000c1", Version: 1, Name: "mine", Rules: "OWNER-TONE", Source: assistantwire.ToneCardSourceHandWritten},
@@ -425,7 +419,7 @@ func TestMentionChannelTurnCarriesItsToneCard(t *testing.T) {
 		if err := s.updateChannel(ctx, v, nil, &channel.Target{Kind: channel.TargetMain}, nil); err != nil {
 			t.Fatal(err)
 		}
-		s.rulebooksComponent.tone.Store(tonecards.New(mentionTones{}))
+		s.rulebooksComponent.tone.Store(tonecards.New(nil, tonecards.WithStore(func() tonecards.Sets { return mentionTones{} })))
 		m := channel.Message{ID: "om_1", Text: "What changed?", Owner: &owner, ChatKind: channel.ChatKindDirect, ChatID: "oc_1"}
 		if err := s.channelForward(ctx, "examplechat", m); err != nil {
 			t.Fatal(err)

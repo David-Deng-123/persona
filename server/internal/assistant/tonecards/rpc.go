@@ -48,7 +48,7 @@ func (c *Component) Request(ctx context.Context, method string, params json.RawM
 		if err != nil {
 			return nil, true, err
 		}
-		id, err := c.host.AskOwner(ctx, ask)
+		id, err := c.askOwner(ctx, ask)
 		if err != nil {
 			return nil, true, err
 		}
@@ -61,7 +61,7 @@ func (c *Component) Request(ctx context.Context, method string, params json.RawM
 		if q.Approval == "" {
 			return nil, true, &rpc.Error{Code: bus.CodeInvalidParams, Message: method + ": approval_id is required"}
 		}
-		status, err := c.host.Proposal(ctx, q.Approval)
+		status, err := c.proposal(ctx, q.Approval)
 		return status, true, err
 	}
 	return nil, false, nil

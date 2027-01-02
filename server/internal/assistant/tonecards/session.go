@@ -165,9 +165,9 @@ func (c *Component) pushBlock(ctx context.Context, place assistantwire.TonePlace
 	}
 	lang := place.Lang
 	if !lang.Valid() {
-		lang = c.host.Lang(ctx)
+		lang = c.lang(ctx)
 	}
-	return prompts.RenderToneCard(prompts.ToneCard{Lang: string(lang), Assistant: push.AssistantName, Owner: c.host.Owner(ctx),
+	return prompts.RenderToneCard(prompts.ToneCard{Lang: string(lang), Assistant: push.AssistantName, Owner: c.owner(ctx),
 		Name: push.Card.Name, Rules: push.Card.Rules, Examples: examplesIn(*push.Card, lang), PushOnly: true})
 }
 

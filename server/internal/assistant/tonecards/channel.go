@@ -42,8 +42,8 @@ func (c *Component) MentionBlock(ctx context.Context, public bool, channelID, ch
 		place.Conversation = assistantwire.ToneConversation(ref)
 	}
 	place = c.reached(ctx, place)
-	if c.couldBeFamiliar(place) && id != "" {
-		place.Signals.OwnerDays = c.chats.OwnerDays(ctx, chatSources(channelID, ch), id, place.Signals.Chat)
+	if chats := c.chatsPort(); chats != nil && c.couldBeFamiliar(place) && id != "" {
+		place.Signals.OwnerDays = chats.OwnerDays(ctx, chatSources(channelID, ch), id, place.Signals.Chat)
 	}
 	res := c.Resolve(ctx, place)
 	return res.Block, outboundvoice.ToneCardOf(res)
@@ -65,5 +65,5 @@ func chatSources(id string, ch assistantwire.ToneChannel) []string {
 func (c *Component) couldBeFamiliar(place assistantwire.TonePlace) bool {
 	all := 30
 	place.Signals.OwnerDays = &all
-	return c.chats != nil && tonecardadapt.Setting(place.Signals) == assistantwire.ToneSettingFamiliar
+	return c.chatsPort() != nil && tonecardadapt.Setting(place.Signals) == assistantwire.ToneSettingFamiliar
 }

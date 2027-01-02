@@ -85,7 +85,7 @@ var (
 func TestNoCardsResolvesNone(t *testing.T) {
 	h := newHost(&memSets{})
 	h.name = "Juniper"
-	c := tonecards.New(h)
+	c := newComponent(h)
 	for _, place := range []assistantwire.TonePlace{ownerPlace, familiarPlace, bigGroupPlace, agentPlace} {
 		res := c.Resolve(t.Context(), place)
 		if res.Level != assistantwire.ToneLevelNone || res.Card != nil || res.Block != "" {
@@ -99,7 +99,7 @@ func TestNoCardsResolvesNone(t *testing.T) {
 		t.Fatal("an empty store has cards or a revision")
 	}
 	// Without a database nothing resolves and nothing saves.
-	bare := tonecards.New(newHost(nil))
+	bare := newComponent(newHost(nil))
 	if res := bare.Resolve(t.Context(), ownerPlace); res.Level != assistantwire.ToneLevelNone {
 		t.Fatalf("Resolve without a store = %+v", res)
 	}
@@ -113,7 +113,7 @@ func TestNoCardsResolvesNone(t *testing.T) {
 // professional settings, and no card for Agents.
 func TestFirstSaveMakesTheDefaultBindings(t *testing.T) {
 	h := newHost(&memSets{})
-	c := tonecards.New(h)
+	c := newComponent(h)
 	set := commit(t, c, "persona.example", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft(), formalDraft()}})
 	if set.Revision != 1 || len(set.Bindings) == 0 {
 		t.Fatalf("first save = %+v, want revision 1 with default bindings", set)
@@ -167,7 +167,7 @@ func TestFirstSaveMakesTheDefaultBindings(t *testing.T) {
 func TestResolveRendersTheBlockInTheLanguage(t *testing.T) {
 	h := newHost(&memSets{})
 	h.name = "Juniper"
-	c := tonecards.New(h)
+	c := newComponent(h)
 	draft := ownerDraft()
 	draft.Examples = append(draft.Examples, assistantwire.ToneExample{Lang: assistantwire.ToneLangJA, Text: "完了。残りは二つ。"})
 	commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{draft}})
@@ -187,7 +187,7 @@ func TestResolveRendersTheBlockInTheLanguage(t *testing.T) {
 // A changed card takes its next version, an unchanged one keeps its version, and a proposal that changes nothing is
 // refused.
 func TestVersionsFollowContent(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	set := commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft()}})
 	owner, casual := cardNamed(t, set, "Briefly"), cardNamed(t, set, "my tone – casual")
 	changed := ownerDraft()
@@ -213,7 +213,7 @@ func TestVersionsFollowContent(t *testing.T) {
 
 // Retiring a card removes it and, when the proposal keeps the bindings, the bindings that named it.
 func TestRetireDropsItsBindings(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	set := commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft()}})
 	casual := cardNamed(t, set, "my tone – casual")
 	set = commit(t, c, "", assistantwire.ToneProposal{Base: 1, Retire: []assistantwire.ToneCardID{casual.ID}})
@@ -233,7 +233,7 @@ func TestRetireDropsItsBindings(t *testing.T) {
 // A rollback makes a new revision equal to the earlier one; versions never go back: a card whose content differs from
 // now takes the version after its last one, retired cards included, and one whose content is unchanged keeps its own.
 func TestRollbackMakesANewRevision(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	set := commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft()}})
 	owner, casual := cardNamed(t, set, "Briefly"), cardNamed(t, set, "my tone – casual")
 	changed := casualDraft()
@@ -265,7 +265,7 @@ func TestRollbackMakesANewRevision(t *testing.T) {
 // A proposal on a stale base, and a planned change someone else saved before, are tone_conflict; so are two
 // bindings at one level that could match one place.
 func TestStaleBaseAndConflictsAreRefused(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	first, err := c.Plan(t.Context(), "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +305,7 @@ func TestCommitRefreshesTheCache(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &memSets{}
 		h := newHost(store)
-		c := tonecards.New(h)
+		c := newComponent(h)
 		set := commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 		if res := c.Resolve(t.Context(), ownerPlace); res.Card == nil || res.Card.Version != 1 {
 			t.Fatalf("after the first commit: %+v", res)
@@ -317,7 +317,7 @@ func TestCommitRefreshesTheCache(t *testing.T) {
 			t.Fatalf("right after the second commit: %+v", res)
 		}
 		// Another process saves revision 3 straight into the store.
-		other := tonecards.New(newHost(store))
+		other := newComponent(newHost(store))
 		changed.Rules = "Bullet points."
 		commit(t, other, "", assistantwire.ToneProposal{Base: 2, Cards: []assistantwire.ToneCardDraft{changed}})
 		if res := c.Resolve(t.Context(), ownerPlace); res.Card.Version != 2 {
@@ -360,7 +360,7 @@ func TestTheNextResolutionAfterACommitIsTheNewSet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		held := &heldSets{memSets: &memSets{}}
 		h := newHost(held)
-		c := tonecards.New(h)
+		c := newComponent(h)
 		set := commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 		release := make(chan struct{})
 		held.release = release
@@ -405,10 +405,10 @@ func (b *blockingSets) Current(ctx context.Context) (assistantwire.ToneSet, erro
 func TestASlowStoreNeverHoldsUpAResolution(t *testing.T) {
 	mem := &memSets{}
 	h := newHost(mem)
-	commit(t, tonecards.New(h), "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
+	commit(t, newComponent(h), "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 	slow := &blockingSets{memSets: mem, release: make(chan struct{}), reads: make(chan struct{}, 8)}
 	sh := newHost(slow)
-	c := tonecards.New(sh)
+	c := newComponent(sh)
 	close(slow.release) // the first read after a start is waited for
 	if res := c.Resolve(t.Context(), ownerPlace); res.Card == nil {
 		t.Fatalf("the first read: %+v", res)
@@ -439,7 +439,7 @@ func TestASlowStoreNeverHoldsUpAResolution(t *testing.T) {
 // reaches what is written as the owner.
 func TestSummaryAndOutward(t *testing.T) {
 	h := newHost(&memSets{})
-	c := tonecards.New(h)
+	c := newComponent(h)
 	ask, err := c.Plan(t.Context(), "persona.example", assistantwire.ToneProposal{Reason: "Learned from your chats.",
 		Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft(), formalDraft()}})
 	if err != nil {
@@ -487,7 +487,7 @@ func TestSummaryAndOutward(t *testing.T) {
 // example in every language, the voice, and every binding however many change; a change the card could not show in
 // full is refused, never cut.
 func TestTheCardShowsEverythingItCommits(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	long := strings.Repeat("Keep it short. ", 20) // 300 runes
 	draft := func(tail string) assistantwire.ToneCardDraft {
 		d := ownerDraft()
@@ -550,7 +550,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // The card's first line is the server's outline of the change, never the proposer's words: a list row that shows a
 // few lines shows what changes. The proposer's reason comes after it, as its own statement, in every language.
 func TestTheCardOpensWithTheServersOutline(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft(), casualDraft()}})
 	set, _ := c.Current(t.Context(), 0)
 	changed := ownerDraft()
@@ -583,7 +583,7 @@ func TestTheCardOpensWithTheServersOutline(t *testing.T) {
 // An Ask that went through JSON (a card persisted across a restart) commits what it showed, and keeps only the set it
 // saves and the revision it was planned on, not the base set.
 func TestAskSurvivesJSON(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 	ask, err := c.Plan(t.Context(), "persona.example", assistantwire.ToneProposal{Base: 1, Conversation: "lark:oc_example", Cards: []assistantwire.ToneCardDraft{casualDraft()}})
 	if err != nil {
@@ -619,7 +619,7 @@ func TestAskSurvivesJSON(t *testing.T) {
 // A proposal is applied only by its own card: a declined one never reads as applied when the same change is saved
 // through another card.
 func TestAppliedIsMatchedByTheCard(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	ask, err := c.Plan(t.Context(), "persona.example", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{ownerDraft()}})
 	if err != nil {
 		t.Fatal(err)
@@ -638,7 +638,7 @@ func TestAppliedIsMatchedByTheCard(t *testing.T) {
 // The style.* calls decode strictly, propose through the owner's card, and leave every other method alone.
 func TestRequest(t *testing.T) {
 	h := newHost(&memSets{})
-	c := tonecards.New(h)
+	c := newComponent(h)
 	ctx := assistantwire.WithToneCaller(context.Background(), "persona.example")
 	call := func(method, params string) (any, bool, error) {
 		return c.Request(ctx, method, json.RawMessage(params))
@@ -691,7 +691,7 @@ func TestRequest(t *testing.T) {
 // GET /api/v1/style/resolve reads the place and its signals from the query and answers the resolution, with the
 // derived setting; a parameter it does not know is a 400 tone_invalid.
 func TestServeResolve(t *testing.T) {
-	c := tonecards.New(newHost(&memSets{}))
+	c := newComponent(newHost(&memSets{}))
 	commit(t, c, "", assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{casualDraft(), formalDraft()}})
 	get := func(query string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -733,7 +733,7 @@ func TestServeResolve(t *testing.T) {
 // extensions and the owner's own device are not held back.
 func TestADeclineHoldsTheExtensionBack(t *testing.T) {
 	h := newHost(&memSets{})
-	c := tonecards.New(h)
+	c := newComponent(h)
 	propose := func(by string) error {
 		ctx := assistantwire.WithToneCaller(context.Background(), by)
 		_, _, err := c.Request(ctx, assistantwire.MethodStylePropose, json.RawMessage(`{"base":0,"cards":[{"name":"Briefly","rules":"Short.","source":"hand_written"}]}`))

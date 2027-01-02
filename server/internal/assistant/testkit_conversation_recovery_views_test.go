@@ -1482,19 +1482,13 @@ func elapse(d time.Duration) {
 	synctest.Wait()
 }
 
-// toneTestHost is a tone cards Host and store over one fixed set, for the tone card tests: only what resolving a place
+// toneTestHost is a tone cards store over one fixed set, for the tone card tests: only what resolving a place
 // reads.
 type toneTestHost struct {
-	tonecards.Host
 	tonecards.Sets
 	set assistantwire.ToneSet
 }
 
-func (h toneTestHost) Store() tonecards.Sets                                  { return h }
-func (h toneTestHost) Now() time.Time                                         { return time.Now() }
-func (h toneTestHost) Owner(context.Context) string                           { return "" }
-func (h toneTestHost) AssistantName(context.Context) string                   { return "" }
-func (h toneTestHost) Lang(context.Context) assistantwire.ToneLang            { return assistantwire.ToneLangEN }
 func (h toneTestHost) Current(context.Context) (assistantwire.ToneSet, error) { return h.set, nil }
 
 // The sentinel cards: one bound to the owner audience, one to the public professional setting (and more bindings).
@@ -1504,10 +1498,11 @@ func storeToneSentinels(s *Service, more ...assistantwire.ToneBinding) {
 	card := func(id, rules string) assistantwire.ToneCard {
 		return assistantwire.ToneCard{ID: assistantwire.ToneCardID(id), Version: 1, Name: id, Rules: rules, Source: assistantwire.ToneCardSourceHandWritten}
 	}
-	s.rulebooksComponent.tone.Store(tonecards.New(toneTestHost{set: assistantwire.ToneSet{Revision: 1,
+	store := toneTestHost{set: assistantwire.ToneSet{Revision: 1,
 		Cards: []assistantwire.ToneCard{card("tc_00000000000000b1", ownerSentinel), card("tc_00000000000000b2", outwardSentinel)},
 		Bindings: append([]assistantwire.ToneBinding{{Audience: assistantwire.ToneAudienceOwner, Card: "tc_00000000000000b1"},
-			{Setting: assistantwire.ToneSettingPublicProfessional, Card: "tc_00000000000000b2"}}, more...)}}))
+			{Setting: assistantwire.ToneSettingPublicProfessional, Card: "tc_00000000000000b2"}}, more...)}}
+	s.rulebooksComponent.tone.Store(tonecards.New(nil, tonecards.WithStore(func() tonecards.Sets { return store })))
 	s.ownerstyle().SetTone(s.tonecards().Resolve) // the owner style chain resolves with these, made before or after
 }
 

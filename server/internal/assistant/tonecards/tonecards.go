@@ -2,7 +2,7 @@
 // cards and bindings in memory (rebuilt from Postgres after a restart), resolves the card that speaks at a place and
 // renders it inside the core guardrail, plans a proposed change into the owner's confirmation card and commits it once
 // the owner allows it, and answers the extensions' style.* calls. It reaches the rest of the assistant only through
-// its Host; the root reaches it only through its exported methods.
+// its Host and explicit construction-time collaborator options; the root reaches it only through its exported methods.
 //
 //persona:layer application
 package tonecards
@@ -23,26 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// Host is what the component takes from the rest of the assistant. kernel/assembly/rulebooks.go implements it.
-type Host interface {
-	// Store is where the sets are kept (a tonecardstore.Store); nil before the assistant has a database, when every
-	// place resolves to no card and nothing can be saved.
-	Store() Sets
-	Now() time.Time
-	// Owner is the owner's name as prompts call them; "" is the word for "the user".
-	Owner(ctx context.Context) string
-	// AssistantName is the name the owner gave the assistant; "" is the default name.
-	AssistantName(ctx context.Context) string
-	// Lang is the owner's language (en, zh-Hans or ja).
-	Lang(ctx context.Context) assistantwire.ToneLang
-	// AskOwner puts ask on the owner's phone as a confirmation card and returns its id; allowing it calls Commit.
-	AskOwner(ctx context.Context, ask Ask) (assistantwire.ToneApprovalID, error)
-	// Proposal is where the confirmation card id stands.
-	Proposal(ctx context.Context, id assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error)
-	// Changed is told the revision a commit made, after the cache holds it.
-	Changed(ctx context.Context, rev assistantwire.ToneRevision)
-}
 
 // Chats is what the component reads of the chat a place is in, beyond what the caller says (SetChats): the sources the
 // owner marked internal and how often the owner writes in a chat. kernel/assembly/rulebooks.go implements it; without
@@ -82,10 +62,19 @@ const (
 	declineBackoff = time.Hour
 )
 
-// Component is the tone cards component. Its zero value is not usable; New makes one.
+// Component is the tone cards component. Its zero value is fail-closed; New wires its collaborators.
 type Component struct {
 	host  Host
-	chats Chats // nil: none (SetChats)
+	chats Chats // nil: none (SetChats / WithChats)
+
+	storeFn         func() Sets
+	nowFn           func() time.Time
+	ownerFn         func(context.Context) string
+	assistantNameFn func(context.Context) string
+	langFn          func(context.Context) assistantwire.ToneLang
+	askOwnerFn      func(context.Context, Ask) (assistantwire.ToneApprovalID, error)
+	proposalFn      func(context.Context, assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error)
+	changedFn       func(context.Context, assistantwire.ToneRevision)
 
 	mu       sync.Mutex
 	set      assistantwire.ToneSet
@@ -99,12 +88,18 @@ type Component struct {
 	ticks    uint64               // the notes taken in spoken, which orders them
 }
 
-func New(h Host) *Component { return &Component{host: h, bindings: tonecard.NewBindings()} }
-
-// SetChats gives the component what it reads of a place's chat (Chats). It returns c, so the root sets it where it
-// makes the component.
-func (c *Component) SetChats(chats Chats) *Component {
-	c.chats = chats
+// New constructs a tone cards Component on h with optional construction-time collaborators.
+// Omitted or nil collaborators fail closed safely.
+func New(h Host, opts ...Option) *Component {
+	if isNilValue(h) {
+		h = nil
+	}
+	c := &Component{host: h, bindings: tonecard.NewBindings()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
 	return c
 }
 
@@ -113,14 +108,17 @@ func (c *Component) SetChats(chats Chats) *Component {
 // logged. Only the first read after a start is waited for (at most loadWait), so the first message after a restart
 // does not speak without the owner's card; while it fails, nothing waits again and the empty set answers.
 func (c *Component) current(ctx context.Context) (assistantwire.ToneSet, tonecard.Bindings) {
+	if c == nil {
+		return assistantwire.ToneSet{}, tonecard.NewBindings()
+	}
 	c.mu.Lock()
-	now := c.host.Now()
+	now := c.now()
 	if c.loaded && now.Sub(c.loadedAt) < cacheFresh {
 		defer c.mu.Unlock()
 		return c.set, c.bindings
 	}
 	first := !c.loaded && c.failedAt.IsZero()
-	if store := c.host.Store(); store != nil && c.loading == nil && (c.failedAt.IsZero() || now.Sub(c.failedAt) >= loadRetry) {
+	if store := c.store(); store != nil && c.loading == nil && (c.failedAt.IsZero() || now.Sub(c.failedAt) >= loadRetry) {
 		c.loading = make(chan struct{})
 		go c.load(context.WithoutCancel(ctx), store, c.loading)
 	}
@@ -145,11 +143,11 @@ func (c *Component) load(ctx context.Context, store Sets, done chan struct{}) {
 	defer close(done)
 	c.loading = nil
 	if err != nil {
-		c.failedAt = c.host.Now()
+		c.failedAt = c.now()
 		log.Printf("tone cards: read the current set: %v", err)
 		return
 	}
-	c.keep(set, c.host.Now())
+	c.keep(set, c.now())
 }
 
 // keep caches set and its bindings unless a newer revision is cached already. The caller holds c.mu.
@@ -174,19 +172,19 @@ func (c *Component) Resolve(ctx context.Context, place assistantwire.TonePlace) 
 	set, bindings := c.current(ctx)
 	place = c.reached(ctx, place)
 	res := tonecardadapt.ResolveIn(set, bindings, place)
-	res.AssistantName = c.host.AssistantName(ctx)
+	res.AssistantName = c.assistantName(ctx)
 	if res.Card == nil {
 		return res
 	}
 	lang := place.Lang
 	if !lang.Valid() {
-		lang = c.host.Lang(ctx)
+		lang = c.lang(ctx)
 	}
 	card := prompts.ToneCard{
 		Lang:      string(lang),
 		AsOwner:   res.Speaker == assistantwire.ToneSpeakerAsOwner,
 		Assistant: res.AssistantName,
-		Owner:     c.host.Owner(ctx),
+		Owner:     c.owner(ctx),
 		Name:      res.Card.Name,
 		Rules:     res.Card.Rules,
 		Examples:  examplesIn(*res.Card, lang),
@@ -207,7 +205,7 @@ func (c *Component) Resolve(ctx context.Context, place assistantwire.TonePlace) 
 // Declined notes that the owner declined a proposal from extension by: its next proposal within declineBackoff is
 // refused with tone_busy. The owner's own device ("") is never held back. It is kept in memory: a restart forgets it.
 func (c *Component) Declined(by string) {
-	if by == "" {
+	if c == nil || by == "" {
 		return
 	}
 	c.mu.Lock()
@@ -215,14 +213,17 @@ func (c *Component) Declined(by string) {
 	if c.declined == nil {
 		c.declined = map[string]time.Time{}
 	}
-	c.declined[by] = c.host.Now()
+	c.declined[by] = c.now()
 }
 
 // heldBack is the tone_busy refusal of a proposal from by while the owner's last decline of one is recent, else nil.
 func (c *Component) heldBack(by string) error {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if at, ok := c.declined[by]; ok && by != "" && c.host.Now().Sub(at) < declineBackoff {
+	if at, ok := c.declined[by]; ok && by != "" && c.now().Sub(at) < declineBackoff {
 		return &rpc.Error{Code: assistantwire.CodeToneBusy, Message: "the owner declined a tone card proposal from " + by +
 			" a short while ago; propose again later"}
 	}
@@ -260,7 +261,7 @@ func coversPush(set assistantwire.ToneSet, bindings tonecard.Bindings, place ass
 func (c *Component) ProposalStatus(ctx context.Context, id assistantwire.ToneApprovalID, status string, expires time.Time) assistantwire.ToneProposalStatus {
 	out := assistantwire.ToneProposalStatus{Approval: id, State: assistantwire.ToneProposalDeclined}
 	rev, applied := c.Applied(ctx, id)
-	switch late := !c.host.Now().Before(expires); {
+	switch late := !c.now().Before(expires); {
 	case applied:
 		out.State, out.Revision = assistantwire.ToneProposalApplied, rev
 	case status == "pending" && !late:
@@ -287,7 +288,7 @@ func (c *Component) Revision(ctx context.Context) assistantwire.ToneRevision {
 
 // Current is revision rev, or the current one (read afresh) when rev is 0.
 func (c *Component) Current(ctx context.Context, rev assistantwire.ToneRevision) (assistantwire.ToneSet, error) {
-	store := c.host.Store()
+	store := c.store()
 	switch {
 	case store == nil:
 		return assistantwire.ToneSet{}, errUnavailable()
@@ -305,7 +306,7 @@ func (c *Component) Current(ctx context.Context, rev assistantwire.ToneRevision)
 		return assistantwire.ToneSet{}, err
 	}
 	c.mu.Lock()
-	c.keep(set, c.host.Now())
+	c.keep(set, c.now())
 	c.mu.Unlock()
 	return set, nil
 }
