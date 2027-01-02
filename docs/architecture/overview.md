@@ -93,8 +93,6 @@ runtime budget enforcing every notification.
                  +-- needs_user -> owner decision on a card
                  +-- parked ----> external condition / person / date
                  +-- cancelled -> end task without claiming success
-                 +-- findings --> review investigation findings;
-                 |                not task acceptance
 ```
 
 | Stage | Source |
@@ -105,15 +103,12 @@ runtime budget enforcing every notification.
 | Supervision / review | [`assistant/supervise.go`](../../server/internal/assistant/supervise.go), [`assistant/supervise_accept_guard.go`](../../server/internal/assistant/supervise_accept_guard.go) |
 | Personal acceptance / closeout | [`assistant/acceptance_supervisor.go`](../../server/internal/assistant/acceptance_supervisor.go), [`assistant/task_result_reporting.go`](../../server/internal/assistant/task_result_reporting.go) |
 
-The six labels are accepted `task_review` verdicts. `findings` records/reviews
-investigation findings and does not itself accept or close the task. `accepted`
-still requires current evidence, delivery/decision checks and any personal
+The labels above are accepted `task_review` verdicts. `accepted` still requires current evidence, delivery/decision checks and any personal
 `user_check`; that check is not limited to visual work. Only the authorized
 supervisor may review. Rework, external waits and cancellation have their own
 policy rather than counting as completed work.
 
-Additional sources: [`supervise_review.go`](../../server/internal/assistant/supervise_review.go),
-[`investigation_findings.go`](../../server/internal/assistant/investigation_findings.go)
+Additional sources: [`supervise_review.go`](../../server/internal/assistant/supervise_review.go)
 and [task workflow](../assistant/unified-entry.md).
 
 ## 3. Authority: owner policy, scoped supervision, execution
@@ -141,7 +136,7 @@ and [task workflow](../assistant/unified-entry.md).
 
 | Role | Source |
 | --- | --- |
-| Engine interaction adapter | [`node/hooks.go`](../../server/internal/node/hooks.go), [`node/assistant_codex.go`](../../server/internal/node/assistant_codex.go), [`node/runtimehost.go`](../../server/internal/node/runtimehost.go) |
+| Engine interaction adapter | [`node/hooks/dispatch.go`](../../server/internal/node/hooks/dispatch.go), [`node/assistant_codex.go`](../../server/internal/node/assistant_codex.go), [`node/runtimehost.go`](../../server/internal/node/runtimehost.go) |
 | Owning service / gate | [`assistant/`](../../server/internal/assistant/), [`node/larkgate/gate_proxy.go`](../../server/internal/node/larkgate/gate_proxy.go) |
 | Client decision routing | [`hub/`](../../server/internal/hub/), [interaction protocol](../protocol/protocol.md) |
 
@@ -241,7 +236,7 @@ section below.
 | Connector | An external source supplies status, read tools, incoming content or separately gated actions. A hidden tool is not thereby unauthorized; exposure and authorization are separate checks. | [connectors](../extensions/connectors.md), [connector protocol](../protocol/connector-protocol.md), [`connector/registry.go`](../../server/internal/connector/registry.go) |
 | Channel | A messaging surface delivers user input and receives output through the owning conversation and service policies. It is not another authoritative task store. | [channels](../extensions/channels.md) and [extension contracts](../extensions/extensions.md) |
 | Agent runtime | A driver owns terminal-free sessions and their content, declares supported controls and can opt into Assistant with the required policy isolation. | [runtimes](../integrations/runtimes.md), [`runtime-sdk`](../../integrations/runtime-sdk/), [`node/assistant_runtime.go`](../../server/internal/node/assistant_runtime.go) |
-| Claude hooks / MCP | A started Agent reports lifecycle or asks for a decision; its scoped MCP tools route to Persona capabilities. It does not gain every extension or another session's authority. | [Claude integration](../integrations/claude-integration.md), [`node/hooks.go`](../../server/internal/node/hooks.go), [`mcpserver`](../../server/internal/mcpserver/mcpserver.go) |
+| Claude hooks / MCP | A started Agent reports lifecycle or asks for a decision; its scoped MCP tools route to Persona capabilities. It does not gain every extension or another session's authority. | [Claude integration](../integrations/claude-integration.md), [`node/hooks/dispatch.go`](../../server/internal/node/hooks/dispatch.go), [`mcpserver`](../../server/internal/mcpserver/mcpserver.go) |
 
 Connectors are manifest-driven sources with read tools and gated actions, not
 just Inbox readers. Channels feed the shared Assistant conversation pipeline
@@ -289,7 +284,7 @@ hosting paths; herdr is neither the Agent brain nor the control plane.
 | --- | --- | --- |
 | hub | Client API, pairing and authentication, connections, routing, fan-out and push delivery. It forwards manager-owned business requests. | [`server/internal/hub/`](../../server/internal/hub/) |
 | node | Access to one computer's processes, engines, Agent sessions and local resources. The manager reaches it through the node client. | [`server/internal/node/`](../../server/internal/node/), [`server/internal/nodeclient/`](../../server/internal/nodeclient/) |
-| hook | Short-lived Claude Code hook adapter: report turn signals or wait for a structured decision. | [`server/internal/node/hooks.go`](../../server/internal/node/hooks.go) and the command entry point |
+| hook | Short-lived Claude Code hook adapter: report turn signals or wait for a structured decision. | [`server/internal/node/hooks/dispatch.go`](../../server/internal/node/hooks/dispatch.go) and the command entry point |
 | mcp | Expose scoped Persona tools over MCP; route a call to its owning service or device. | [`server/internal/mcpserver/`](../../server/internal/mcpserver/) |
 
 ### One machine, multiple sessions
@@ -473,7 +468,7 @@ a disconnect or finished turn does not authorize deletion.
 | Phone / other client | [`apple/`](../../apple/), [`web/`](../../web/); other clients use the same hub boundary |
 | Hub | [`hub/session_routes.go`](../../server/internal/hub/session_routes.go) |
 | Manager | [`assistant/service.go`](../../server/internal/assistant/service.go) |
-| Node / engine adapter | [`node/assistant.go`](../../server/internal/node/assistant.go), [`node/assistant_codex.go`](../../server/internal/node/assistant_codex.go), [`node/hooks.go`](../../server/internal/node/hooks.go) |
+| Node / engine adapter | [`node/assistant.go`](../../server/internal/node/assistant.go), [`node/assistant_codex.go`](../../server/internal/node/assistant_codex.go), [`node/hooks/dispatch.go`](../../server/internal/node/hooks/dispatch.go) |
 
 Receipt, node delivery and execution are distinct. Tool calls in this drawing
 are Persona-managed calls; the engine cannot grant authority. The service/gate
@@ -598,7 +593,7 @@ that every integration has the same limitations.
    app-server requests, runtime interactions and terminal fallback do not offer
    identical coverage. A question may remain in a local interface; an interrupt
    request is not a settled stop. Missing capabilities must stay explicit.
-   Sources: [`node/hooks.go`](../../server/internal/node/hooks.go),
+   Sources: [`node/hooks/dispatch.go`](../../server/internal/node/hooks/dispatch.go),
    [`node/assistant_codex.go`](../../server/internal/node/assistant_codex.go) and
    [Agent states](../protocol/agent-states.md).
 5. **A node is not a universal sandbox.** It starts Agents under the selected

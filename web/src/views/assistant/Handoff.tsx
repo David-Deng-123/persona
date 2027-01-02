@@ -12,7 +12,7 @@ import { inboxForwardFallback } from "../../lib/message-source";
 import type { ChatLine } from "../../lib/turns";
 import { cx } from "../../ui/atoms";
 import { rowLoading } from "../../ui/row-loading";
-import { isRoutineSupervisionRound } from "../chat/background-round-summary";
+import { isRoutineSupervisionRound } from "../chat/routine-supervision";
 import type { HandoffHoverData } from "./HandoffHoverCard";
 
 // The action and its strings load only for a task that has a report.
@@ -474,11 +474,11 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
         continue;
       }
     }
-    if (cur.kind === "feed" && isInboxAutoForward(cur.item) && isConfirmedInboxAutoForward(cur.item)) {
+    if (cur.kind === "feed" && isInboxAutoForward(cur.item) && isAutomatedBackgroundFeed(cur.item) && cur.item.timeline?.eligibility !== "locked_outside") {
       let j = i + 1;
       while (j < lines.length) {
         const next = lines[j]!;
-        if (next.kind === "feed" && isInboxAutoForward(next.item) && isConfirmedInboxAutoForward(next.item)) j++;
+        if (next.kind === "feed" && isInboxAutoForward(next.item) && isAutomatedBackgroundFeed(next.item) && next.item.timeline?.eligibility !== "locked_outside") j++;
         else break;
       }
       if (j - i >= 2) {
