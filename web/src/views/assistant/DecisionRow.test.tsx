@@ -1870,7 +1870,7 @@ it("collapses CriterionSummary by default in docked decisions while keeping deli
           state: "met",
           artifacts: [{ kind: "pr", url: "https://github.com/example/demo/pull/99", label: "PR #99" }],
         },
-        { criterion: "PR is ready", state: "open" },
+        { criterion: "PR is ready", state: "pending" },
       ],
       reviews: [{ at, verdict: "needs_user" }],
     },

@@ -7,6 +7,7 @@ import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import type { TodoDecisionOption } from "../../lib/todo-board-wire";
 import type { TodoExecutionPermission } from "../../lib/todo-view-wire";
+import type { Machine } from "../../lib/types";
 import { Button, Collapse, cx } from "../../ui/atoms";
 import { DisclosureChevron } from "../../ui/Disclosure";
 
@@ -54,7 +55,7 @@ export function executionPermissionSignature(offer: TodoExecutionPermission): st
   ]);
 }
 
-function executionTargetLabel(offer: TodoExecutionPermission, machine?: { name?: string }): string {
+function executionTargetLabel(offer: TodoExecutionPermission, machine?: Pick<Machine, "name" | "engines">): string {
   const runtime = offer.host ? (offer.host === "agy" ? agentName("agy") : engineName(offer.host, machine)) : "";
   return [machine?.name || offer.machine, runtime, offer.agent ? agentName(offer.agent) : undefined].filter(Boolean).join(" · ");
 }
@@ -158,7 +159,7 @@ export function useExecutionChoice(task: string, options: TodoDecisionOption[], 
       ...first,
       id: `${id}-execution-shared`,
       key: `${scope}-shared`,
-      leadsTo: undefined,
+      leadsTo: "",
       shared: true as const,
       indices,
       onChange: (value: string) => updateIndices(indices, value),
