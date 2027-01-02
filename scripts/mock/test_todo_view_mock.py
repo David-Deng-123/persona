@@ -57,12 +57,6 @@ _spec.loader.exec_module(wire)
 VALIDATOR = wire.ext.Validator({SCHEMA: DOC})
 
 
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 class Hub:
     """One mock hub on a free port with these MOCK_* variables (the caller's own left out)."""
 
