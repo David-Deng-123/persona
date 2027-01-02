@@ -101,21 +101,23 @@ class MockHub:
         return f"http://127.0.0.1:{self.port}{path}"
 
     def get(self, path):
-        # Every get() call is a read; a stalled runner can drop or reset one loopback connection, so retry a few
-        # times instead of failing the test on a single transient error.
+        # /api/v1/ GETs are read-only fixture reads and safe to replay. /mock/ control endpoints may mutate state
+        # (e.g. /mock/lark_churn starts another churn run), so a response lost after server-side processing must not
+        # trigger a second call (#53587 review).
         url = self.url(path)
+        attempts = GET_ATTEMPTS if path.startswith("/api/v1/") else 1
         last_error = None
-        for attempt in range(GET_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 with OPENER.open(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                     return json.load(response)
             except TRANSIENT_ERRORS as exc:
                 last_error = exc
                 _close_error(exc)
-                if attempt + 1 < GET_ATTEMPTS:
+                if attempt + 1 < attempts:
                     time.sleep(GET_RETRY_DELAY_SECONDS)
-        raise RuntimeError("mock hub request failed after %d attempts: %s: %s"
-                           % (GET_ATTEMPTS, path, last_error)) from last_error
+        raise RuntimeError("mock hub request failed after %d attempt(s): %s: %s"
+                           % (attempts, path, last_error)) from last_error
 
     def stop(self):
         # A loaded runner can take longer than the default five seconds to reap the hub after SIGTERM/SIGKILL;
@@ -431,6 +433,15 @@ class MockHubLoopbackTests(unittest.TestCase):
         self.assertEqual(self.statuses[0], 500)
         self.assertEqual(self.statuses[-1], 200)
         self.assertLessEqual(self.requests, GET_ATTEMPTS)
+
+    def test_mock_control_endpoints_are_not_retried(self):
+        # /mock/lark_churn mutates the fixture; replaying it after a lost response would add a second run.
+        server = self._start_server(fail_times=1)
+        hub = self._hub_with_port(server.server_address[1])
+        with patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}):
+            with self.assertRaises(RuntimeError):
+                hub.get("/mock/lark_churn?feed=f3&n=3&ms=50&new=1")
+        self.assertEqual(self.requests, 1)
 
 
 if __name__ == "__main__":
