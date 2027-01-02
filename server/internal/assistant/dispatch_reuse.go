@@ -137,16 +137,12 @@ func (s *Service) checkDispatchReuseAt(ctx context.Context, self, excludePlanID 
 }
 
 func (s *Service) sameRequestScopeDisjoint(ctx context.Context, task PlanTask, todo todobook.Todo, isHost func(string, string) bool) bool {
-	resolve := func(machine, dir string) (string, string) {
-		machine, dir = strings.TrimSpace(machine), strings.TrimSpace(dir)
+	resolve, cachedRepo := dispatchmatch.HomeScopeResolvers(func(machine string) (string, string, string) {
 		if m, ok := s.machineByName(ctx, machine); ok {
-			if m.ID != "" {
-				machine = m.ID
-			}
-			dir = proto.ExpandHome(dir, m.Home)
+			return m.ID, m.Home, m.HomeReal
 		}
-		return machine, dir
-	}
+		return "", "", ""
+	}, s.cachedTaskRepo)
 	sameMachine := func(a, b string) bool { return s.samePlanScopeMachine(ctx, a, b) }
 	targetOf := func(t PlanTask) dispatchmatch.ScopeTarget {
 		return dispatchmatch.BuildTaskScopeTarget(t.Machine, t.MachinePolicy == machineFlexible, taskRunDir(t), t.Cwd, t.Repo, t.scratchWorkspace(), resolve)
@@ -162,7 +158,7 @@ func (s *Service) sameRequestScopeDisjoint(ctx context.Context, task PlanTask, t
 		dispatchmatch.BuildTodoScopeTargets(len(todo.Agents), func(i int) (string, string, bool) {
 			a := todo.Agents[i]
 			return a.MachineID, a.Cwd, a.DismissedAt == nil && a.StartError == ""
-		}, planTarget, resolve, sameMachine), isHost, sameMachine, s.cachedTaskRepo)
+		}, planTarget, resolve, sameMachine), isHost, sameMachine, cachedRepo)
 }
 
 func (s *Service) activeScopeLocations(todo todobook.Todo) []dispatchmatch.Location {

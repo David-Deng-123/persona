@@ -182,6 +182,11 @@ func TestSameOwnerTurnReadonlyDisjointScopeAllowedAndOverlapBlocked(t *testing.T
 	h.devices = append(h.devices, assistant.Device{
 		ID: "box-b", Name: "Box B", Home: "/home/bob", Online: true, Reachable: true, ClaudeVersion: "2.1.0",
 	})
+	for i := range h.devices {
+		if h.devices[i].ID == "box" {
+			h.devices[i].HomeReal = "/data/example/home"
+		}
+	}
 	h.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/server/.persona/assistant"},
 	)
@@ -409,5 +414,60 @@ func TestSameOwnerTurnReadonlyDisjointScopeAllowedAndOverlapBlocked(t *testing.T
 	}
 	if got := h.cleanupStarts(); got != startsAfterAudit+1 {
 		t.Fatalf("same-repo refused bypass started extra Agent(s): %d vs %d", got, startsAfterAudit+1)
+	}
+
+	// 8. Linked-home alias (Home=/example/home, HomeReal=/data/example/home): a read-only to-do in
+	// /data/example/home/notes MUST block a writable task in /example/home/notes in the same turn.
+	h.setConvItems("conv1", proto.Item{
+		ID: "owner-turn-4", TS: time.Now().UTC(), Role: "user", Kind: proto.KindText,
+		Text: "Inspect notes on box",
+	})
+	const notesTitle = "Inspect notes directory"
+	if out, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+		"title":     notesTitle,
+		"goal":      "Read-only check of notes",
+		"role":      "worker",
+		"machine":   "box",
+		"cwd":       "/data/example/home/notes",
+		"workspace": "none",
+		"readonly":  true,
+		"why":       "box holds notes",
+		"prompt":    "Read notes without editing.",
+		"done_when": []string{"Notes read"},
+	}}}); err != nil {
+		t.Fatalf("linked-home read-only audit failed: %v (%s)", err, out)
+	}
+	var notesID string
+	waitWorkspaceCond(t, "linked-home audit to link its Agent", func() bool {
+		id, startErr, _, agents, _ := findTodoByTitle(t, s, notesTitle)
+		if startErr != "" {
+			t.Fatalf("linked-home audit failed to start: %s", startErr)
+		}
+		notesID = id
+		return id != "" && len(agents) > 0
+	})
+	startsAfterNotes := h.cleanupStarts()
+
+	if _, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+		"title":      "Edit notes via home alias",
+		"goal":       "Modify notes via /example/home/notes",
+		"role":       "worker",
+		"machine":    "box",
+		"cwd":        "/example/home/notes",
+		"workspace":  "none",
+		"permission": "bypassPermissions",
+		"readonly":   false,
+		"why":        "box holds notes",
+		"prompt":     "Edit notes.",
+		"done_when":  []string{"Notes edited"},
+		"distinct_from": []map[string]string{{
+			"todo_id": notesID,
+			"reason":  "Attempt linked-home alias bypass",
+		}},
+	}}}); err == nil || !strings.Contains(err.Error(), notesID) {
+		t.Fatalf("linked-home alias writable bypass must be refused naming %s, got %v", notesID, err)
+	}
+	if got := h.cleanupStarts(); got != startsAfterNotes {
+		t.Fatalf("linked-home alias refused bypass started extra Agent(s): %d vs %d", got, startsAfterNotes)
 	}
 }

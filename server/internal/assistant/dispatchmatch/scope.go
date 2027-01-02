@@ -231,6 +231,47 @@ func BuildTaskScopeTarget(machine string, flexible bool, runDir, cwd, repo strin
 	return NewScopeTarget(m, flexible, dir, altDir, resolvedRepo, scratch)
 }
 
+// HomeScopeResolvers returns a machine/directory normalizer and a cached-repo lookup that expand "~"
+// and fold linked-home aliases (HomeReal -> Home) via proto.HomeNamed so lexically distinct aliases of
+// the same directory or cached repository are compared under one canonical spelling.
+func HomeScopeResolvers(
+	machineInfo func(machine string) (id, home, homeReal string),
+	rawCachedRepo func(machine, dir string) string,
+) (resolve func(machine, dir string) (string, string), cachedRepo func(machine, dir string) string) {
+	resolve = func(machine, dir string) (string, string) {
+		machine, dir = strings.TrimSpace(machine), strings.TrimSpace(dir)
+		if id, home, homeReal := machineInfo(machine); id != "" || home != "" || homeReal != "" {
+			if id != "" {
+				machine = id
+			}
+			if dir != "" {
+				dir = proto.HomeNamed(proto.ExpandHome(dir, home), home, homeReal)
+			}
+		}
+		return machine, dir
+	}
+	cachedRepo = func(machine, dir string) string {
+		if rawCachedRepo == nil || strings.TrimSpace(dir) == "" {
+			return ""
+		}
+		m, normDir := resolve(machine, dir)
+		repo := rawCachedRepo(m, normDir)
+		if repo == "" {
+			if _, home, homeReal := machineInfo(m); home != "" && homeReal != "" {
+				if alt := proto.HomeNamed(normDir, homeReal, home); alt != normDir {
+					repo = rawCachedRepo(m, alt)
+				}
+			}
+		}
+		if repo == "" {
+			return ""
+		}
+		_, normRepo := resolve(m, repo)
+		return normRepo
+	}
+	return resolve, cachedRepo
+}
+
 // BuildTodoScopeTargets collects normalized scope targets from a to-do's non-dismissed agents, enriching
 // same-machine entries with planTarget metadata and falling back to planTarget before any agent links.
 func BuildTodoScopeTargets(agents int, agentAt func(int) (machine, dir string, eligible bool), planTarget *ScopeTarget,
