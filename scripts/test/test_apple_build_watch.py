@@ -887,8 +887,20 @@ class CompilerResourceTests(unittest.TestCase):
                 except OSError:
                     pass
 
+    def _assert_pid_reaped(self, pid, name):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.01)
+        with self.assertRaises(ProcessLookupError, msg=f"{name} survived cleanup"):
+            os.kill(pid, 0)
+
     def _run_offline_build_timeout_fixture(self, *, budget=2, xcodebuild_script="#!/bin/bash\nsleep 30\n",
-                                           extra_tools=None):
+                                           extra_tools=None, watcher_script=None, extra_env=None,
+                                           expect_collector_pid=True):
         source = (ROOT / "scripts/ci/apple.sh").read_text(encoding="utf-8")
         start = source.index("ci_run 'Build iOS offline unit tests'")
         block = source[start:source.index("ci_run 'No CallKit in the simulator build'", start)]
@@ -899,25 +911,29 @@ class CompilerResourceTests(unittest.TestCase):
             tools = fixture / "tools"
             tools.mkdir()
             watcher = fixture / "detached_watcher.py"
-            watcher.write_text(textwrap.dedent(f'''\
-                #!{sys.executable}
-                from pathlib import Path
-                import os
-                import signal
-                import subprocess
-                import sys
-                if sys.argv[1].endswith("run.py"):
-                    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
-                os.setsid()
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                collector = subprocess.Popen(
-                    [sys.executable, "-I", "-c",
-                     "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.pause()"]
-                )
-                Path({str(fixture / "watcher.pid")!r}).write_text(str(os.getpid()), encoding="utf-8")
-                Path({str(fixture / "collector.pid")!r}).write_text(str(collector.pid), encoding="utf-8")
-                signal.pause()
-            '''), encoding="utf-8")
+            if watcher_script is None:
+                watcher_content = textwrap.dedent(f'''\
+                    #!{sys.executable}
+                    from pathlib import Path
+                    import os
+                    import signal
+                    import subprocess
+                    import sys
+                    if sys.argv[1].endswith("run.py"):
+                        os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+                    os.setsid()
+                    Path({str(fixture / "watcher.pid")!r}).write_text(str(os.getpid()), encoding="utf-8")
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    collector = subprocess.Popen(
+                        [sys.executable, "-I", "-c",
+                         "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.pause()"]
+                    )
+                    Path({str(fixture / "collector.pid")!r}).write_text(str(collector.pid), encoding="utf-8")
+                    signal.pause()
+                ''')
+            else:
+                watcher_content = watcher_script(fixture)
+            watcher.write_text(watcher_content, encoding="utf-8")
             watcher.chmod(0o755)
             (tools / "python3").symlink_to(watcher)
             xcodebuild = tools / "xcodebuild"
@@ -939,8 +955,11 @@ class CompilerResourceTests(unittest.TestCase):
             IOS_UNIT_SELECTION=(-only-testing:PersonaTests)
             BUILD_SECONDS=1800
             ''' + block
+            env = {**os.environ, "PATH": str(tools) + ":/usr/bin:/bin"}
+            if extra_env is not None:
+                env.update(extra_env(fixture))
             outer = subprocess.Popen(["/bin/bash", "-c", command], cwd=ROOT,
-                                     env={**os.environ, "PATH": str(tools) + ":/usr/bin:/bin"},
+                                     env=env,
                                      text=True, encoding="utf-8", stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, start_new_session=True)
             started = time.monotonic()
@@ -972,12 +991,20 @@ class CompilerResourceTests(unittest.TestCase):
             self.assertLess((resource_dir / "final.json").stat().st_size, 2048)
             self.assertIn("unavailable", final)
             self.assertNotIn("command", json.dumps(final.get("processes", {})))
-            for name in ("watcher.pid", "collector.pid"):
+            expected_names = ("watcher.pid", "collector.pid") if expect_collector_pid else ("watcher.pid",)
+            for name in expected_names:
                 pid_path = fixture / name
                 self.assertTrue(pid_path.is_file(), f"fixture did not create {name}")
                 pid = int(pid_path.read_text(encoding="utf-8"))
-                with self.assertRaises(ProcessLookupError, msg=f"{name} survived cleanup"):
-                    os.kill(pid, 0)
+                self._assert_pid_reaped(pid, name)
+            if not expect_collector_pid and (fixture / "collector.pid").is_file():
+                pid = int((fixture / "collector.pid").read_text(encoding="utf-8"))
+                self._assert_pid_reaped(pid, "collector.pid")
+            kill_log = fixture / "kill.log"
+            return (
+                int((fixture / "watcher.pid").read_text(encoding="utf-8")),
+                kill_log.read_text(encoding="utf-8").splitlines() if kill_log.is_file() else [],
+            )
 
     def test_timeout_reaps_a_detached_watcher_and_its_ignoring_collector(self):
         self._run_offline_build_timeout_fixture()
@@ -992,6 +1019,132 @@ class CompilerResourceTests(unittest.TestCase):
             xcodebuild_script="#!/bin/bash\ntrap '' TERM\nexec /bin/sleep 30\n",
             extra_tools={"sleep": "#!/bin/bash\nexec /bin/sleep 10\n"},
         )
+
+    def test_stop_watcher_kills_watcher_before_group_and_sweeps_after_wait(self):
+        # Deterministically exercise the TOCTOU window where an older
+        # stop_watcher called `kill -KILL -$watcher` before `kill -KILL $watcher`:
+        # if a process-group SIGKILL arrives first, the watcher detaches and
+        # spawns a SIGTERM-ignoring collector before the direct PID kill runs,
+        # leaking the collector and hanging the wrapper's stdout/stderr pipe.
+        def make_kill_hook(fixture, *, trigger_detach_on_pgid_first):
+            hook = fixture / "kill_hook.bash"
+            hook.write_text(textwrap.dedent('''\
+                kill() {
+                  local is_kill=0 next_sig=0 target="" arg
+                  for arg in "$@"; do
+                    if [ "$next_sig" = 1 ]; then
+                      next_sig=0
+                      case "$arg" in KILL|SIGKILL|9) is_kill=1 ;; esac
+                      continue
+                    fi
+                    case "$arg" in
+                      -s|-n) next_sig=1 ;;
+                      -KILL|-SIGKILL|-9) is_kill=1 ;;
+                      --) ;;
+                      *) if [ "$is_kill" = 1 ]; then target="$arg"; fi ;;
+                    esac
+                  done
+                  if [ "$is_kill" = 1 ] && [ -n "$target" ]; then
+                    printf '%s\\n' "$target" >> "$FIXTURE_KILL_LOG"
+                    case "$target" in
+                      -[0-9]*)
+                        builtin kill "$@"
+                        local rc=$?
+                        if [ ! -e "$FIXTURE_POSITIVE_KILL" ] && [ "${FIXTURE_TRIGGER_DETACH:-0}" = 1 ]; then
+                          : > "$FIXTURE_DETACH_NOW"
+                          local i=0
+                          while [ ! -e "$FIXTURE_DETACHED_READY" ] && [ "$i" -lt 100 ]; do
+                            /bin/sleep 0.05
+                            i=$((i + 1))
+                          done
+                        fi
+                        return "$rc"
+                        ;;
+                      [0-9]*)
+                        : > "$FIXTURE_POSITIVE_KILL"
+                        builtin kill "$@"
+                        return $?
+                        ;;
+                    esac
+                  fi
+                  builtin kill "$@"
+                }
+            '''), encoding="utf-8")
+            return {
+                "BASH_ENV": str(hook),
+                "FIXTURE_KILL_LOG": str(fixture / "kill.log"),
+                "FIXTURE_POSITIVE_KILL": str(fixture / "positive.kill"),
+                "FIXTURE_DETACH_NOW": str(fixture / "detach.now"),
+                "FIXTURE_DETACHED_READY": str(fixture / "detached.ready"),
+                "FIXTURE_TRIGGER_DETACH": "1" if trigger_detach_on_pgid_first else "0",
+            }
+
+        def delayed_detach_watcher(fixture):
+            return textwrap.dedent(f'''\
+                #!{sys.executable}
+                from pathlib import Path
+                import os
+                import signal
+                import subprocess
+                import sys
+                import time
+                if sys.argv[1].endswith("run.py"):
+                    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                Path({str(fixture / "watcher.pid")!r}).write_text(str(os.getpid()), encoding="utf-8")
+                trigger = Path({str(fixture / "detach.now")!r})
+                while not trigger.exists():
+                    time.sleep(0.01)
+                os.setsid()
+                collector = subprocess.Popen(
+                    [sys.executable, "-I", "-c",
+                     "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.pause()"]
+                )
+                Path({str(fixture / "collector.pid")!r}).write_text(str(collector.pid), encoding="utf-8")
+                Path({str(fixture / "detached.ready")!r}).write_text("1", encoding="utf-8")
+                signal.pause()
+            ''')
+
+        watcher_pid, kill_log = self._run_offline_build_timeout_fixture(
+            budget=2,
+            xcodebuild_script="#!/bin/bash\nexec /bin/sleep 30\n",
+            watcher_script=delayed_detach_watcher,
+            extra_env=lambda fixture: make_kill_hook(fixture, trigger_detach_on_pgid_first=True),
+            expect_collector_pid=False,
+        )
+        self.assertEqual(kill_log, [str(watcher_pid), f"-{watcher_pid}", f"-{watcher_pid}"])
+
+        watcher_pid, kill_log = self._run_offline_build_timeout_fixture(
+            budget=2,
+            xcodebuild_script="#!/bin/bash\nexec /bin/sleep 30\n",
+            extra_env=lambda fixture: make_kill_hook(fixture, trigger_detach_on_pgid_first=False),
+            expect_collector_pid=True,
+        )
+        self.assertEqual(kill_log, [str(watcher_pid), f"-{watcher_pid}", f"-{watcher_pid}"])
+
+        # Audit every stop_watcher() definition in scripts/ci/apple.sh so none
+        # reintroduces the reverse kill order or skips post-wait group reaping.
+        apple_sh = (ROOT / "scripts/ci/apple.sh").read_text(encoding="utf-8")
+        functions = []
+        cursor = 0
+        while True:
+            idx = apple_sh.find("stop_watcher() {", cursor)
+            if idx < 0:
+                break
+            end = apple_sh.index('exit "$code"', idx)
+            functions.append(apple_sh[idx:end])
+            cursor = end
+        self.assertEqual(len(functions), 3)
+        for index, body in enumerate(functions):
+            with self.subTest(stop_watcher=index):
+                self.assertNotIn('if kill -0 "$watcher"', body)
+                pos_kill = body.index('kill -KILL "$watcher"')
+                pg_kill_first = body.index('kill -KILL -- "-$watcher"')
+                wait_after_kill = body.index('wait "$watcher" || true', pos_kill)
+                pg_kill_after_wait = body.index('kill -KILL -- "-$watcher"', wait_after_kill)
+                self.assertLess(pos_kill, pg_kill_first)
+                self.assertLess(pg_kill_first, wait_after_kill)
+                self.assertLess(wait_after_kill, pg_kill_after_wait)
 
     def test_every_lane_scope_and_budget_reaches_the_same_build_and_observer(self):
         source = (ROOT / "scripts/ci/apple.sh").read_text()
