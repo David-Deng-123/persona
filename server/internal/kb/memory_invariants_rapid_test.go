@@ -31,28 +31,35 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 
 		type recMeta struct {
 			id           string
+			todoID       string
 			kind         string
+			verification string
 			hasInlineDec bool
 		}
 		var written []recMeta
 		byID := map[string]recMeta{}
+		baseOutcomeIDs := map[string]bool{}
 		superseded := map[string]bool{}
 		tombstoned := map[string]bool{}
 		tombstoneIDs := map[string]bool{}
 		nextSeq := 1
 
-		steps := rapid.IntRange(3, 10).Draw(rt, "steps")
+		steps := rapid.IntRange(4, 14).Draw(rt, "steps")
 		for step := 0; step < steps; step++ {
-			op := rapid.SampledFrom([]string{"append", "duplicate", "retire", "corrupt_line", "readonly_check"}).Draw(rt, fmt.Sprintf("op_%d", step))
+			op := rapid.SampledFrom([]string{"append", "duplicate", "retire", "settle", "compact", "corrupt_line", "readonly_check"}).Draw(rt, fmt.Sprintf("op_%d", step))
 			switch op {
 			case "append":
 				kind := rapid.SampledFrom([]string{ProjectMemoryOutcome, ProjectMemoryDecision, ProjectMemoryPitfall, ""}).Draw(rt, fmt.Sprintf("kind_%d", step))
+				todoID := rapid.SampledFrom([]string{"todo-1", "todo-2", "todo-3"}).Draw(rt, fmt.Sprintf("todo_%d", step))
+				ver := rapid.SampledFrom([]string{"", ProjectMemoryAgentReported, ProjectMemoryAccepted}).Draw(rt, fmt.Sprintf("ver_%d", step))
 				id := fmt.Sprintf("rec-%d", nextSeq)
 				nextSeq++
 				rec := ProjectMemoryRecord{
-					ID:         id,
-					Type:       kind,
-					RecordedAt: now.Add(time.Duration(step) * time.Second).Format(time.RFC3339Nano),
+					ID:           id,
+					TodoID:       todoID,
+					Type:         kind,
+					Verification: ver,
+					RecordedAt:   now.Add(time.Duration(step) * time.Second).Format(time.RFC3339Nano),
 				}
 				var hasInline bool
 				switch kind {
@@ -63,10 +70,13 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 						hasInline = true
 					}
 				case ProjectMemoryDecision:
-					rec.Question = fmt.Sprintf("q-%d", nextSeq)
-					rec.Decision = fmt.Sprintf("choice-%d", nextSeq)
+					rec.Question = rapid.SampledFrom([]string{"shared-q", fmt.Sprintf("q-%d", nextSeq)}).Draw(rt, fmt.Sprintf("dq_%d", step))
+					rec.Decision = rapid.SampledFrom([]string{"shared-choice", fmt.Sprintf("choice-%d", nextSeq)}).Draw(rt, fmt.Sprintf("dc_%d", step))
 				case ProjectMemoryPitfall:
-					rec.Conclusion = fmt.Sprintf("pitfall-%d", nextSeq)
+					rec.Conclusion = rapid.SampledFrom([]string{"shared-pitfall", fmt.Sprintf("pitfall-%d", nextSeq)}).Draw(rt, fmt.Sprintf("pc_%d", step))
+					if rapid.Bool().Draw(rt, fmt.Sprintf("plink_%d", step)) {
+						rec.Links = []string{rapid.SampledFrom([]string{"https://example.com/a", "https://example.com/b"}).Draw(rt, fmt.Sprintf("pl_%d", step))}
+					}
 				}
 				if len(written) > 0 && rapid.Bool().Draw(rt, fmt.Sprintf("supersede_%d", step)) {
 					pick := written[rapid.IntRange(0, len(written)-1).Draw(rt, fmt.Sprintf("sup_idx_%d", step))]
@@ -76,15 +86,25 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 				if err := e.AppendProjectMemory(slug, rec); err != nil {
 					rt.Fatalf("AppendProjectMemory(%s): %v", id, err)
 				}
-				m := recMeta{id: id, kind: kind, hasInlineDec: hasInline}
+				m := recMeta{id: id, todoID: todoID, kind: kind, verification: ver, hasInlineDec: hasInline}
 				written = append(written, m)
 				byID[id] = m
+				if kind == "" || kind == ProjectMemoryOutcome {
+					baseOutcomeIDs[id] = true
+				}
 
 			case "duplicate":
 				if len(written) == 0 {
 					continue
 				}
 				pick := written[rapid.IntRange(0, len(written)-1).Draw(rt, fmt.Sprintf("dup_idx_%d", step))]
+				mustBeKnown := baseOutcomeIDs[pick.id] || superseded[pick.id] || tombstoned[pick.id]
+				if mustBeKnown && !e.ProjectMemoryHas(slug, pick.id) {
+					rt.Fatalf("durable replay/superseded ID %s disappeared from ProjectMemoryHas", pick.id)
+				}
+				if !mustBeKnown && !e.ProjectMemoryHas(slug, pick.id) {
+					continue // pruned by TTL or content-deduped unpinned decision/pitfall
+				}
 				before, _ := os.ReadFile(memPath)
 				if err := e.AppendProjectMemory(slug, ProjectMemoryRecord{
 					ID:         pick.id,
@@ -109,26 +129,64 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 				}
 				before, _ := os.ReadFile(memPath)
 				tomb, status, err := e.RetireProjectMemoryDetailed(slug, targetID, "rapid retire", ProjectMemoryOwner, now.Add(time.Duration(step)*time.Second))
-				if err != nil {
-					rt.Fatalf("RetireProjectMemoryDetailed(%s): %v", targetID, err)
-				}
-				after, _ := os.ReadFile(memPath)
 				switch {
 				case tombstoned[targetID]:
-					if status != retireStatusAlready || string(after) != string(before) {
-						rt.Fatalf("repeat retire %s: status=%q changed=%v", targetID, status, string(after) != string(before))
+					after, _ := os.ReadFile(memPath)
+					if err != nil || status != retireStatusAlready || string(after) != string(before) {
+						rt.Fatalf("repeat retire %s: err=%v status=%q changed=%v", targetID, err, status, string(after) != string(before))
 					}
 				case superseded[targetID] || (strings.HasSuffix(targetID, legacyDecisionIDSuffix) && superseded[pick.id]):
-					if status != retireStatusHidden || string(after) != string(before) {
-						rt.Fatalf("hidden retire %s: status=%q changed=%v", targetID, status, string(after) != string(before))
+					after, _ := os.ReadFile(memPath)
+					if err != nil || status != retireStatusHidden || string(after) != string(before) {
+						rt.Fatalf("hidden retire %s: err=%v status=%q changed=%v", targetID, err, status, string(after) != string(before))
+					}
+				case errors.Is(err, ErrMemoryRecordGone):
+					// Only unaccepted decisions/pitfalls evicted by TTL or unpinned duplicate decisions/pitfalls may be absent.
+					if baseOutcomeIDs[pick.id] {
+						rt.Fatalf("base outcome %s went missing before retire", pick.id)
 					}
 				default:
+					if err != nil {
+						rt.Fatalf("RetireProjectMemoryDetailed(%s): %v", targetID, err)
+					}
 					if status != retireStatusCreated || tomb.ID == "" {
 						rt.Fatalf("fresh retire %s: status=%q tomb=%+v", targetID, status, tomb)
 					}
 					tombstoned[targetID] = true
 					superseded[targetID] = true
 					tombstoneIDs[tomb.ID] = true
+				}
+
+			case "settle":
+				todoID := rapid.SampledFrom([]string{"todo-1", "todo-2", "todo-3"}).Draw(rt, fmt.Sprintf("settle_todo_%d", step))
+				doneAt := now.Add(time.Duration(step+1) * time.Minute)
+				in := NewAcceptedProjectMemoryInput(todoID, "worker-1", doneAt, fmt.Sprintf("settled-%d", step), nil, nil)
+				in.recordedAt = doneAt
+				// Predict which currently live agent_reported rows for todoID will be promoted & superseded.
+				for _, m := range written {
+					if m.todoID != todoID || !isAgentReportedMemory(m.verification) || superseded[m.id] || tombstoned[m.id] {
+						continue
+					}
+					if !e.ProjectMemoryHas(slug, m.id) {
+						continue
+					}
+					superseded[m.id] = true
+					if m.hasInlineDec && !superseded[m.id+legacyDecisionIDSuffix] && !tombstoned[m.id+legacyDecisionIDSuffix] {
+						superseded[m.id+legacyDecisionIDSuffix] = true
+					}
+				}
+				if err := e.SettleAcceptedProjectMemory(slug, in); err != nil {
+					rt.Fatalf("SettleAcceptedProjectMemory(%s): %v", todoID, err)
+				}
+				baseOutcomeIDs[in.settlementID()] = true
+
+			case "compact":
+				compactNow := now.Add(time.Duration(step+1) * time.Minute)
+				if rapid.Bool().Draw(rt, fmt.Sprintf("compact_past_ttl_%d", step)) {
+					compactNow = now.Add(20 * 24 * time.Hour)
+				}
+				if _, err := e.CompactProjectMemory(slug, compactNow); err != nil {
+					rt.Fatalf("CompactProjectMemory: %v", err)
 				}
 
 			case "corrupt_line":
@@ -164,6 +222,9 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 				if _, _, err := roEng.RetireProjectMemoryDetailed(slug, "ro-rec", "", ProjectMemoryOwner, now); !errors.Is(err, ErrReadOnly) {
 					rt.Fatalf("read-only RetireProjectMemoryDetailed = %v, want ErrReadOnly", err)
 				}
+				if _, err := roEng.CompactProjectMemory(slug, now); !errors.Is(err, ErrReadOnly) {
+					rt.Fatalf("read-only CompactProjectMemory = %v, want ErrReadOnly", err)
+				}
 				after, _ := os.ReadFile(memPath)
 				if string(after) != string(before) {
 					rt.Fatal("read-only operations modified memory.jsonl")
@@ -173,6 +234,16 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 			// Invariant checks after every step.
 			if e.ProjectMemoryHas(slug, "") {
 				rt.Fatal("ProjectMemoryHas matched empty ID")
+			}
+			for id := range baseOutcomeIDs {
+				if !e.ProjectMemoryHas(slug, id) {
+					rt.Fatalf("base outcome replay ID %s lost after step %d (%s)", id, step, op)
+				}
+			}
+			for id := range superseded {
+				if !e.ProjectMemoryHas(slug, id) {
+					rt.Fatalf("superseded ID %s lost from ProjectMemoryHas after step %d (%s)", id, step, op)
+				}
 			}
 			for _, rec := range e.ProjectMemory(slug, 64) {
 				if rec.ID == "" {
@@ -189,7 +260,7 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 				}
 			}
 			disp, ok := e.ProjectMemoryForDispatch(slug, 32, 32, 32)
-			if len(written) == 0 && ok {
+			if len(written) == 0 && len(baseOutcomeIDs) == 0 && ok {
 				rt.Fatalf("ProjectMemoryForDispatch returned ok=true with zero valid records: %+v", disp)
 			}
 			for _, r := range disp.Outcomes {
@@ -212,9 +283,9 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 			}
 		}
 
-		// Bounded concurrent read/write pass on the final state.
+		// Bounded concurrent read/write/compact pass on the final state.
 		var wg sync.WaitGroup
-		wg.Add(2)
+		wg.Add(3)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 4; i++ {
@@ -223,6 +294,14 @@ func TestProjectMemoryCoreInvariantsRapid(t *testing.T) {
 					Type:       ProjectMemoryPitfall,
 					Conclusion: "concurrent pitfall",
 				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				if _, err := e.CompactProjectMemory(slug, now.Add(time.Hour)); err != nil {
+					t.Errorf("concurrent CompactProjectMemory error: %v", err)
+				}
 			}
 		}()
 		go func() {
